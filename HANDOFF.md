@@ -11,13 +11,13 @@ book, because BLFS published no SysV edition for 13.0.  CORRECTED
 reads it (`from-book svn`), which for this machine is the better match: its
 pages carry SysV commands, not systemctl.
 
-    all six tools at 1.14.442  (lfs-backup has its own: 1.3.0)
-    lfs               2c9d826
-    lfs-helper        4261bad
-    packagemanager    c78043a
-    blfs              cd173c0
-    lfs-phases        0b55b33
-    lfs-kernel        598a36d   (no version line of its own)
+    all six tools at 1.14.446  (lfs-backup has its own: 1.3.0)
+    lfs               1536635
+    lfs-helper        8e02f79
+    packagemanager    fb56130
+    blfs              b0888ce
+    lfs-phases        3ab36a2
+    lfs-kernel        ab329f5   (no version line of its own)
     lfs-backup        c73acaa   (1.3.0; replaces lfs-config)
     lfs-sysvbook      74538df   (1.0.2)
 

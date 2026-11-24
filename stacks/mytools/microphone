@@ -1,35 +1,113 @@
 #!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.448)
+#
+# microphone -- load the internal digital mic (AMD ACP) on demand.
+#
+#   microphone enable        load the driver set for this machine's ACP
+#   microphone disable       unload every ACP mic module again
+#   microphone status        ACP revision, loaded modules, capture cards
+#   microphone test          record 3 s from the ACP mic, play it back
+#   microphone test-default  the same from the default capture device
+#   microphone reroute [disable]   snd_aloop on / off
+#
+# Every AMD ACP is PCI 1022:15e2; the revision says which one it is, and
+# each generation has its own drivers.  They are loaded by NAME, so a
+# blacklist in /etc/modprobe.d does not stop `enable`.
+#     0x01        Renoir        (T14 Gen 1 AMD)
+#     0x6f        Rembrandt     (yc)
+#     0x63        Phoenix       (ps)
+#     0x70 0x71   Strix/Krackan (P14s Gen 6 AMD): the ps driver or the
+#                 acp "legacy" one -- the BIOS decides, both are loaded,
+#                 the one that does not match stays idle
+# MIC_CARD=<card id or number> overrides the card `test` records from.
+
+MODS_RN="snd_rn_pci_acp3x snd_acp3x_pdm_dma snd_acp3x_rn"
+MODS_YC="snd_pci_acp6x snd_acp6x_pdm_dma snd_soc_acp6x_mach"
+MODS_PS="snd_pci_ps snd_ps_pdm_dma snd_ps_mach"
+MODS_ACP70="snd_acp_pci snd_acp70 snd_acp_pdm snd_acp_legacy_mach"
+# unload order: machine drivers first, the PCI drivers last
+MODS_ALL="snd_acp3x_rn snd_soc_acp6x_mach snd_ps_mach snd_acp_legacy_mach snd_acp_mach
+          snd_acp3x_pdm_dma snd_acp6x_pdm_dma snd_ps_pdm_dma snd_acp_pdm snd_acp70
+          snd_sof_amd_rembrandt snd_sof_amd_acp63 snd_sof_amd_acp70 snd_rpl_pci_acp6x
+          snd_rn_pci_acp3x snd_pci_acp6x snd_pci_ps snd_acp_pci
+          snd_acp_legacy_common snd_acp_config snd_soc_dmic"
+
+acp_rev() {   # -> 0x01, 0x63, ... of the first 1022:15e2; empty without one
+    local d
+    for d in /sys/bus/pci/devices/*; do
+        [ "$(cat "$d/vendor" 2>/dev/null)" = 0x1022 ] || continue
+        [ "$(cat "$d/device" 2>/dev/null)" = 0x15e2 ] || continue
+        cat "$d/revision"; return 0
+    done
+}
+
+mic_mods() {   # the driver set for this ACP
+    case "$(acp_rev)" in
+        0x01)      echo "$MODS_RN" ;;
+        0x6f)      echo "$MODS_YC" ;;
+        0x63)      echo "$MODS_PS" ;;
+        0x70|0x71) echo "$MODS_PS $MODS_ACP70" ;;
+        "")        echo "!! no AMD ACP (PCI 1022:15e2) in this machine" >&2; return 1 ;;
+        *)         echo "!! ACP revision $(acp_rev) unknown to this script" >&2; return 1 ;;
+    esac
+}
+
+mic_Enable() {
+    local mods m ok=0
+    mods="$(mic_mods)" || return 1
+    # snd_acp_config may be built in (SND_AMD_ACP_CONFIG=y): modprobe says yes
+    modprobe snd_acp_config 2>/dev/null
+    modprobe snd_soc_dmic 2>/dev/null
+    for m in $mods; do
+        modprobe "$m" 2>/dev/null && ok=1 || echo "# $m: not available in this kernel"
+    done
+    [ "$ok" = 1 ] || { echo "!! none of the mic drivers loaded -- lfs-kernel enable amd-mic"; return 1; }
+    sleep 1
+    mic_card >/dev/null || echo "!! modules loaded, but no ACP capture card -- dmesg | grep -i acp"
+}
+
+mic_Disable() {
+    local m left
+    for m in $MODS_ALL; do
+        lsmod | grep -q "^$m " && modprobe -r "$m" 2>/dev/null
+    done
+    left="$(lsmod | awk '{print $1}' | grep -E '^snd_(acp|rn_|pci_acp|pci_ps|ps_|soc_acp|sof_amd)' | tr '\n' ' ')"
+    [ -z "$left" ] || { echo "!! still loaded (in use?): $left"; return 1; }
+}
+
+mic_card() {   # -> the ACP capture card's id; MIC_CARD wins
+    [ -n "${MIC_CARD:-}" ] && { echo "$MIC_CARD"; return 0; }
+    local c drv
+    for c in /proc/asound/card[0-9]*; do
+        ls "$c"/pcm*c >/dev/null 2>&1 || continue             # no capture
+        drv="$(basename "$(readlink -f "/sys/class/sound/${c##*/}/device/driver")")"
+        case "$drv" in snd_hda_intel|snd-hda-intel|snd_aloop|snd-aloop) continue ;; esac
+        cat "$c/id"; return 0
+    done
+    return 1
+}
 
 case "$1" in
     "enable")
-        modprobe snd_acp_config
-        modprobe snd_soc_dmic 
-
-        modprobe snd_acp3x_rn
-        modprobe snd_rn_pci_acp3x
-        modprobe snd_acp3x_rn
-        modprobe snd_acp3x_pdm_dma
+        mic_Enable
         ;;
     "disable")
-        modprobe -r snd_acp3x_rn
-        modprobe -r snd_rn_pci_acp3x
-        modprobe -r snd_acp3x_rn
-        modprobe -r snd_pci_acp6x
-        modprobe -r snd_sof_amd_rembrandt
-        modprobe -r snd_sof_amd_acp63
-        modprobe -r snd_rpl_pci_acp6x
-        modprobe -r snd_pci_ps
-
-        modprobe -r snd_acp_config
-        modprobe -r snd_soc_dmic 
-
-        modprobe -r snd_acp3x_pdm_dma
+        mic_Disable
+        ;;
+    "status")
+        echo "ACP revision: $(acp_rev || true)"
+        lsmod | grep -E '^snd_(acp|rn_|pci_acp|pci_ps|ps_|soc_acp|soc_dmic|sof_amd)' \
+            || echo "mic modules: not loaded"
+        arecord -l 2>/dev/null | grep '^card' || echo "no capture cards"
+        echo "mic card: $(mic_card || echo none)"
         ;;
     "test")
-        arecord -D plughw:2,0 -f S16_LE -r 44100 -d 3 -vv /tmp/test.wav && aplay /tmp/test.wav
+        card="$(mic_card)" || { echo "!! no ACP capture card -- microphone enable"; exit 1; }
+        arecord -D "plughw:CARD=$card,DEV=0" -f S16_LE -r 48000 -c 2 -d 3 -vv /tmp/test.wav \
+            && aplay /tmp/test.wav
         ;;
     "test-default")
-        arecord -f S16_LE -r 44100 -d 3 -vv test-mic.wav && aplay test-mic.wav
+        arecord -f S16_LE -r 44100 -d 3 -vv /tmp/test-mic.wav && aplay /tmp/test-mic.wav
         ;;
     "reroute")
         shift 1;
@@ -43,7 +121,7 @@ case "$1" in
         esac
         ;;
     *)
-        echo "Usage: $0 {enable|disable|test}"
+        echo "Usage: $0 {enable|disable|status|test|test-default|reroute [disable]}"
         exit 1
         ;;
 esac

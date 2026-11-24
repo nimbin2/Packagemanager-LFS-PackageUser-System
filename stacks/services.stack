@@ -1,5 +1,6 @@
 # services.stack -- the boot-time services a SysV desktop needs.
-# stack-version: 1.14.369
+# stack-version: 1.14.446
+# AI-modified: Claude Opus 5.5 (1.14.446)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -84,6 +85,23 @@ tar    exfatprogs \
        build="test -x ./configure || ./autogen.sh; ./configure --prefix=/usr --sbindir=/usr/sbin; make" \
        install="make install" \
        expect="command -v mkfs.exfat >/dev/null && command -v fsck.exfat >/dev/null"
+
+# FAT: the EFI system partition, and every USB stick and SD card.
+# mkfs.fat / fsck.fat / fatlabel -- an ESP cannot be made or checked without
+# them, and boot media builders (Ventoy and friends) call mkfs.vfat.  The
+# kernel side is VFAT_FS, which a booting LFS on UEFI already has.
+book   dosfstools \
+       expect="command -v mkfs.fat >/dev/null && command -v fsck.fat >/dev/null"
+
+# EFI BOOT ENTRIES: efibootmgr lists, adds and reorders what the firmware
+# boots (efibootmgr -v; -c to add the LFS kernel, -o for the order).  The
+# book brings efivar and popt with it.  It talks to the firmware through
+# efivarfs (EFIVAR_FS, mounted at /sys/firmware/efi/efivars), so it is only
+# built where the machine booted through UEFI -- in a chroot, the host's
+# /sys says so.
+book   efibootmgr \
+       when="test -d /sys/firmware/efi" \
+       expect="command -v efibootmgr >/dev/null"
 
 # NTFS: the disks Windows formatted.  The kernel's ntfs3 driver mounts them
 # (lfs-kernel enable ntfs3); ntfs-3g brings what it does not: mkntfs,
@@ -187,6 +205,12 @@ book   fcron                    # the cron daemon; make-ca's weekly update needs
 # and /etc/cron.{hourly,daily,weekly,monthly}, which the system table calls.
 cfg    fcron-periodic \
        expect="test -x /usr/bin/run-parts && test -d /etc/cron.weekly"
+
+# BLUETOOTH: bluetoothd, bluetoothctl.  It arrived as something pipewire
+# recommends, and the bootscript below starts it -- named here so a machine
+# without pipewire gets it too, and before the script that needs it.
+book   bluez \
+       expect="command -v bluetoothctl >/dev/null && test -x /usr/libexec/bluetooth/bluetoothd"
 
 # blfs-bootscripts: 20250225 is the FINAL release (BLFS has stopped shipping
 # the SysV edition).  Only the scripts for services this system actually has

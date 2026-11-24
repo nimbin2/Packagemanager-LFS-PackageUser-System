@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.442)
+# AI-modified: Claude Opus 5.5 (1.14.448)
 # lfs-kernel -- build and install a kernel.
 #
 #   lfs-kernel                 what a build would do (nothing is built)
@@ -18,6 +18,7 @@
 #                              boots; the current one stays as vmlinuz_old
 #   lfs-kernel enable --list   hardware this tool knows by name
 #   lfs-kernel disable <name>  take a name's symbols/built-in firmware out again
+#   lfs-kernel check [<name>]  is it in use: config, driver bound, firmware loaded
 #   lfs-kernel enable ath9k-htc
 #                              put what that hardware needs into kernel.conf
 #   lfs-kernel modules [text]  what this kernel has, and what is loaded
@@ -105,6 +106,9 @@ case "${1:-}" in
     enable)
         # hardware by name: what symbols it needs, written into kernel.conf
         shift; _ENABLE=1; _ENARGS=("$@") ;;
+    check)
+        # is it IN USE: the running kernel, the devices, their firmware
+        shift; _CHECK=1; _ENARGS=("$@") ;;
     disable)
         # the reverse: its symbols out of CONFIG_SET, its built-in firmware
         # out of FIRMWARE_BUILTIN -- back to what the source config says
@@ -166,7 +170,7 @@ case "${1:-}" in
         case "$1" in
             latest|[0-9]*.[0-9]*) _CLI_VERSION="$1" ;;
             *)  echo "!! lfs-kernel: '$1' is neither a command nor a version."
-                echo "   commands: status, list, enable, disable, modules, load,"
+                echo "   commands: status, list, enable, disable, check, modules, load,"
                 echo "             config, search, firmware, verify, detect-esp"
                 echo "   a version looks like 7.2.6, or the word latest."
                 case "$1" in
@@ -189,6 +193,16 @@ if [ ! -f "$CONF" ]; then
     exit 1
 fi
 . "$CONF"
+
+# THE LISTS MAY SPAN LINES.  enable writes CONFIG_SET, FIRMWARE_ONLY and
+# FIRMWARE_BUILTIN one entry per line once they grow; inside here they are
+# one space-separated line again, so every comparison and message stays as
+# it was.  set -f: FIRMWARE_* holds patterns, not files of this directory.
+set -f
+CONFIG_SET="$(echo ${CONFIG_SET:-})"
+FIRMWARE_ONLY="$(echo ${FIRMWARE_ONLY:-})"
+FIRMWARE_BUILTIN="$(echo ${FIRMWARE_BUILTIN:-})"
+set +f
 
 # THE COMMAND LINE WINS.  `lfs-kernel 6.12.40` sets VERSION, and then this
 # file -- sourced after it -- set VERSION=latest straight over the top: the
@@ -265,7 +279,7 @@ _no_https_why() {
 # and fail on a machine with no network while reporting on one that is
 # perfectly installed.
 if [ "${_VERIFY:-0}" = 1 ] || [ "${_CFGCMD:-0}" = 1 ] \
-   || [ "${_ENABLE:-0}" = 1 ] || [ "${_DISABLE:-0}" = 1 ] || [ "${_MODCMD:-0}" = 1 ] \
+   || [ "${_ENABLE:-0}" = 1 ] || [ "${_DISABLE:-0}" = 1 ] || [ "${_CHECK:-0}" = 1 ] || [ "${_MODCMD:-0}" = 1 ] \
    || [ "${_STATUS:-0}" = 1 ] || [ -n "${_LOADCMD:-}" ] \
    || [ "${_PROMOTE:-0}" = 1 ]; then
     :
@@ -302,20 +316,20 @@ acct="p_$PKG"
 # `verify` must not CREATE anything -- a report that makes an account is not
 # a report.  It only reads $acct's home below.
 if [ "${_VERIFY:-0}" != 1 ] && [ "${_CFGCMD:-0}" != 1 ] \
-   && [ "${_ENABLE:-0}" != 1 ] && [ "${_DISABLE:-0}" != 1 ] && [ "${_MODCMD:-0}" != 1 ] \
+   && [ "${_ENABLE:-0}" != 1 ] && [ "${_DISABLE:-0}" != 1 ] && [ "${_CHECK:-0}" != 1 ] && [ "${_MODCMD:-0}" != 1 ] \
    && [ "${_STATUS:-0}" != 1 ] && [ -z "${_LOADCMD:-}" ] \
    && [ "${_PROMOTE:-0}" != 1 ] \
    && ! id "$acct" >/dev/null 2>&1; then
     packagemanager add-user "$PKG" || { echo "!! could not create $acct"; exit 1; }
 fi
 [ "${_VERIFY:-0}" = 1 ] || [ "${_CFGCMD:-0}" = 1 ] \
-    || [ "${_ENABLE:-0}" = 1 ] || [ "${_DISABLE:-0}" = 1 ] || [ "${_MODCMD:-0}" = 1 ] \
+    || [ "${_ENABLE:-0}" = 1 ] || [ "${_DISABLE:-0}" = 1 ] || [ "${_CHECK:-0}" = 1 ] || [ "${_MODCMD:-0}" = 1 ] \
     || [ "${_STATUS:-0}" = 1 ] || [ -n "${_LOADCMD:-}" ] \
     || [ "${_PROMOTE:-0}" = 1 ] \
     || lfs-helper fix-home "$acct" --run >/dev/null 2>&1 || true
 SRC="$(getent passwd "$acct" 2>/dev/null | cut -d: -f6)/src"
 [ "${_VERIFY:-0}" = 1 ] || [ "${_CFGCMD:-0}" = 1 ] \
-    || [ "${_ENABLE:-0}" = 1 ] || [ "${_DISABLE:-0}" = 1 ] || [ "${_MODCMD:-0}" = 1 ] \
+    || [ "${_ENABLE:-0}" = 1 ] || [ "${_DISABLE:-0}" = 1 ] || [ "${_CHECK:-0}" = 1 ] || [ "${_MODCMD:-0}" = 1 ] \
     || [ "${_STATUS:-0}" = 1 ] || [ -n "${_LOADCMD:-}" ] \
     || [ "${_PROMOTE:-0}" = 1 ] \
     || install -d -o "$acct" -g "$acct" -m 755 "$SRC"
@@ -422,20 +436,41 @@ _kcfg_state() {      # <config> <SYMBOL> -- what that symbol is, in words
 # change one KEY="value" line in a file the user edits by hand, so they all
 # back it up the same way and none of them rewrites anything else.
 _conf_set_var() {   # <KEY> <value>
-    local key="$1" val="$2" bak tmp
+    local key="$1" val="$2" bak tmp line _w _n=0
     bak="$CONF.bak-$(date +%Y%m%d-%H%M%S)"
     cp -p "$CONF" "$bak" || { echo "!! could not back up $CONF"; return 1; }
+    # up to four entries stay on one line; more get one line each, so a
+    # machine's twenty symbols read as a list, not a 600-column line.
+    set -f
+    for _w in $val; do _n=$((_n + 1)); done
+    if [ "$_n" -gt 4 ]; then
+        line="$key=\""
+        for _w in $val; do line="$line
+    $_w"; done
+        line="$line
+\""
+    else
+        line="$key=\"$(echo $val)\""
+    fi
+    set +f
     if grep -qE "^[[:space:]]*$key=" "$CONF"; then
         tmp="$(mktemp)"
-        awk -v v="$key=\"$val\"" -v k="^[[:space:]]*$key=" '
-            $0 ~ k && !done { print v; done = 1; next }
+        # the old value may span lines: an opening quote without its
+        # closing one swallows every line up to the one that closes it.
+        awk -v v="$line" -v k="^[[:space:]]*$key=" '
+            skip { if (index($0, "\"")) skip = 0; next }
+            $0 ~ k && !done {
+                print v; done = 1
+                rest = $0; sub(/^[^=]*=/, "", rest)
+                if (rest ~ /^"/ && gsub(/"/, "\"", rest) == 1) skip = 1
+                next }
             { print }' "$CONF" > "$tmp" && cat "$tmp" > "$CONF"
         rm -f "$tmp"
     else
-        printf '\n%s="%s"\n' "$key" "$val" >> "$CONF"
+        printf '\n%s\n' "$line" >> "$CONF"
     fi
     echo "# $CONF (backup: $(basename "$bak"))"
-    echo "#   $key=\"$val\""
+    echo "#   $key=\"$(set -f; echo $val)\""
 }
 
 # WHAT A SYMBOL IS, ACCORDING TO THE TREE: bool, tristate, or unknown --
@@ -722,8 +757,8 @@ amd-npu|DRM_ACCEL=y DRM_ACCEL_AMDXDNA=m|amdnpu|AMD Ryzen AI NPU (XDNA2), a modul
 mt7925|CFG80211=y MAC80211=y RFKILL=y WLAN_VENDOR_MEDIATEK=y MT7925E=y|mediatek/mt7925|MediaTek MT7925 Wi-Fi 7, BUILT IN (firmware and regulatory.db in the image)|mediatek/mt7925/WIFI_* regulatory.db regulatory.db.p7s
 bluetooth-mtk|RFKILL=y BT=y BT_HCIBTUSB=y BT_HCIBTUSB_MTK=y BT_RFCOMM=y BT_BNEP=y|mediatek/mt7925|MediaTek Bluetooth (the MT7925 combo card), BUILT IN|mediatek/mt7925/BT_*
 amd-audio|SOUND=y SND=y SND_HDA_INTEL=y SND_HDA_CODEC_REALTEK=y SND_HDA_CODEC_HDMI=y|-|speakers, headphone jack and HDMI/DP audio (Realtek HDA codec), BUILT IN
-amd-mic|SND_SOC_AMD_ACP_COMMON=m SND_AMD_ASOC_ACP70=m SND_SOC_AMD_LEGACY_MACH=m SND_AMD_ACP_CONFIG=m SND_SOC_AMD_ACP63_TOPLEVEL=m SND_SOC_AMD_PS=m SND_SOC_AMD_PS_MACH=m|-|the internal digital microphones (AMD ACP 6.3/7.0/7.1), MODULES -- load/unload to switch the mic
-amd-laptop|I2C=y HID=y HWMON=y ACPI_BATTERY=y THINKPAD_ACPI=y ACPI_VIDEO=y BACKLIGHT_CLASS_DEVICE=y RFKILL=y AMD_PMC=y AMD_SFH_HID=y SENSORS_K10TEMP=y X86_AMD_PSTATE=y AMD_IOMMU=y PINCTRL_AMD=y I2C_DESIGNWARE_PLATFORM=y I2C_HID=y I2C_HID_ACPI=y HID_MULTITOUCH=y USB4=y TYPEC=y USB_ROLE_SWITCH=y TYPEC_UCSI=y UCSI_ACPI=y TCG_TPM=y TCG_CRB=y BLK_SED_OPAL=y|amd-ucode|Ryzen AI laptop platform, BUILT IN: s2idle suspend (PMC), sensors, touchpad (I2C HID), USB4/Type-C, TPM, Opal SSD, ThinkPad keys/battery/fan, CPU microcode in the image|amd-ucode/microcode_amd_fam1a*
+amd-mic|SND_SOC_AMD_ACP_COMMON=m SND_SOC_AMD_ACP_PCI=m SND_AMD_ASOC_ACP70=m SND_SOC_AMD_LEGACY_MACH=m SND_AMD_ACP_CONFIG=y SND_SOC_AMD_ACP63_TOPLEVEL=m SND_SOC_AMD_PS=m SND_SOC_AMD_PS_MACH=m|-|the internal digital microphones (AMD ACP 6.3/7.0/7.1), MODULES -- load/unload to switch the mic
+amd-laptop|I2C=y HID=y HWMON=y ACPI_BATTERY=y THINKPAD_ACPI=y ACPI_VIDEO=y BACKLIGHT_CLASS_DEVICE=y RFKILL=y AMD_PMC=y AMD_SFH_HID=y SENSORS_K10TEMP=y X86_AMD_PSTATE=y AMD_IOMMU=y PINCTRL_AMD=y I2C_DESIGNWARE_PLATFORM=y I2C_PIIX4=y I2C_HID=y I2C_HID_ACPI=y HID_MULTITOUCH=y USB4=y TYPEC=y USB_ROLE_SWITCH=y TYPEC_UCSI=y UCSI_ACPI=y TCG_TPM=y TCG_CRB=y BLK_SED_OPAL=y|amd-ucode|Ryzen AI laptop platform, BUILT IN: s2idle suspend (PMC), sensors, touchpad (I2C HID), USB4/Type-C, TPM, Opal SSD, ThinkPad keys/battery/fan, CPU microcode in the image|amd-ucode/microcode_amd_fam1a*
 thinkpad-p14s-gen6-amd|@amdgpu-strix @amd-npu @mt7925 @bluetooth-mtk @amd-audio @amd-mic @amd-laptop @v4l2-usb @nvme|-|ThinkPad P14s Gen 6 AMD, Ryzen AI 9 HX PRO 370: drivers built in; camera and microphone as modules
 '
 
@@ -744,6 +779,141 @@ _kdev_list() {
 # CONFIG_SET (the source config's own answer applies again), the patterns
 # leave FIRMWARE_BUILTIN.  FIRMWARE_ONLY is left alone: firmware on disk
 # that nothing loads costs nothing, and another name may share it.
+# CHECK: IS WHAT WAS ENABLED ACTUALLY IN USE?
+#
+# A kernel can be built with everything and still have a device sitting
+# there without its driver -- the firmware not in the image, a module never
+# loaded, a symbol the build quietly changed.  Three questions, all asked of
+# the RUNNING system:
+#   1. the running kernel's config: does each symbol have the value asked?
+#   2. the hardware: which PCI/USB devices have a driver bound, which none
+#   3. the firmware: what the kernel logged as failing to load, and whether
+#      the built-in blobs are in the running image (CONFIG_EXTRA_FIRMWARE)
+# No name: every symbol of CONFIG_SET.  A name or a machine: its rows.
+if [ "${_CHECK:-0}" = 1 ]; then
+    _rc="$(mktemp)"
+    if [ -r /proc/config.gz ]; then gunzip < /proc/config.gz > "$_rc" 2>/dev/null
+    elif [ -r "/boot/config-$(uname -r)" ]; then cp "/boot/config-$(uname -r)" "$_rc"
+    elif [ -n "${ESP:-}" ] && [ -r "$ESP/config-$(uname -r)" ]; then cp "$ESP/config-$(uname -r)" "$_rc"
+    fi
+    echo "# running kernel: $(uname -r)"
+    _bad=0
+    _syms="${CONFIG_SET:-}"
+    if [ "${#_ENARGS[@]}" -gt 0 ]; then
+        _syms=""
+        for _a in "${_ENARGS[@]}"; do
+            _row="$(_kdev_line "$_a")"
+            [ -n "$_row" ] || { echo "!! '$_a' is not a name in the table (lfs-kernel enable --list)"; rm -f "$_rc"; exit 1; }
+            case "$(printf '%s' "$_row" | cut -d'|' -f2)" in
+                @*) for _m in $(printf '%s' "$_row" | cut -d'|' -f2); do
+                        _syms="$_syms $(_kdev_line "${_m#@}" | cut -d'|' -f2)"; done ;;
+                *)  _syms="$_syms $(printf '%s' "$_row" | cut -d'|' -f2)" ;;
+            esac
+        done
+    fi
+    echo
+    echo "## 1. the running kernel's config"
+    if [ ! -s "$_rc" ]; then
+        echo "!! no config of the running kernel (no /proc/config.gz, no config-$(uname -r))"
+        _bad=1
+    else
+        _ok=0
+        for _kv in $_syms; do
+            _k="${_kv%%=*}"; _v="${_kv#*=}"
+            _have="$(grep -E "^CONFIG_$_k=" "$_rc" | cut -d= -f2-)"
+            [ -n "$_have" ] || _have=n
+            if [ "$_have" = "$_v" ]; then _ok=$((_ok + 1))
+            elif [ "$_v" = m ] && [ "$_have" = y ]; then
+                # a library symbol something BUILT IN selects: it can only
+                # be y then, and it is there -- more than asked, not less
+                echo "#   $_k: asked m, built in (something built in selects it)"
+                _ok=$((_ok + 1))
+            else echo "!!  $_k: asked $_v, running kernel has $_have"; _bad=1; fi
+        done
+        echo "#   $_ok symbol(s) as asked"
+    fi
+    echo
+    echo "## 2. devices and their drivers"
+    for _d in /sys/bus/pci/devices/*; do
+        _cls="$(cat "$_d/class" 2>/dev/null)"
+        # bridges, the IOMMU itself, "dummy functions" (non-essential
+        # instrumentation): no driver is the normal state for these
+        case "$_cls" in 0x0600*|0x0604*|0x0601*|0x0806*|0x0880*|0x0b40*|0x1300*) continue ;; esac
+        _id="$(cat "$_d/vendor" 2>/dev/null | sed 's/0x//'):$(cat "$_d/device" 2>/dev/null | sed 's/0x//')"
+        _drv="$(basename "$(readlink "$_d/driver" 2>/dev/null)" 2>/dev/null)"
+        _name="$(lspci -s "${_d##*/}" 2>/dev/null | cut -d' ' -f2- | cut -c1-58)"
+        if [ -n "$_drv" ] && [ "$_drv" != . ]; then
+            printf '    %-10s %-18s %s\n' "$_id" "$_drv" "${_name:-${_d##*/}}"
+        else
+            printf '!!  %-10s %-18s %s\n' "$_id" "(no driver)" "${_name:-${_d##*/}}"
+            case "$_id:$_cls" in
+                1022:15e2:*) echo "        the internal microphones (AMD ACP) -- a module here:"
+                             echo "        microphone enable  (mytools; or: modprobe snd_pci_ps snd_acp_pci); dmesg | grep -i acp" ;;
+                1022:790b:*|*:0x0c05*) echo "        SMBus (sensors, memory SPD): I2C_PIIX4 -- lfs-kernel enable amd-laptop" ;;
+            esac
+        fi
+    done
+    for _d in /sys/bus/usb/devices/*:*; do
+        [ -e "$_d/bInterfaceClass" ] || continue
+        _p="${_d%%:*}"
+        _id="$(cat "$_p/idVendor" 2>/dev/null):$(cat "$_p/idProduct" 2>/dev/null)"
+        case "$(cat "$_p/bDeviceClass" 2>/dev/null)" in 09) continue ;; esac
+        _drv="$(basename "$(readlink "$_d/driver" 2>/dev/null)" 2>/dev/null)"
+        _prod="$(cat "$_p/product" 2>/dev/null | cut -c1-40)"
+        if [ -n "$_drv" ] && [ "$_drv" != . ]; then
+            printf '    %-10s %-18s %s\n' "$_id" "$_drv" "${_prod:-usb}"
+        else
+            _ic="$(cat "$_d/bInterfaceClass" 2>/dev/null)"
+            case "$_ic" in
+                0e) _why="the CAMERA's video interface: modprobe uvcvideo" ;;
+                01) _why="an audio interface: modprobe snd_usb_audio" ;;
+                fe) _why="firmware-update interface -- normal" ;;
+                e0) _why="a second radio interface -- normal" ;;
+                ff) case "$_id" in 06cb:*|27c6:*|138a:*) _why="fingerprint reader (libfprint, userspace)" ;;
+                                   *) _why="vendor-specific -- often normal" ;; esac ;;
+                *)  _why="no driver -- often normal" ;;
+            esac
+            printf '    %-10s %-18s %s (interface %s: %s)\n' \
+                "$_id" "-" "${_prod:-usb}" "$_ic" "$_why"
+        fi
+    done | sort -u
+    echo
+    echo "## 3. firmware"
+    _fwfail="$(dmesg 2>/dev/null | sed -n \
+        -e 's/.*Direct firmware load for \([^ ]*\) failed.*/\1/p' \
+        -e 's/.*firmware: failed to load \([^ ]*\).*/\1/p' | sort -u)"
+    if [ -n "$_fwfail" ]; then
+        echo "!!  the kernel could not load:"
+        printf '        %s\n' $_fwfail
+        echo "    (lfs-kernel firmware --missing --fix installs what is in linux-firmware)"
+        _bad=1
+    else
+        dmesg >/dev/null 2>&1 \
+            && echo "#   no firmware load failed since boot" \
+            || echo "#   dmesg not readable (run as root)"
+    fi
+    if [ -s "$_rc" ]; then
+        _ef="$(sed -n 's/^CONFIG_EXTRA_FIRMWARE="\(.*\)"/\1/p' "$_rc")"
+        [ -n "$_ef" ] && echo "#   built into the running image: $(echo $_ef | wc -w) file(s)"
+        if grep -q '^CONFIG_DRM_AMDGPU=y' "$_rc" \
+           && ! printf '%s\n' $_ef | grep -q '^amdgpu/'; then
+            echo "!!  amdgpu is built in, and the image carries no amdgpu firmware"; _bad=1
+        fi
+    fi
+    if command -v dmesg >/dev/null; then
+        _amd="$(dmesg 2>/dev/null | grep -m3 -iE 'amdgpu.*(initialized|Fatal|failed)' )"
+        [ -n "$_amd" ] && { echo "#   amdgpu:"; printf '%s\n' "$_amd" | sed 's/^/        /'; }
+    fi
+    rm -f "$_rc"
+    echo
+    if [ "$_bad" = 0 ]; then
+        echo "# all asked symbols are in the running kernel, and no firmware failed"
+    else
+        echo "# the !! lines are what is not in use as asked"
+    fi
+    exit "$_bad"
+fi
+
 if [ "${_DISABLE:-0}" = 1 ]; then
     _args=("${_ENARGS[@]}")
     [ "${#_args[@]}" -gt 0 ] || { echo "!! lfs-kernel disable <name>   (names: lfs-kernel enable --list)"; exit 1; }

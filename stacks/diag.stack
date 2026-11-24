@@ -1,7 +1,9 @@
-# diag.stack -- what the hardware is (lsusb, lspci) and what the GPU does
+# diag.stack -- what the hardware is (lsusb, lspci, dmidecode, sensors,
+# hdparm) and what the GPU does
 # (glxinfo, eglinfo, vulkaninfo, vainfo, nvtop), what input devices send
 # (evtest), and a one-screen summary of all of it (fastfetch).
-# stack-version: 1.14.377
+# stack-version: 1.14.450
+# AI-modified: Claude Opus 5.5 (1.14.450)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack.
 include avoid
@@ -14,6 +16,42 @@ book   usbutils \
        expect="command -v lsusb >/dev/null"
 book   pciutils \
        expect="command -v lspci >/dev/null"
+
+# THE NAMES BEHIND THE IDS.  hwdata ships pci.ids and usb.ids; without it
+# lspci prints "Device 15e2" where it could say "ACP/ACP3X/ACP6x Audio".
+book   hwdata \
+       expect="test -s /usr/share/hwdata/pci.ids"
+
+# WHAT THE BIOS SAYS.  dmidecode reads the SMBIOS tables: BIOS version
+# (what a kernel quirk keys on -- `dmidecode -s bios-version`), model,
+# serial, and each memory slot (`dmidecode -t memory`).  Not in BLFS.
+# CHECKED: 3.7 (Dec 2025) is the newest release on savannah.
+tar    dmidecode \
+       url=https://download.savannah.gnu.org/releases/dmidecode/dmidecode-3.7.tar.xz \
+       pkg=dmidecode-3.7.tar.xz \
+       prog=dmidecode \
+       build="make prefix=/usr" \
+       install="make prefix=/usr install" \
+       expect="command -v dmidecode >/dev/null"
+
+# TEMPERATURES, FANS, VOLTAGES.  `sensors` reads hwmon: k10temp (CPU),
+# amdgpu, nvme, thinkpad (fan) -- the drivers are in the kernel config
+# (lfs-kernel amd-laptop).  sensors-detect is not needed for those.
+# A git entry, not book: the 13.1 book's page (lm-sensors.html) has an
+# anchor the stack could not find, and its version 3-6-2 is the tag V3-6-2
+# anyway.  CHECKED: V3-6-2 is the newest tag.  Commands as on the BLFS page.
+git    lm-sensors \
+       url=https://github.com/lm-sensors/lm-sensors.git \
+       ref=V3-6-2 \
+       have=/usr/bin/sensors \
+       build="make PREFIX=/usr BUILD_STATIC_LIB=0 MANDIR=/usr/share/man" \
+       install="make PREFIX=/usr BUILD_STATIC_LIB=0 MANDIR=/usr/share/man install" \
+       expect="command -v sensors >/dev/null"
+
+# DISK DETAILS.  hdparm -I for SATA; on NVMe, `lspci` and
+# /sys/class/nvme/*/model already say what it is.
+book   hdparm \
+       expect="command -v hdparm >/dev/null"
 
 # WHAT AN INPUT DEVICE SENDS.  evtest lists /dev/input/event* with their
 # names, then prints every event of the one picked: the key code a strange

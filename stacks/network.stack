@@ -1,5 +1,6 @@
 # network.stack -- wired and wireless networking, for a SysV system.
-# stack-version: 1.14.375
+# stack-version: 1.14.446
+# AI-modified: Claude Opus 5.5 (1.14.446)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -27,6 +28,7 @@ cfg    accounts
 book   libnl                    # netlink, what wpa_supplicant talks to the kernel with
 book   wpa_supplicant           # wpa_supplicant, wpa_cli, wpa_passphrase
 book   wireless_tools           # iwconfig/iwlist, if you want them
+book   iw                       # iw dev / iw dev <if> link / iw reg get -- nl80211, what a Wi-Fi 7 card speaks
 
 book   libmnl                   # minimal netlink library; libnftnl needs it
 
