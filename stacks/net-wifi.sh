@@ -1,7 +1,10 @@
 #!/bin/bash
 # net-wifi.sh -- REPORT what is still missing to bring a wireless link up.
-# Builds nothing, writes nothing.  Every line names a file or a binary and
-# says whether it is there.
+# AI-modified: Claude Opus 5.5 (1.14.461)
+# Builds nothing, and writes nothing unless net-wifi.conf asks for it
+# (WRITE=yes, COPY_WPA=yes, USB_RENAME=yes, DISABLE_MISSING=yes -- all off
+# by default).  Every line names a file or a binary and says whether it is
+# there.
 #
 # This exists because "wifi does not come up" has five separate causes on a
 # SysV system and the error from `ifup` names at most one of them: no DHCP

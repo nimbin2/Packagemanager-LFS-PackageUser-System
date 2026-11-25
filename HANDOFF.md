@@ -11,15 +11,31 @@ book, because BLFS published no SysV edition for 13.0.  CORRECTED
 reads it (`from-book svn`), which for this machine is the better match: its
 pages carry SysV commands, not systemctl.
 
-    all six tools at 1.14.446  (lfs-backup has its own: 1.3.0)
-    lfs               1536635
-    lfs-helper        8e02f79
-    packagemanager    fb56130
-    blfs              b0888ce
-    lfs-phases        3ab36a2
-    lfs-kernel        ab329f5   (no version line of its own)
+    all six tools at 1.14.461  (lfs-backup has its own: 1.3.0)
+    lfs               d199ff8
+    lfs-helper        5e0deea
+    packagemanager    6ffb2b4
+    blfs              fe7c98b
+    lfs-phases        b2fb01b
+    lfs-kernel        7eead43   (no version line of its own)
     lfs-backup        c73acaa   (1.3.0; replaces lfs-config)
-    lfs-sysvbook      74538df   (1.0.2)
+    lfs-sysvbook      327c03d   (1.0.3)
+    suite             812 PASS, 0 FAIL  (make check, with both books)
+
+**RELEASE RULE (1.14.461) -- every zip, no exceptions:**
+
+    make stamp      # every stack file carries the tools' version
+    make check      # the full suite, ~6 minutes; needs the books in
+                    # /usr/share/lfs/books and /usr/share/blfs/books
+
+and the message to the user carries the result line (`PASS: n  FAIL: m`).
+A FAIL is fixed or explained before shipping -- never shipped silently.  Every
+fix gets a test block built from the user's failure log.  The suite had not
+been run for many releases; 115 checks had gone red unseen (stale text
+slices, outdated expectations, and some real regressions), fixed in 1.14.461.
+`SUITE_BLOCKS=1 bash test_lfs_crosschain.sh --from N --to M` names each block
+in the output, so a FAIL can be traced to `--only N`.  Some blocks need
+variables from earlier blocks: run a range, or the whole suite, to judge them.
 
 **`BUILD.md` is the one document for building a whole system**, host to
 desktop, with what to configure before each step. README.md points at it.

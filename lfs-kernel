@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.448)
+# AI-modified: Claude Opus 5.5 (1.14.461)
 # lfs-kernel -- build and install a kernel.
 #
 #   lfs-kernel                 what a build would do (nothing is built)
@@ -29,7 +29,8 @@
 #   lfs-kernel config search <text>
 #                              which symbols that text means, and their state
 #   lfs-kernel config set SYM=y|m|n [...]
-#                              add them to CONFIG_SET in kernel.conf
+#                              add them to CONFIG_SET in kernel.conf (groups:
+#                              CONFIG_SET_<NAME>, one per `enable <name>`)
 #   lfs-kernel config save [--good]
 #                              keep the running config; --good: it BOOTS
 #   lfs-kernel config from last-good
@@ -94,6 +95,59 @@ done
 set -- ${_rest[@]+"${_rest[@]}"}
 
 case "${1:-}" in
+    merge-conf)
+        # make install / lfs install-tools: a NEW shipped kernel.conf against
+        # YOURS.  Prints the shipped file with every value you set put back
+        # (multi-line lists included); keys only you have are appended.
+        # Exit 2 when yours holds anything but comments and assignments --
+        # then a merge could break it, and the caller keeps .new instead.
+        [ -f "${2:-}" ] && [ -f "${3:-}" ] || { echo "usage: lfs-kernel merge-conf <shipped> <yours>" >&2; exit 1; }
+        awk '
+            # an assignment, and the lines its quoted value spans
+            function opens(line,   v, q, n) {
+                v = line; sub(/^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=/, "", v)
+                q = substr(v, 1, 1)
+                if (q != "\"" && q != "\047") return ""
+                n = gsub(q, q, v)
+                return (n % 2) ? q : ""
+            }
+            FNR == 1 { file++ }
+            {
+                if (cont != "") {                    # inside a multi-line value
+                    blk[file, key] = blk[file, key] "\n" $0
+                    if (index($0, cont)) cont = ""
+                    next
+                }
+                if (match($0, /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=/)) {
+                    key = $0; sub(/^[[:space:]]*/, "", key); sub(/=.*/, "", key)
+                    blk[file, key] = $0
+                    cont = opens($0)
+                    if (file == 1) { order[++n1] = "K" key }
+                    else if (!(key in mine)) { mine[key] = 1; mykeys[++n2] = key }
+                    next
+                }
+                if (file == 2) {
+                    if ($0 !~ /^[[:space:]]*(#|$)/) bad = 1
+                    next
+                }
+                order[++n1] = "L" $0
+            }
+            END {
+                if (bad) exit 2
+                for (i = 1; i <= n1; i++) {
+                    t = substr(order[i], 1, 1); x = substr(order[i], 2)
+                    if (t == "L") { print x; continue }
+                    if ((2, x) in blk) { print blk[2, x]; seen[x] = 1 }
+                    else print blk[1, x]
+                }
+                hdr = 0
+                for (i = 1; i <= n2; i++) {
+                    if (mykeys[i] in seen) continue
+                    if (!hdr) { print ""; print "# kept from your kernel.conf (not in the shipped one)"; hdr = 1 }
+                    print blk[2, mykeys[i]]
+                }
+            }' "$2" "$3"
+        exit $? ;;
     list)
         echo "# kernel.org offers:"
         _releases | awk '{printf "    %-12s %s\n", $1, $2}'
@@ -148,7 +202,9 @@ case "${1:-}" in
         # the slice is the header above, which grew: derive the end from
         # the header itself rather than hard-coding a line number that a
         # new command silently pushes out of range.
-        sed -n '2,/^# Settings:/p' "$0" | sed '$d' | sed 's/^# \?//'; exit 0 ;;
+        # (the AI-modified marker is file bookkeeping, not help)
+        sed -n '2,/^# Settings:/p' "$0" | sed '$d' | grep -v '^# AI-modified:' \
+            | sed 's/^# \?//'; exit 0 ;;
     "") ;;
     search|find)
         # `lfs-kernel search AR9271` is what a person types, and it used to
@@ -200,6 +256,18 @@ fi
 # it was.  set -f: FIRMWARE_* holds patterns, not files of this directory.
 set -f
 CONFIG_SET="$(echo ${CONFIG_SET:-})"
+# GROUPS: CONFIG_SET_<NAME>="..." -- one per `enable <name>` (CONFIG_SET_AMD_MIC),
+# or your own (CONFIG_SET_QEMU).  Delete the variable and the group is gone.
+# CONFIG_SET itself stays your own list.  What the build applies is all of
+# them, in file order, the same symbol named twice taking the LAST value.
+_CS_BASE="$CONFIG_SET"
+_CS_GROUPS="$(grep -oE '^[[:space:]]*CONFIG_SET_[A-Za-z0-9_]+=' "$CONF" \
+              | sed 's/^[[:space:]]*//; s/=$//' | awk '!s[$0]++' | tr '\n' ' ')"
+_cs_all="$_CS_BASE"
+for _g in $_CS_GROUPS; do _cs_all="$_cs_all ${!_g:-}"; done
+CONFIG_SET="$(printf '%s\n' $_cs_all | awk -F= 'NF {v[$1]=$0; if (!($1 in o)) {o[$1]=++n; k[n]=$1}} END {for (i=1;i<=n;i++) printf "%s ", v[k[i]]}')"
+CONFIG_SET="$(echo $CONFIG_SET)"
+unset _cs_all _g
 FIRMWARE_ONLY="$(echo ${FIRMWARE_ONLY:-})"
 FIRMWARE_BUILTIN="$(echo ${FIRMWARE_BUILTIN:-})"
 set +f
@@ -290,8 +358,8 @@ elif [ "${_FWONLY:-0}" = 1 ] && [ "$VERSION" = latest ]; then
     # newest -- for a question answered entirely by /lib/modules and the
     # boot log -- printed "newest stable on kernel.org", and on a machine
     # with no network it EXITED instead of reporting.
-    VERSION="$(uname -r | sed "s/-.*//")"
-    if [ ! -d "/lib/modules/$VERSION" ] && [ ! -d "/lib/modules/$(uname -r)" ]; then
+    VERSION="$(uname -r | sed "s/-.*//")"   # uname: the running kernel, reported (no network)
+    if [ ! -d "/lib/modules/$VERSION" ] && [ ! -d "/lib/modules/$(uname -r)" ]; then   # uname: report
         VERSION="$(_latest_stable)"
         [ -n "$VERSION" ] || { echo "!! no /lib/modules for the running kernel, and kernel.org is unreachable"; exit 1; }
     fi
@@ -435,10 +503,18 @@ _kcfg_state() {      # <config> <SYMBOL> -- what that symbol is, in words
 # ONE WRITER FOR kernel.conf.  `config set`, `config from` and `enable` all
 # change one KEY="value" line in a file the user edits by hand, so they all
 # back it up the same way and none of them rewrites anything else.
+# ONE BACKUP PER RUN: `enable <machine>` writes a group per row, and each
+# write made its own kernel.conf.bak-* -- nine of them for one command.
+_CONF_BAK=""
+_conf_backup() {
+    [ -n "$_CONF_BAK" ] && return 0
+    _CONF_BAK="$CONF.bak-$(date +%Y%m%d-%H%M%S)"
+    cp -p "$CONF" "$_CONF_BAK" || { echo "!! could not back up $CONF"; _CONF_BAK=""; return 1; }
+}
+
 _conf_set_var() {   # <KEY> <value>
     local key="$1" val="$2" bak tmp line _w _n=0
-    bak="$CONF.bak-$(date +%Y%m%d-%H%M%S)"
-    cp -p "$CONF" "$bak" || { echo "!! could not back up $CONF"; return 1; }
+    _conf_backup || return 1; bak="$_CONF_BAK"
     # up to four entries stay on one line; more get one line each, so a
     # machine's twenty symbols read as a list, not a 600-column line.
     set -f
@@ -469,9 +545,29 @@ _conf_set_var() {   # <KEY> <value>
     else
         printf '\n%s\n' "$line" >> "$CONF"
     fi
-    echo "# $CONF (backup: $(basename "$bak"))"
+    [ -n "${_CONF_BAK_SAID:-}" ] || { echo "# $CONF (backup: $(basename "$bak"))"; _CONF_BAK_SAID=1; }
     echo "#   $key=\"$(set -f; echo $val)\""
 }
+
+_conf_del_var() {   # <KEY> -- the assignment goes, multi-line value and all
+    local key="$1" bak tmp
+    grep -qE "^[[:space:]]*$key=" "$CONF" || return 0
+    _conf_backup || return 1; bak="$_CONF_BAK"
+    tmp="$(mktemp)"
+    awk -v k="^[[:space:]]*$key=" '
+        skip { if (index($0, "\"")) skip = 0; next }
+        $0 ~ k {
+            rest = $0; sub(/^[^=]*=/, "", rest)
+            if (rest ~ /^"/ && gsub(/"/, "\"", rest) == 1) skip = 1
+            next }
+        { print }' "$CONF" > "$tmp" && cat "$tmp" > "$CONF"
+    rm -f "$tmp"
+    [ -n "${_CONF_BAK_SAID:-}" ] || { echo "# $CONF (backup: $(basename "$bak"))"; _CONF_BAK_SAID=1; }
+    echo "#   $key removed"
+}
+
+# the group variable of a table row: amdgpu-strix -> CONFIG_SET_AMDGPU_STRIX
+_cs_group() { printf 'CONFIG_SET_%s' "$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9\n' '_')"; }
 
 # WHAT A SYMBOL IS, ACCORDING TO THE TREE: bool, tristate, or unknown --
 # which decides whether `enable` may say =m.
@@ -513,7 +609,7 @@ _ksym_scan() {   # <pattern> -- SYMBOL<TAB>type<TAB>prompt, for matches only
 
 # THE MODULES THIS KERNEL HAS: which version's /lib/modules to read.
 _kmod_ver() {
-    local r; r="$(uname -r)"
+    local r; r="$(uname -r)"   # uname: modules of the RUNNING kernel (check)
     [ -d "/lib/modules/$r" ] && { printf '%s' "$r"; return 0; }
     ls -1 /lib/modules 2>/dev/null | sort -V | tail -n1
 }
@@ -533,7 +629,10 @@ if [ "${_CFGCMD:-0}" = 1 ]; then
         echo "# the next build's .config"
         echo "#   CONFIG_FROM    = $CONFIG_FROM"
         echo "#   CONFIG_REFRESH = ${CONFIG_REFRESH:-olddefconfig}"
-        echo "#   CONFIG_SET     = ${CONFIG_SET:-(nothing)}"
+        echo "#   CONFIG_SET     = ${_CS_BASE:-(nothing)}"
+        for _g in $_CS_GROUPS; do
+            printf '#   %-14s = %s\n' "${_g#CONFIG_SET_}" "$(echo ${!_g:-})"
+        done
         echo "#   kept in         $KCFG_DIR  (CONFIG_KEEP=$CONFIG_KEEP builds)"
         echo
         for _f in last-good prev-good; do
@@ -646,7 +745,7 @@ if [ "${_CFGCMD:-0}" = 1 ]; then
         fi
         _kcfg_readable "$_src" || { echo "!! $_src is not a kernel config"; exit 1; }
         _ver="$(_kcfg_ver "$_src")"
-        [ -n "$_ver" ] || _ver="$(uname -r | sed 's/-.*//')"
+        [ -n "$_ver" ] || _ver="$(uname -r | sed 's/-.*//')"   # uname: fallback name only
         echo "# saving $_what  (kernel $_ver)"
         _kcfg_archive "$_src" "$_ver"
         if [ "$_good" = 1 ]; then
@@ -679,9 +778,25 @@ if [ "${_CFGCMD:-0}" = 1 ]; then
         _items=("${_CFGARGS[@]:1}")
         [ "${#_items[@]}" -gt 0 ] || {
             echo "!! lfs-kernel config $_sub SYMBOL[=VALUE] ..."; exit 1; }
-        # the current list, as words
+        # unset: out of every group as well -- the symbol is meant gone
+        if [ "$_sub" = unset ]; then
+            for _g in $_CS_GROUPS; do
+                _gnew=""
+                for _w in $(echo ${!_g:-}); do
+                    _keep=1
+                    for _i in "${_items[@]}"; do
+                        _isym="${_i%%=*}"; _isym="${_isym#CONFIG_}"
+                        [ "$_isym" = "${_w%%=*}" ] && _keep=0
+                    done
+                    [ "$_keep" = 1 ] && _gnew="$_gnew $_w"
+                done
+                _gnew="${_gnew# }"
+                [ "$_gnew" = "$(echo ${!_g:-})" ] || _conf_set_var "$_g" "$_gnew" || exit 1
+            done
+        fi
+        # the current list (yours, not the groups), as words
         _new=""
-        for _w in ${CONFIG_SET:-}; do
+        for _w in ${_CS_BASE:-}; do
             _keep=1
             for _i in "${_items[@]}"; do
                 _isym="CONFIG_${_i%%=*}"; _isym="CONFIG_${_isym#CONFIG_}"
@@ -758,7 +873,7 @@ mt7925|CFG80211=y MAC80211=y RFKILL=y WLAN_VENDOR_MEDIATEK=y MT7925E=y|mediatek/
 bluetooth-mtk|RFKILL=y BT=y BT_HCIBTUSB=y BT_HCIBTUSB_MTK=y BT_RFCOMM=y BT_BNEP=y|mediatek/mt7925|MediaTek Bluetooth (the MT7925 combo card), BUILT IN|mediatek/mt7925/BT_*
 amd-audio|SOUND=y SND=y SND_HDA_INTEL=y SND_HDA_CODEC_REALTEK=y SND_HDA_CODEC_HDMI=y|-|speakers, headphone jack and HDMI/DP audio (Realtek HDA codec), BUILT IN
 amd-mic|SND_SOC_AMD_ACP_COMMON=m SND_SOC_AMD_ACP_PCI=m SND_AMD_ASOC_ACP70=m SND_SOC_AMD_LEGACY_MACH=m SND_AMD_ACP_CONFIG=y SND_SOC_AMD_ACP63_TOPLEVEL=m SND_SOC_AMD_PS=m SND_SOC_AMD_PS_MACH=m|-|the internal digital microphones (AMD ACP 6.3/7.0/7.1), MODULES -- load/unload to switch the mic
-amd-laptop|I2C=y HID=y HWMON=y ACPI_BATTERY=y THINKPAD_ACPI=y ACPI_VIDEO=y BACKLIGHT_CLASS_DEVICE=y RFKILL=y AMD_PMC=y AMD_SFH_HID=y SENSORS_K10TEMP=y X86_AMD_PSTATE=y AMD_IOMMU=y PINCTRL_AMD=y I2C_DESIGNWARE_PLATFORM=y I2C_PIIX4=y I2C_HID=y I2C_HID_ACPI=y HID_MULTITOUCH=y USB4=y TYPEC=y USB_ROLE_SWITCH=y TYPEC_UCSI=y UCSI_ACPI=y TCG_TPM=y TCG_CRB=y BLK_SED_OPAL=y|amd-ucode|Ryzen AI laptop platform, BUILT IN: s2idle suspend (PMC), sensors, touchpad (I2C HID), USB4/Type-C, TPM, Opal SSD, ThinkPad keys/battery/fan, CPU microcode in the image|amd-ucode/microcode_amd_fam1a*
+amd-laptop|NR_CPUS=64 I2C=y HID=y HWMON=y SUSPEND=y ACPI_BUTTON=y ACPI_BATTERY=y THINKPAD_ACPI=y ACPI_VIDEO=y BACKLIGHT_CLASS_DEVICE=y RFKILL=y AMD_PMC=y AMD_SFH_HID=y SENSORS_K10TEMP=y X86_AMD_PSTATE=y AMD_IOMMU=y PINCTRL_AMD=y I2C_DESIGNWARE_PLATFORM=y I2C_PIIX4=y I2C_HID=y I2C_HID_ACPI=y HID_MULTITOUCH=y USB4=y TYPEC=y USB_ROLE_SWITCH=y TYPEC_UCSI=y UCSI_ACPI=y TCG_TPM=y TCG_CRB=y BLK_SED_OPAL=y|amd-ucode|Ryzen AI laptop platform, BUILT IN: up to 64 CPU threads, suspend + lid button, s2idle (PMC), sensors, touchpad (I2C HID), USB4/Type-C, TPM, Opal SSD, ThinkPad keys/battery/fan, CPU microcode in the image|amd-ucode/microcode_amd_fam1a*
 thinkpad-p14s-gen6-amd|@amdgpu-strix @amd-npu @mt7925 @bluetooth-mtk @amd-audio @amd-mic @amd-laptop @v4l2-usb @nvme|-|ThinkPad P14s Gen 6 AMD, Ryzen AI 9 HX PRO 370: drivers built in; camera and microphone as modules
 '
 
@@ -793,8 +908,8 @@ _kdev_list() {
 if [ "${_CHECK:-0}" = 1 ]; then
     _rc="$(mktemp)"
     if [ -r /proc/config.gz ]; then gunzip < /proc/config.gz > "$_rc" 2>/dev/null
-    elif [ -r "/boot/config-$(uname -r)" ]; then cp "/boot/config-$(uname -r)" "$_rc"
-    elif [ -n "${ESP:-}" ] && [ -r "$ESP/config-$(uname -r)" ]; then cp "$ESP/config-$(uname -r)" "$_rc"
+    elif [ -r "/boot/config-$(uname -r)" ]; then cp "/boot/config-$(uname -r)" "$_rc"   # uname: the running config (check)
+    elif [ -n "${ESP:-}" ] && [ -r "$ESP/config-$(uname -r)" ]; then cp "$ESP/config-$(uname -r)" "$_rc"   # uname: the running config (check)
     fi
     echo "# running kernel: $(uname -r)"
     _bad=0
@@ -933,14 +1048,27 @@ if [ "${_DISABLE:-0}" = 1 ]; then
         _dfwb="$_dfwb $(printf '%s' "$_row" | cut -d'|' -f5)"
         echo "# $_a: out"
     done
+    # its group goes; a symbol another group still names stays (RFKILL for
+    # Bluetooth when Wi-Fi is disabled)
+    for _a in "${_exp[@]}"; do
+        _conf_del_var "$(_cs_group "$_a")" || exit 1
+    done
+    # a list written before the groups (one CONFIG_SET for everything):
+    # the row's symbols out of it, unless a remaining group names them
+    _still=""
+    for _g in $_CS_GROUPS; do
+        _skip=0
+        for _a in "${_exp[@]}"; do [ "$_g" = "$(_cs_group "$_a")" ] && _skip=1; done
+        [ "$_skip" = 1 ] || _still="$_still ${!_g:-}"
+    done
     _new=""
-    for _w in ${CONFIG_SET:-}; do
+    for _w in ${_CS_BASE:-}; do
         _keep=1
         for _i in $_dsyms; do [ "${_i%%=*}" = "${_w%%=*}" ] && _keep=0; done
         [ "$_keep" = 1 ] && _new="$_new $_w"
     done
     _new="${_new# }"
-    [ "$_new" = "${CONFIG_SET:-}" ] || _conf_set_var CONFIG_SET "$_new" || exit 1
+    [ "$_new" = "${_CS_BASE:-}" ] || _conf_set_var CONFIG_SET "$_new" || exit 1
     set -f
     _newb=""
     for _w in ${FIRMWARE_BUILTIN:-}; do
@@ -974,11 +1102,12 @@ if [ "${_ENABLE:-0}" = 1 ]; then
         esac
     done
     _args=("${_exp[@]}")
-    _syms=""; _fw=""; _fwb=""; _unknown=""
+    _syms=""; _fw=""; _fwb=""; _unknown=""; _rows=""; _rsyms=""
     for _a in "${_args[@]}"; do
         _row="$(_kdev_line "$_a")"
         if [ -n "$_row" ]; then
-            _syms="$_syms $(printf '%s' "$_row" | cut -d'|' -f2)"
+            _rows="$_rows $_a"
+            _rsyms="$_rsyms $(printf '%s' "$_row" | cut -d'|' -f2)"
             _f="$(printf '%s' "$_row" | cut -d'|' -f3)"
             [ "$_f" = "-" ] || _fw="$_fw $_f"
             _fwb="$_fwb $(printf '%s' "$_row" | cut -d'|' -f5)"
@@ -1007,21 +1136,27 @@ if [ "${_ENABLE:-0}" = 1 ]; then
         echo "   lfs-kernel enable SYM=m             # if you are sure"
         exit 1
     fi
-    # merge into CONFIG_SET, last value wins, order kept -- and the same
-    # symbol named twice by one machine (RFKILL=y by Wi-Fi AND Bluetooth)
-    # is one entry
-    _syms="$(printf '%s\n' $_syms | awk -F= '{v[$1]=$0; if (!($1 in o)) {o[$1]=++n; k[n]=$1}} END {for (i=1;i<=n;i++) printf "%s ", v[k[i]]}')"
+    # A ROW IS A GROUP: its symbols go into CONFIG_SET_<ROW>, written whole,
+    # so `disable <row>` (or deleting the variable) takes exactly them away.
+    for _a in $_rows; do
+        _gs="$(_kdev_line "$_a" | cut -d'|' -f2)"
+        _conf_set_var "$(_cs_group "$_a")" "$(echo $_gs)" || exit 1
+    done
+    # your own list loses what a group now carries (a list from before the
+    # groups held everything) and gains the plain SYM=VALUE arguments;
+    # last value wins, order kept
+    _syms="$(printf '%s\n' $_syms | awk -F= 'NF {v[$1]=$0; if (!($1 in o)) {o[$1]=++n; k[n]=$1}} END {for (i=1;i<=n;i++) printf "%s ", v[k[i]]}')"
     _new=""
-    for _w in ${CONFIG_SET:-}; do
+    for _w in ${_CS_BASE:-}; do
         _keep=1
-        for _i in $_syms; do
+        for _i in $_syms $_rsyms; do
             [ "CONFIG_${_i%%=*}" = "CONFIG_${_w%%=*}" ] && _keep=0
         done
         [ "$_keep" = 1 ] && _new="$_new $_w"
     done
     for _i in $_syms; do _new="$_new $_i"; done
     _new="$(printf '%s' "$_new" | sed 's/^ *//')"
-    _conf_set_var CONFIG_SET "$_new" || exit 1
+    [ "$_new" = "${_CS_BASE:-}" ] || _conf_set_var CONFIG_SET "$_new" || exit 1
     # the firmware, if this hardware needs some and it is not already named
     if [ -n "$_fw" ] && [ "${FIRMWARE_FROM:-none}" != none ]; then
         _fwnew="${FIRMWARE_ONLY:-}"
@@ -1067,8 +1202,8 @@ if [ "${_MODCMD:-0}" = 1 ]; then
     _nld="$(printf '%s\n' "$_loaded" | grep -c . || true)"
     _nbi="$(printf '%s\n' "$_builtin" | grep -c . || true)"
     echo "# kernel $_mver: $_nall module(s) built, $_nld loaded, $_nbi built in"
-    [ "$_mver" = "$(uname -r)" ] \
-        || echo "#   (the running kernel is $(uname -r) -- this is another one)"
+    # uname: report -- which kernel is running, beside the one asked about
+    [ "$_mver" = "$(uname -r)" ] || echo "#   (the running kernel is $(uname -r) -- this is another one)"
     if [ -z "$_pat" ]; then
         echo "# loaded now:"
         printf '%s\n' "$_loaded" | grep . | tr '\n' ' ' | fold -s -w 72 | sed 's/^/    /'
@@ -1600,7 +1735,7 @@ if [ "${_VERIFY:-0}" = 1 ]; then
     _lg=/etc/pkgusr/kernel.last-good
     if [ -s "$_lg" ]; then
         _lgv="$(cat "$_lg")"
-        if [ "$_lgv" = "$(uname -r | sed 's/-.*//')" ]; then
+        if [ "$_lgv" = "$(uname -r | sed 's/-.*//')" ]; then   # uname: last-good tracking
             echo "  note  last kernel known to boot: $_lgv (it is running now)"
         else
             echo "  note  last kernel known to boot: $_lgv"
@@ -1981,7 +2116,7 @@ _fw_repo() {   # the linux-firmware checkout, or empty
 # for, then whatever is installed under /lib/modules, and SAY which one.
 _fw_modver() {
     local v
-    for v in "${VERSION:-}" "$(uname -r)"; do
+    for v in "${VERSION:-}" "$(uname -r)"; do   # uname: modules of the running kernel
         [ -n "$v" ] && [ -d "/lib/modules/$v" ] && { printf '%s' "$v"; return 0; }
     done
     ls -1d /lib/modules/*/ 2>/dev/null | sed 's|.*/modules/||; s|/$||' \

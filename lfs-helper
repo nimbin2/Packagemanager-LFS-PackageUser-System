@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.438)
+# AI-modified: Claude Opus 5.5 (1.14.461)
 
 # --------------------------------------------------------------------------- #
 # Read ourselves ONCE, before doing anything.
@@ -50,7 +50,7 @@ set -u
 # Bump on every change that alters behaviour.  `lfs-helper --version` makes it
 # possible to tell at a glance whether the copy inside the chroot is the one
 # that was just fixed -- guessing at that has wasted a lot of time.
-LFS_HELPER_VERSION="1.14.450"
+LFS_HELPER_VERSION="1.14.461"
 
 # A fingerprint of this file's own contents.  A hand-maintained version number
 # goes stale the moment someone forgets to bump it -- and the reason for
@@ -1845,7 +1845,7 @@ _merge_dir_into() {
             # home was never repaired, and `fix-home` reported success while
             # changing nothing that mattered.  The destination's copies are
             # the current ones; the husk's are a duplicate of the same idea.
-            rm -f "$f" 2>/dev/null || { kept=$((kept+1)); _MERGE_KEPT="$_MERGE_KEPT$f"$'"'"'\n'"'"'; }
+            rm -f "$f" 2>/dev/null || { kept=$((kept+1)); _MERGE_KEPT="$_MERGE_KEPT$f"$'\n'; }
         else
             kept=$((kept+1)); _MERGE_KEPT="$_MERGE_KEPT$f"$'\n'
         fi
@@ -2953,6 +2953,41 @@ _stdint_env() {   # <log> <envpass> -> " CXXFLAGS='...'" once
     printf " %s='%s'" "$var" "${cur:+$cur }$inc"
 }
 
+# A WARNING THE PACKAGE ITSELF MADE AN ERROR.
+#
+#     errno-to-name.h:71:23: error: initialized field overwritten [-Werror=override-init]
+# is not a broken build: elogind turns override-init into an error, and the
+# errno table it generates from this glibc names a number twice.  The
+# compiler names the switch in the brackets, and the retry turns exactly
+# that one back into a warning -- -Wno-error=<name>, after the package's
+# own -Werror=<name> on the command line (meson, cmake and configure all
+# put CFLAGS after the project's flags).  Only names the log shows, once.
+_werror_names() {   # <log> -> override-init ... (unique, one per line)
+    grep -aoE "error: .*\[-Werror=[A-Za-z0-9_=-]+\]" "$1" 2>/dev/null \
+        | grep -oE "\[-Werror=[A-Za-z0-9_=-]+\]" \
+        | sed -E 's/^\[-Werror=//; s/\]$//' | sort -u
+}
+
+_werror_env() {   # <log> <envpass> -> " CFLAGS='...' CXXFLAGS='...'" once
+    local log="$1" ep="$2" w add="" var cur out=""
+    for w in $(_werror_names "$log"); do
+        case "$ep" in *"-Wno-error=$w"*) continue ;; esac    # tried already
+        add="$add -Wno-error=$w"
+    done
+    add="${add# }"
+    [ -n "$add" ] || return 1
+    for var in CFLAGS CXXFLAGS; do
+        cur="$(printf '%s' "$(build_env_pairs)$ep" | grep -oE "$var='[^']*'" | tail -n1 \
+               | sed -E "s/^$var='//; s/'\$//")"
+        out="$out $(printf "%s='%s'" "$var" "${cur:+$cur }$add")"
+    done
+    note >&2 "# the package made a warning an error ($add)"
+    note >&2 "#   -- retrying with it a warning again"
+    note >&2 "#   to keep it: machine.conf [$(unprefix_pkg_user "${name:-pkg}")]"
+    note >&2 "#     c_args = $add"
+    printf '%s' "$out"
+}
+
 # THE NAMES A PACKAGE MIGHT GO BY, given the pkg-config module it ships.
 # gtk4 asked for libtiff-4; the book's page is `tiff`.  The helper tried
 # libtiff-4, liblibtiff-4, libtiff, tiff-4 -- never the name with BOTH the
@@ -3167,6 +3202,37 @@ _ldconfig_from_log() {   # <log> <envpass-so-far>
     say "# auto-repair: the Makefile runs ldconfig by full path; retrying with" >&2
     say "#   LDCONFIG=$_w (the cache is refreshed as root after the install)" >&2
     printf " LDCONFIG='%s' MAKEFLAGS='%s LDCONFIG=%s'" "$_w" "$_mf" "$_w"
+}
+
+# SYSTEMD, ON A SYSTEM WITHOUT IT.
+#
+# BLFS 13 is published for systemd only, so on SysV the pages come from the
+# systemd book -- and a configure line there never says --disable-systemd,
+# because on systemd there is nothing to disable.  BlueZ then stops with
+#     configure: error: systemd system unit directory is required
+# The cure is the switch the SysV pages always carried, and it is the same
+# every time: --disable-systemd, added to ./configure in the script (the old
+# one is kept beside it).  Only on a machine with no systemd, only when the
+# log says systemd is required, only once.
+_systemd_off_from_log() {   # <log> <script> <name>
+    local log="$1" script="$2" pkg="${3:-}"
+    [ -f "$log" ] && [ -f "$script" ] || return 1
+    [ -d /run/systemd/system ] && return 1
+    grep -qiE "systemd (system )?unit (directory|dir) is required|systemd.*is required|requires systemd" \
+        "$log" 2>/dev/null || return 1
+    grep -qE -- "--disable-systemd|--without-systemd" "$script" && return 1
+    grep -qE "(^|[[:space:]/])configure([[:space:]]|$)" "$script" || return 1
+    cp -p "$script" "$script.bak-$(date +%Y%m%d-%H%M%S)" || return 1
+    sed -i -E 's#(^|[[:space:]])(\./configure|\.\./configure)([[:space:]]|$)#\1\2 --disable-systemd\3#' "$script" || return 1
+    grep -qF -- "--disable-systemd" "$script" || return 1
+    note "# a SysV system, and the page is the systemd book's (BLFS 13 has no"
+    note "#   SysV edition): adding --disable-systemd to ./configure and trying again"
+    note "#   in $script (the old one is beside it as .bak-<date>)"
+    note "#   A REGENERATED SCRIPT LOSES IT.  To keep it:"
+    note "#     /etc/pkgusr/stacks/machine.conf"
+    note "#     [${pkg:-<package>}]"
+    note "#     configure_args = --disable-systemd"
+    return 0
 }
 
 _meson_opt_from_log() {   # <log> <script> <name>
@@ -4697,15 +4763,15 @@ real=/usr/bin/install
 # denied") before printf ever runs, and 2>/dev/null on printf cannot
 # suppress it -- which is how the recorder's own message came to fail an
 # install that had finished.
-_sid_record() {   # _sid_record <line>
-    local f="$HOME/.pkgusr-setid.requests"
-    if [ -w "$f" ] || { [ ! -e "$f" ] && [ -w "$HOME" ]; }; then
-        printf '%s\n' "$1" >> "$f"
-    else
-        echo "*** (could not record: $1)" >&2
-        echo "***  apply it as root instead:  lfs-helper setid --run" >&2
-    fi
-}
+    _sid_record() {   # _sid_record <line>
+        local f="$HOME/.pkgusr-setid.requests"
+        if [ -w "$f" ] || { [ ! -e "$f" ] && [ -w "$HOME" ]; }; then
+            printf '%s\n' "$1" >> "$f"
+        else
+            echo "*** (could not record: $1)" >&2
+            echo "***  apply it as root instead:  lfs-helper setid --run" >&2
+        fi
+    }
 args=(); skipped=""; _setid_mode=""
 
 # BUNDLED SHORT OPTIONS FIRST, or none of the rules below see what they are
@@ -4938,15 +5004,15 @@ real=/usr/bin/chmod
 # denied") before printf ever runs, and 2>/dev/null on printf cannot
 # suppress it -- which is how the recorder's own message came to fail an
 # install that had finished.
-_sid_record() {   # _sid_record <line>
-    local f="$HOME/.pkgusr-setid.requests"
-    if [ -w "$f" ] || { [ ! -e "$f" ] && [ -w "$HOME" ]; }; then
-        printf '%s\n' "$1" >> "$f"
-    else
-        echo "*** (could not record: $1)" >&2
-        echo "***  apply it as root instead:  lfs-helper setid --run" >&2
-    fi
-}
+    _sid_record() {   # _sid_record <line>
+        local f="$HOME/.pkgusr-setid.requests"
+        if [ -w "$f" ] || { [ ! -e "$f" ] && [ -w "$HOME" ]; }; then
+            printf '%s\n' "$1" >> "$f"
+        else
+            echo "*** (could not record: $1)" >&2
+            echo "***  apply it as root instead:  lfs-helper setid --run" >&2
+        fi
+    }
 me="$(id -un)"
 for a in "$@"; do
     case "$a" in
@@ -7773,6 +7839,12 @@ cmd_build() {
     [ "${PM_IN_TOOL_REPAIR:-0}" -lt 3 ] && _missing_dep_from_log "$log" >/dev/null && _perm_ish=1
     # ...nor "'uint8_t' does not name a type": the compiler names the fix
     _stdint_type "$log" >/dev/null && _perm_ish=1
+    # ...nor "error: ... [-Werror=override-init]": the compiler names it
+    [ -n "$(_werror_names "$log")" ] && _perm_ish=1
+    # ...nor "systemd system unit directory is required" on SysV
+    [ ! -d /run/systemd/system ] \
+        && grep -qiE "systemd (system )?unit (directory|dir) is required|systemd.*is required|requires systemd" "$log" 2>/dev/null \
+        && _perm_ish=1
     # SAY WHY THERE WAS NO RETRY.  cmake failed twice on the same missing
     # directory with no attempt and no explanation, which left the only
     # evidence -- "did the loop run?" -- invisible.  A decision not to act is
@@ -7814,10 +7886,13 @@ cmd_build() {
         fi
         create_missing_dirs_from_log "$log" "$owner" && _fixed_something=1
         _meson_opt_from_log "$log" "$s" "$name" && _fixed_something=1
+        _systemd_off_from_log "$log" "$s" "$(unprefix_pkg_user "$name")" && _fixed_something=1
         _ldc_env="$(_ldconfig_from_log "$log" "$envpass")" \
             && { envpass="$envpass$_ldc_env"; _LDCONFIG_OVERRIDDEN=1; _fixed_something=1; }
         _std_env="$(_stdint_env "$log" "$envpass")" \
             && { envpass="$envpass$_std_env"; _fixed_something=1; }
+        _we_env="$(_werror_env "$log" "$envpass")" \
+            && { envpass="$envpass$_we_env"; _fixed_something=1; }
         _install_missing_tool "$log" && _fixed_something=1
         _install_missing_dep "$log" && _fixed_something=1
         # the package's own leftovers from a previous install of the same
@@ -8267,14 +8342,10 @@ cmd_build() {
            && ! command -v systemctl >/dev/null 2>&1; then
             fail "!"
             fail "! This is a SysV system, and the page that produced this"
-            fail "! script came from the SYSTEMD book -- which never passes"
-            fail "! --disable-systemd, because on a systemd machine there is"
-            fail "! nothing to disable.  Get the right book:"
-            fail "!     blfs fetch stable-sysv"
-            fail "!     packagemanager install $(unprefix_pkg_user "$name") --run --regenerate"
-            fail "!   That fixes every later package too, not just this one."
-            fail "!   If this machine cannot reach the network, disable it per"
-            fail "!   package instead:"
+            fail "! script came from the SYSTEMD book -- BLFS 13 has no SysV"
+            fail "! edition, and its configure lines never pass"
+            fail "! --disable-systemd.  The retry adds it to ./configure; when"
+            fail "! the package needs it somewhere else, set it per package:"
             fail "!     /etc/pkgusr/stacks/machine.conf"
             fail "!     [$(unprefix_pkg_user "$name")]"
             fail "!     configure_args = --disable-systemd"

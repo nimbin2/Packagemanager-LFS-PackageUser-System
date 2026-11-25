@@ -2,7 +2,7 @@
 # hdparm) and what the GPU does
 # (glxinfo, eglinfo, vulkaninfo, vainfo, nvtop), what input devices send
 # (evtest), and a one-screen summary of all of it (fastfetch).
-# stack-version: 1.14.450
+# stack-version: 1.14.461
 # AI-modified: Claude Opus 5.5 (1.14.450)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack.

@@ -1,4 +1,5 @@
 #!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.461)
 # End-to-end test for lfs crosschain script generation.
 #
 # Builds a REAL (tiny) package through a REAL generated script: unpack from a
@@ -124,6 +125,10 @@ for n in sel:
     s, e = bounds[n - 1]
     out.append("")
     out.append("#== block %d/%d ==" % (n, len(bounds)))
+    # SUITE_BLOCKS=1 names each block in the output, so a FAIL can be traced
+    # to its block number (--only N) without reading the whole file
+    out.append('[ -n "${SUITE_BLOCKS:-}" ] && echo "@@ block %d: %s"'
+               % (n, re.sub(r'["$`\\]', '', title(s))))
     out.extend(lines[s:e])
 out.extend(lines[summary:])
 sys.stderr.write("running %d of %d blocks: %s\n"
@@ -237,14 +242,18 @@ skip() { echo "  SKIP  $1"; _tick skip; }
 # A test that cannot fail is worse than no test, so the slicer is shared and
 # there is exactly one of it.
 _slice_fn() {   # _slice_fn <file> <fn>
+    # An indented definition counts too (the wrappers' _sid_record lives in
+    # a heredoc, indented so it is not mistaken for a function of the file
+    # itself); it ends at the `}` with the same indentation.
     awk -v fn="$2" '
-        BEGIN { start = "^" fn "\\(\\) \\{" }
+        BEGIN { start = "^[[:space:]]*" fn "\\(\\) \\{" }
         !inside && $0 ~ start {
             print
+            ind = $0; sub(/[^[:space:]].*$/, "", ind)
             if ($0 !~ /\}[[:space:]]*$/) inside = 1
             next
         }
-        inside { print; if ($0 ~ /^\}/) inside = 0 }
+        inside { print; if (substr($0, 1, length(ind) + 1) == ind "}" ) inside = 0 }
     ' "$1"
 }
 
@@ -961,7 +970,9 @@ if [ -f "$helper_src" ]; then
         || ok "files in the owner's tree are left alone"
     # unquoted paths in messages must be found too (bash and perl report them
     # bare), and the scan must stay bounded
-    grep -q 'grep -aoE "/\[A-Za-z0-9._/+-\]{6,}"' "$helper_src" \
+    # the class may grow (':' joined it, for "/path:" in ld messages); the
+    # check is that a bare absolute path is matched at all
+    grep -qF 'grep -aoE "/[A-Za-z0-9._/+' "$helper_src" \
         && ok "unquoted paths in error messages are recognised" \
         || bad "only quoted paths are extracted; bash/perl messages missed"
     # -tmp manifests must map to the BASE package user (perl-tmp -> perl)
@@ -3540,7 +3551,8 @@ if [ -f "$_bl" ]; then
     # (1.14.212).
     grep -q '_TEST_CONTENT_RE' "$_bl" \
         || _p="$_p;a test block is classified only by the prose around it"
-    grep -q '_by_content = _test_content_reason' "$_bl" \
+    # (a root-only reason may be asked before it: still content, still first)
+    grep -qE '_by_content = (.* or )?_test_content_reason' "$_bl" \
         || _p="$_p;the content check is defined and not used first"
     _tc="$(python3 - "$_bl" <<'PYTC'
 import re, sys
@@ -3933,7 +3945,9 @@ if [ -f "$pm_src" ]; then
     # meson stopped with `ERROR: Unknown option: "book"` (1.14.240).
     # _warn_unknown_meson_opts cannot catch it: at script-generation time
     # the source is not unpacked and there is no meson.options to check.
-    _am2="$(_slice_def "$pm_src" apply_machine_opts)"
+    # the merge moved into _apply_machine_opts_inner (the outer one keeps
+    # the script's checksum); the reserved set lives there
+    _am2="$(_slice_def "$pm_src" apply_machine_opts; _slice_def "$pm_src" _apply_machine_opts_inner)"
     printf '%s' "$_am2" | grep -q 'for _reserved in' \
         || _p="$_p;a tool-level machine.conf key can still reach the build line"
     _bko="$(python3 - "$pm_src" "$T" 2>&1 <<'PYBK'
@@ -3976,7 +3990,9 @@ open(os.environ["PM_MACHINE_CONF"], "w").write(
 mod = types.ModuleType("pm"); mod.__file__ = sys.argv[1]
 exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), mod.__dict__)
 one = mod._blfs_book_flags("linux-pam")
-other = mod._blfs_book_flags("webkitgtk")
+# a package nothing points elsewhere: webkitgtk is media.stack's, which
+# reads svn (from-book svn), so it HAS flags wherever the svn book is cached
+other = mod._blfs_book_flags("zz-no-such-package")
 print("OK" if one and "zz-sysv.html" in one[-1] and not other
       else "BAD %r %r" % (one, other))
 PYBO
@@ -4126,8 +4142,9 @@ if [ -f "$pm_src" ] && [ -f "$_hlv" ]; then
     # written ONLY after every phase succeeded
     # the marker line and the success line must be in the same few lines:
     # a marker written anywhere else is a marker written on failure too
-    grep -A34 'WHAT IS INSTALLED IS WHAT FINISHED' "$_hlv" \
-        | grep -q 'all phases complete' \
+    # (the marker is _record_installed now, called on each success path)
+    grep -B3 'done (all phases complete)' "$_hlv" \
+        | grep -q '_record_installed "\$name"' \
         || _p="$_p;the marker is not written at the success point"
     _mk="$T/mk"; rm -rf "$_mk"; mkdir -p "$_mk/pkgusr/p_zzver"
     printf "name='zzver'\nname_version='ZzVer-2.0'\n" \
@@ -4693,7 +4710,7 @@ _p=""
 _hl9="$(dirname "$LFS_TOOL")/lfs-helper"
 if [ -f "$_hl9" ]; then
     _rpa="$(_slice_fn "$_hl9" run_phase_as)"
-    _hb10="$(grep -A14 'IS A COMPOUND PHASE TOO' "$_hl9")"
+    _hb10="$(grep -A30 'IS A COMPOUND PHASE TOO' "$_hl9")"
     printf '%s' "$_rpa" | grep -q '\*) LAST_FAILED_PHASE="$phase"' \
         || _p="$_p;a single-phase run does not record which phase failed"
     # `update` IS A COMPOUND PHASE TOO.  The mapping covered `all` only, so
@@ -4963,13 +4980,23 @@ os.environ["PKGUSR_CONFIG"] = "/dev/null"
 mod = types.ModuleType("pm"); mod.__file__ = sys.argv[1]
 exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), mod.__dict__)
 bad = []
+# ON PURPOSE, AND SAID SO (1.14.375): `avoid` keeps a package from being
+# PULLED IN; a stack that names it still builds it.  libreoffice is avoided
+# (harfbuzz recommends it) and named by apps.stack.  Such an avoid line says
+# so in its comment -- "NAMES it" -- and only that excuses the overlap.
+named_on_purpose = set()
+for f in sys.argv[2:]:
+    if os.path.basename(f) == "avoid.stack":
+        for ln in open(f):
+            if ln.startswith("avoid ") and "NAMES it" in ln:
+                named_on_purpose.add(ln.split()[1])
 for f in sys.argv[2:]:
     if os.path.basename(f) == "avoid.stack":
         continue
     rows = mod._parse_stack_file(f)
     build = {r["target"] for r in rows if r["kind"] in ("book", "git", "tar")}
     avoid = {r["target"] for r in rows if r["kind"] == "avoid"}
-    both = sorted(build & avoid)
+    both = sorted((build & avoid) - named_on_purpose)
     if both:
         bad.append("%s builds and avoids %s" % (os.path.basename(f), ", ".join(both)))
 print("BAD: " + "; ".join(bad) if bad else "OK")
@@ -7943,7 +7970,11 @@ PYQUOTE
     # did not, so cyrus-sasl ran `make install-saslauthd` -- introduced by
     # "If you need to run the saslauthd daemon at system startup ... install
     # the saslauthd.service unit included in blfs-systemd-units".
+    # the guard lives in the emitter extract_commands shares with the build
+    # extractor (_emit_command_elements): either place counts, if it is used
     _ec="$(sed -n '/^def extract_commands(/,/^def /p' "$_bt")"
+    printf '%s' "$_ec" | grep -q '_emit_command_elements' \
+        && _ec="$_ec$(sed -n '/^def _emit_command_elements(/,/^def /p' "$_bt")"
     printf '%s' "$_ec" | grep -q '_conditional_guard' \
         || _p="$_p;conditional blocks in the configuration section are run unconditionally"
 
@@ -8079,6 +8110,8 @@ class P:
 class Pre:
     def __init__(s, t): s.p = P(t)
     def find_previous(s, names): return s.p
+    # the guard reads the block's OWN commands first (root-only, tests)
+    def get_text(s): return ""
 assert b._conditional_guard(Pre(
     "If sudo or su is invoked for switching to the root user, ensure X")) is None
 PYRUST
@@ -8732,7 +8765,9 @@ if [ -n "$HELPER" ]; then
     fi
     # every tree scan must skip it -- otherwise each snapshot, ownership pass
     # and collector-group map walks every unpacked source tree
-    if [ "$(grep -c 'not -path "\${\?r}\?/build/\*"' "$HELPER")" -lt 3 ]; then
+    # (filtered with -not -path, or -- since the scans PRUNE -- named in a
+    # -path ... -prune group; either way the walk must not enter it)
+    if [ "$(grep -cE 'not -path "\$\{?r\}?/build/\*"|-path "\$r/build"|-path "\$_bld"' "$HELPER")" -lt 3 ]; then
         _p="$_p;a tree scan still descends into the build scratch"
     fi
     if [ -n "$_p" ]; then
@@ -8786,7 +8821,7 @@ if [ -f "$pmt" ]; then
         || bad "user create leaves an account nobody can use"
     su_body="$(sed -n '/^def _setup_application_user/,/^def _home_of/p' "$pmt")"
     case "$su_body" in
-        *'"chmod", "0750", home'*) ok "the account's home is private" ;;
+        *'"chmod", "0700", home'*|*'"chmod", "0750", home'*) ok "the account's home is private" ;;
         *) bad "the application's home stays world-readable" ;;
     esac
     case "$su_body" in
@@ -12190,7 +12225,7 @@ if [ -f "$helper_src" ]; then
   _p=""
   # (1.14.274: pruned rather than filtered -- either form excludes it)
   case "$_cb" in
-      *'-not -path "$_bld/*"'*|*'-path "$_bld" \) -prune'*) ;;
+      *'-not -path "$_bld/*"'*|*'-path "$_bld" \) -prune'*|*'-path "$_bld" -o '*'-prune'*) ;;
       *) _p="$_p;the build scratch is still scanned into every manifest" ;;
   esac
   case "$_cb" in
@@ -14049,7 +14084,9 @@ for _shield in /etc/ssl/certs/ISRG_Root_X1.pem /etc/pki/anchors/x.p11-kit \
 done
 echo "$_ncout" | grep -q "claimable /usr/bin/gcc" \
     || _p="$_p;never-claim shields too much"
-[ "$(grep -c -- '-not -path "\$r/root/\*"' "$helper_src")" = 2 ] \
+# filtered (-not -path "$r/root/*") or, since 1.14.274, pruned (-path "$r/root"
+# in a -prune group): both snapshot scans must leave /root out
+[ "$(grep -cE -- '-not -path "\$r/root/\*"|-path "\$r/root"' "$helper_src")" -ge 2 ] \
     || _p="$_p;a snapshot scan still sweeps /root (and would repollute a manifest)"
 _slice_fn "$helper_src" _adopt_pkgusr_tools | grep -q 'bash-completion/completions' \
     || _p="$_p;the completion file is claimed by nobody"
@@ -14076,8 +14113,10 @@ mkdir -p "$_fh/src/pkgusr/p_wget/log" "$_fh/src/p_wget/log" "$_fh/src/p_requests
 echo 'shared profile' > "$_fh/src/pkgusr/p_wget/.bash_profile"
 echo 'shared profile' > "$_fh/src/p_wget/.bash_profile"      # identical
 echo 'old build log'  > "$_fh/src/p_wget/log/first-try.log"  # unique
-echo 'DIFFERENT'      > "$_fh/src/p_wget/build"              # differs
-echo 'the real build' > "$_fh/src/pkgusr/p_wget/build"
+# (not `build`: that is a SKELETON file, the account's own copy wins and the
+# husk's is dropped by design -- a file of the user's is what must be kept)
+echo 'DIFFERENT'      > "$_fh/src/p_wget/notes"              # differs
+echo 'the real notes' > "$_fh/src/pkgusr/p_wget/notes"
 echo reqfile          > "$_fh/src/p_requests/pkg.lst"
 printf 'root:x:0:0::/root:/bin/bash\np_wget:x:10004:10004::%s/src/pkgusr/p_wget:/bin/bash\np_requests:x:10005:10005::%s/src/p_requests:/bin/bash\n' \
     "$_fh" "$_fh" > "$_fh/etc/passwd"
@@ -14097,12 +14136,12 @@ fi
 _fh_wget_out="$(_fh_run fix-home wget --run 2>&1)"
 _fh_run fix-home requests --run >/dev/null 2>&1
 _p=""
-echo "$_fh_wget_out" | grep -q "differs: .*p_wget/build" \
+echo "$_fh_wget_out" | grep -q "differs: .*p_wget/notes" \
     || _p="$_p;a kept file is not NAMED (the user is sent diffing directories by hand)"
 [ -f "$_fh/src/pkgusr/p_wget/log/first-try.log" ] || _p="$_p;the unique file was not moved into the real home"
 [ -e "$_fh/src/p_wget/.bash_profile" ] && _p="$_p;the identical stray copy was not deleted"
-[ "$(cat "$_fh/src/p_wget/build" 2>/dev/null)" = "DIFFERENT" ] || _p="$_p;a file that DIFFERS was not kept"
-[ "$(cat "$_fh/src/pkgusr/p_wget/build" 2>/dev/null)" = "the real build" ] || _p="$_p;the real home's file was touched"
+[ "$(cat "$_fh/src/p_wget/notes" 2>/dev/null)" = "DIFFERENT" ] || _p="$_p;a file that DIFFERS was not kept"
+[ "$(cat "$_fh/src/pkgusr/p_wget/notes" 2>/dev/null)" = "the real notes" ] || _p="$_p;the real home's file was touched"
 [ -d "$_fh/src/p_requests" ] && _p="$_p;a cleanly movable husk was left behind"
 [ -f "$_fh/src/pkgusr/p_requests/pkg.lst" ] || _p="$_p;the movable husk's files did not arrive"
 grep -q '^p_requests:.*:'"$_fh"'/src/pkgusr/p_requests:' "$_fh/etc/passwd" \
@@ -14209,7 +14248,9 @@ if [ -f "$_stk" ]; then
     # libxml2).  Unwanted branches are named instead.
     grep -q 'deps=required' "$_stk" \
         && _p="$_p;the stack drops recommendations wholesale again"
-    grep -qE '^avoid +qt6' "$_stk" \
+    # (the avoid lines live in avoid.stack since 1.14.224, included by all)
+    _avs="$(dirname "$LFS_TOOL")/stacks/avoid.stack"
+    grep -qE '^avoid +qt6' "$_stk" "$_avs" \
         || _p="$_p;the heavy branches are not named as avoided"
     # AVOID MUST REACH THE INSTALLER.  It printed "never built by this stack"
     # and passed nothing on, so the packages were built anyway.
@@ -14223,7 +14264,7 @@ if [ -f "$_stk" ]; then
     #  reports one parent per package, so a shared dependency recorded under
     #  an ignored parent was dropped -- harfbuzz then failed on graphite2.
     #  Unwanted leaves are named in the stack instead.)
-    grep -qE '^avoid +plasma-activities' "$_stk" \
+    grep -qE '^avoid +plasma-activities' "$_stk" "$_avs" \
         || _p="$_p;the KDE leaves an avoided okular pulls in are not named"
     for _want in harfbuzz pango gdk-pixbuf glib-networking adwaita-icon-theme; do
         grep -qE "^book +$_want" "$_stk" \
@@ -14283,6 +14324,7 @@ class P:
 class Pre:
     def __init__(self, txt): self.p = P(txt)
     def find_previous(self, names): return self.p
+    def get_text(self): return ""      # the block's own commands: none here
 # recommended/required -> our contract satisfies it, so the block RUNS
 assert b._conditional_guard(Pre("If you have installed the recommended dependencies on your system, remove the copies:")) is None
 assert b._conditional_guard(Pre("If you have installed the required tools, run:")) is None
@@ -15669,16 +15711,18 @@ _slice_fn "$helper_src" cmd_build | grep -q 'no automatic repair attempted' \
 # "${SNAP_ROOT%/}"/*)` matched nothing and `"$SRCROOT"/*` with an unset
 # SRCROOT excluded everything: cmake's missing directory was invisible on
 # the only system that matters.
-printf 'file INSTALL cannot make directory "/usr/share/vim/vimfiles/indent": No such file or directory.\n' > "$T/rootslash.log"
+# (a path no machine has: the vim one existed wherever vim is installed,
+#  and an existing directory is rightly not reported as missing)
+printf 'file INSTALL cannot make directory "/usr/share/zz-lfs-test/vimfiles/indent": No such file or directory.\n' > "$T/rootslash.log"
 _rs1="$({ echo 'SNAP_ROOT=/; SRCROOT=/usr/src'
           _slice_fn "$helper_src" missing_dirs_from_log
           echo 'missing_dirs_from_log '"$T"'/rootslash.log'; } | bash 2>/dev/null)"
-printf '%s\n' "$_rs1" | grep -q '/usr/share/vim/vimfiles/indent' \
+printf '%s\n' "$_rs1" | grep -q '/usr/share/zz-lfs-test/vimfiles/indent' \
     || _p="$_p;with the root at / (every real chroot) a missing directory is invisible"
 _rs2="$({ echo 'SNAP_ROOT=/'
           _slice_fn "$helper_src" missing_dirs_from_log
           echo 'missing_dirs_from_log '"$T"'/rootslash.log'; } | bash 2>/dev/null)"
-printf '%s\n' "$_rs2" | grep -q '/usr/share/vim/vimfiles/indent' \
+printf '%s\n' "$_rs2" | grep -q '/usr/share/zz-lfs-test/vimfiles/indent' \
     || _p="$_p;an unset SRCROOT turns the build-tree exclusion into a wildcard that excludes everything"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do
@@ -16030,10 +16074,13 @@ if [ -f "$_stk" ]; then
     # entries BEFORE gst-plugins-bad, because webrtcbin is compiled only if
     # libnice is there.  Those are dependencies, not extras.  What must hold
     # is that nothing after the extras marker is a book entry.
-    _marker=$(grep -n 'Everything from here needs GIT' "$_stk" | head -1 | cut -d: -f1)
+    # (in the FILE that has the marker: the desktop is three files now, and
+    #  the concatenation put media's and sway's book entries after it)
+    _mkf="$(grep -l 'Everything from here needs GIT' "$(dirname "$LFS_TOOL")"/stacks/*.stack 2>/dev/null | head -1)"
+    _marker=$( [ -n "$_mkf" ] && grep -n 'Everything from here needs GIT' "$_mkf" | head -1 | cut -d: -f1)
     if [ -n "$_marker" ]; then
         # `book git` belongs there: the clones cannot run before git exists.
-        awk -v m="$_marker" 'NR > m && /^book / && $2 != "git"' "$_stk" \
+        awk -v m="$_marker" 'NR > m && /^book / && $2 != "git"' "$_mkf" \
             | grep -q . \
             && _p="$_p;a book entry other than git sits after the extras marker"
     fi
@@ -16957,19 +17004,21 @@ python3 - "$_pmA" "$_ea" <<'PYS' || _p="$_p;the plan repeats the same variable p
 import sys, os, io, contextlib, importlib.machinery as m
 os.environ["LFS_BUILD_ENV"] = os.path.join(sys.argv[2], "empty.env")
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
-os.environ.pop("XORG_PREFIX", None)
+# (XORG_PREFIX/XORG_CONFIG are set to the book's default by now, 1.14.4xx;
+#  a variable that is a real choice is what the summary is for)
+os.environ.pop("QT6PREFIX", None)
 sc = os.path.join(sys.argv[2], "install_demo-1.0")
-open(sc, "w").write('build_pkg() {\n[ -n "${XORG_PREFIX:-}" ] || '
-                    '{ echo "this package needs XORG_PREFIX to be set" >&2; exit 1; }\n}\n')
+open(sc, "w").write('build_pkg() {\n[ -n "${QT6PREFIX:-}" ] || '
+                    '{ echo "this package needs QT6PREFIX to be set" >&2; exit 1; }\n}\n')
 buf = io.StringIO()
 with contextlib.redirect_stderr(buf), contextlib.redirect_stdout(buf):
     for pkg in ("libevdev", "libinput", "xorg-server"):
         pm._warn_unset_env(pkg, sc)
     pm._report_missing_env()
 out = buf.getvalue()
-assert out.count("needs XORG_PREFIX set before") == 1, out
+assert out.count("needs QT6PREFIX set before") == 1, out
 assert "needed by 3 package(s), first: libevdev" in out, out
-assert pm._MISSING_ENV["XORG_PREFIX"] == ["libevdev", "libinput", "xorg-server"]
+assert pm._MISSING_ENV["QT6PREFIX"] == ["libevdev", "libinput", "xorg-server"]
 PYS
 # the summary runs with the plan's other prerequisite report
 sed -n '/def _report_missing_tools/,/^def /p' "$_pmA" | grep -q '_report_missing_env()' \
@@ -17008,6 +17057,9 @@ import sys, os, tempfile, types, io, contextlib, importlib.machinery as m
 os.environ["LFS_BUILD_ENV"] = tempfile.mktemp()
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
 pm.shutil.which = lambda *a, **k: None
+# the lookup is _tool_available now (PATH, plus the profile.d dirs a login
+# shell adds); this machine's own cmake must not answer for the fixture
+pm._tool_available = lambda *a, **k: False
 d = tempfile.mkdtemp(); sc = os.path.join(d, "install_libaom-3.13.1")
 open(sc, "w").write("build_pkg() {\ncmake -B build\n}\n")
 buf = io.StringIO()
@@ -17255,7 +17307,7 @@ sed -n '/ALREADY THERE IS ALREADY STAGED/,/elif ! /p' "$_pmE" | grep -q 'staged=
 sed -n '/! \$name FAILED/,/auto-repair/p' "$_pmE" | grep -q '\[ "$staged" = "$s" \] ||' \
     || _p="$_p;the failure box prints a staged line even when there is no second file"
 # a missing Python module is named, not left inside pip's traceback
-_pl="$T/pylog"; mkdir -p "$_pl"
+_pl="$T/pylog.d"; mkdir -p "$_pl"   # (not $T/pylog: an earlier block writes that as a file)
 printf "    import pathspec\nModuleNotFoundError: No module named 'pathspec'\nerror: metadata-generation-failed\n" \
     > "$_pl/log"
 {
@@ -17414,7 +17466,11 @@ PYIDX
 fi
 grep -q 'def book_versions_all' "$_pmG" \
     || _p="$_p;the whole-book version map is gone"
-sed -n '/^def book_version(/,/^def /p' "$_pmG" | grep -q 'book_versions_all()' \
+# (per book since 1.14.4xx: _versions_for(book) holds one map per book,
+#  each loaded by book_versions_all)
+{ sed -n '/^def book_version(/,/^def /p' "$_pmG" | grep -qE 'book_versions_all\(\)|_versions_for\('; } \
+    && { sed -n '/^def _versions_for(/,/^def /p' "$_pmG" | grep -q 'book_versions_all(' \
+         || sed -n '/^def book_version(/,/^def /p' "$_pmG" | grep -q 'book_versions_all()'; } \
     || _p="$_p;book_version does not use the map"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do
@@ -17615,6 +17671,15 @@ i = s.index('        fail "! $name FAILED (phase ')
 j = s.index('        show_build_errors "$log"')
 body = "\n".join(l[4:] if l.startswith("    ") else l for l in s[i:j].split("\n"))
 print('set -u')
+# THE REPORT CALLS HELPERS NOW (_stdint_type, _stack_pin_hint, ...): the
+# real ones first, so the stubs below still win where a test wants them to
+import re as _re_h
+for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providing",
+           "_py_stdlib_lib", "_py_rebuild_cmd", "_stack_pin_hint", "_feature_needs_hint"):
+    _m = _re_h.search(r"^" + _h + r"\(\) *\{.*?^\}", s, _re_h.M | _re_h.S)
+    if _m:
+        print(_m.group(0))
+print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
@@ -17882,6 +17947,15 @@ i = s.index('        fail "! $name FAILED (phase ')
 j = s.index('        show_build_errors "$log"')
 body = "\n".join(l[4:] if l.startswith("    ") else l for l in s[i:j].split("\n"))
 print('set -u')
+# THE REPORT CALLS HELPERS NOW (_stdint_type, _stack_pin_hint, ...): the
+# real ones first, so the stubs below still win where a test wants them to
+import re as _re_h
+for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providing",
+           "_py_stdlib_lib", "_py_rebuild_cmd", "_stack_pin_hint", "_feature_needs_hint"):
+    _m = _re_h.search(r"^" + _h + r"\(\) *\{.*?^\}", s, _re_h.M | _re_h.S)
+    if _m:
+        print(_m.group(0))
+print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
@@ -18274,6 +18348,15 @@ i = s.index('        fail "! $name FAILED (phase ')
 j = s.index('        show_build_errors "$log"')
 body = "\n".join(l[4:] if l.startswith("    ") else l for l in s[i:j].split("\n"))
 print('set -u')
+# THE REPORT CALLS HELPERS NOW (_stdint_type, _stack_pin_hint, ...): the
+# real ones first, so the stubs below still win where a test wants them to
+import re as _re_h
+for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providing",
+           "_py_stdlib_lib", "_py_rebuild_cmd", "_stack_pin_hint", "_feature_needs_hint"):
+    _m = _re_h.search(r"^" + _h + r"\(\) *\{.*?^\}", s, _re_h.M | _re_h.S)
+    if _m:
+        print(_m.group(0))
+print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
@@ -18315,6 +18398,15 @@ i = s.index('        fail "! $name FAILED (phase ')
 j = s.index('        show_build_errors "$log"')
 body = "\n".join(l[4:] if l.startswith("    ") else l for l in s[i:j].split("\n"))
 print('set -u')
+# THE REPORT CALLS HELPERS NOW (_stdint_type, _stack_pin_hint, ...): the
+# real ones first, so the stubs below still win where a test wants them to
+import re as _re_h
+for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providing",
+           "_py_stdlib_lib", "_py_rebuild_cmd", "_stack_pin_hint", "_feature_needs_hint"):
+    _m = _re_h.search(r"^" + _h + r"\(\) *\{.*?^\}", s, _re_h.M | _re_h.S)
+    if _m:
+        print(_m.group(0))
+print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
@@ -18742,6 +18834,15 @@ i = s.index('        fail "! $name FAILED (phase ')
 j = s.index('        show_build_errors "$log"')
 body = "\n".join(l[4:] if l.startswith("    ") else l for l in s[i:j].split("\n"))
 print('set -u')
+# THE REPORT CALLS HELPERS NOW (_stdint_type, _stack_pin_hint, ...): the
+# real ones first, so the stubs below still win where a test wants them to
+import re as _re_h
+for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providing",
+           "_py_stdlib_lib", "_py_rebuild_cmd", "_stack_pin_hint", "_feature_needs_hint"):
+    _m = _re_h.search(r"^" + _h + r"\(\) *\{.*?^\}", s, _re_h.M | _re_h.S)
+    if _m:
+        print(_m.group(0))
+print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
@@ -18814,6 +18915,15 @@ i = s.index('        fail "! $name FAILED (phase ')
 j = s.index('        show_build_errors "$log"')
 body = "\n".join(l[4:] if l.startswith("    ") else l for l in s[i:j].split("\n"))
 print('set -u')
+# THE REPORT CALLS HELPERS NOW (_stdint_type, _stack_pin_hint, ...): the
+# real ones first, so the stubs below still win where a test wants them to
+import re as _re_h
+for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providing",
+           "_py_stdlib_lib", "_py_rebuild_cmd", "_stack_pin_hint", "_feature_needs_hint"):
+    _m = _re_h.search(r"^" + _h + r"\(\) *\{.*?^\}", s, _re_h.M | _re_h.S)
+    if _m:
+        print(_m.group(0))
+print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
@@ -18939,6 +19049,15 @@ i = s.index('        fail "! $name FAILED (phase ')
 j = s.index('        show_build_errors "$log"')
 body = "\n".join(l[4:] if l.startswith("    ") else l for l in s[i:j].split("\n"))
 print('set -u')
+# THE REPORT CALLS HELPERS NOW (_stdint_type, _stack_pin_hint, ...): the
+# real ones first, so the stubs below still win where a test wants them to
+import re as _re_h
+for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providing",
+           "_py_stdlib_lib", "_py_rebuild_cmd", "_stack_pin_hint", "_feature_needs_hint"):
+    _m = _re_h.search(r"^" + _h + r"\(\) *\{.*?^\}", s, _re_h.M | _re_h.S)
+    if _m:
+        print(_m.group(0))
+print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
@@ -19102,6 +19221,15 @@ i = s.index('        fail "! $name FAILED (phase ')
 j = s.index('        show_build_errors "$log"')
 body = "\n".join(l[4:] if l.startswith("    ") else l for l in s[i:j].split("\n"))
 print('set -u')
+# THE REPORT CALLS HELPERS NOW (_stdint_type, _stack_pin_hint, ...): the
+# real ones first, so the stubs below still win where a test wants them to
+import re as _re_h
+for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providing",
+           "_py_stdlib_lib", "_py_rebuild_cmd", "_stack_pin_hint", "_feature_needs_hint"):
+    _m = _re_h.search(r"^" + _h + r"\(\) *\{.*?^\}", s, _re_h.M | _re_h.S)
+    if _m:
+        print(_m.group(0))
+print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
@@ -19118,17 +19246,20 @@ printf "checking systemd system unit dir... configure: error: systemd system uni
 # on a system WITHOUT systemctl, the book mismatch is named
 _o="$(bash -c 'command() { if [ "${2:-}" = systemctl ]; then return 1; fi; builtin command "$@"; }
 . "'"$_sy"'/rep.sh"; report bluez all "'"$_sy"'/bluez.log"' 2>&1)"
+# BLFS 13 HAS NO SYSV EDITION (1.14.460): "blfs fetch stable-sysv" was advice
+# that could not be followed.  The box says so, and the retry adds the
+# switch itself (_systemd_off_from_log).
 case "$_o" in
-    *"blfs fetch stable-sysv"*) ;;
-    *) _p="$_p;a systemd-only configure check does not point at the sysv book" ;;
+    *"BLFS 13 has no SysV"*) ;;
+    *) _p="$_p;a systemd-only configure check does not say why the page lacks the switch" ;;
 esac
 case "$_o" in
     *"configure_args = --disable-systemd"*) ;;
     *) _p="$_p;no offline fallback is offered for a machine with no network" ;;
 esac
 case "$_o" in
-    *"every later package too"*) ;;
-    *) _p="$_p;it does not say the book fixes more than this one package" ;;
+    *"The retry adds it to ./configure"*) ;;
+    *) _p="$_p;it does not say the retry adds --disable-systemd itself" ;;
 esac
 # ...and on a systemd system it says nothing: there the page is correct
 if command -v systemctl >/dev/null 2>&1; then
@@ -19211,8 +19342,11 @@ PYDOCTOR
 fi
 # and the failure box points at the book, not only at a per-package patch
 sed -n '/THE WRONG BOOK, FOUND BY THE PACKAGE INSTEAD OF BY US/,/configure_args = --disable-systemd/p' \
-    "$helper_src" | grep -q 'blfs fetch stable-sysv' \
-    || _p="$_p;a systemd-only configure failure does not mention the sysv book"
+    "$helper_src" | grep -q 'BLFS 13 has no SysV' \
+    || _p="$_p;a systemd-only configure failure does not say there is no SysV book to fetch"
+# ...and the repair exists and is wired in (1.14.460)
+_slice_fn "$helper_src" cmd_build | grep -q '_systemd_off_from_log "\$log"' \
+    || _p="$_p;the --disable-systemd repair is not in the retry loop"
 sed -n '/THE WRONG BOOK, FOUND BY THE PACKAGE INSTEAD OF BY US/,/configure_args/p' \
     "$helper_src" | grep -q 'command -v systemctl' \
     || _p="$_p;it would say this on a systemd system too"
@@ -19466,10 +19600,10 @@ assert b._version_key("13.0") > b._version_key("12.4") > b._version_key("9.1")
 assert b._version_key("unknown") < b._version_key("1.0")
 PYFALL
 # the note names the newer book it passed over, and how to pin it
-sed -n '/NAME WHAT ELSE WAS ON DISK/,/set-default/p' "$_b52" \
+sed -n '/NAME WHAT ELSE WAS ON DISK/,/return {"selector"/p' "$_b52" \
     | grep -q 'a NEWER book is also cached' \
     || _p="$_p;the fallback does not mention a newer cached book"
-sed -n '/NAME WHAT ELSE WAS ON DISK/,/set-default/p' "$_b52" \
+sed -n '/NAME WHAT ELSE WAS ON DISK/,/return {"selector"/p' "$_b52" \
     | grep -q 'blfs set-default' \
     || _p="$_p;it does not say how to pin the book to build from"
 # a boot-script install belongs to blfs-bootscripts, not to the package
@@ -19564,7 +19698,8 @@ _p=""
 _b54="$(dirname "$LFS_TOOL")/blfs"
 _pmQ="$(dirname "$LFS_TOOL")/packagemanager"
 _bk54=""
-for _c in "$(dirname "$LFS_TOOL")"/BLFS-BOOK-*nochunks.html; do
+for _c in "$(dirname "$LFS_TOOL")"/BLFS-BOOK-*nochunks.html \
+          "${BLFS_STORE:-/usr/share/blfs}"/books/BLFS-BOOK-*nochunks.html; do
     [ -f "$_c" ] && _bk54="$_c" && break
 done
 if [ -n "$_bk54" ]; then
@@ -19572,9 +19707,10 @@ if [ -n "$_bk54" ]; then
           --ignore ruby 2>/dev/null)"
     printf '%s\n' "$_o" | grep -q '^#ignored-required	webkitgtk	ruby' \
         || _p="$_p;an ignored REQUIRED dependency is not reported by the walk"
-    # the ignore still works: ruby is not built
+    # A HARD REQUIREMENT OUTRANKS AVOID (1.14.429): ruby is built after all,
+    # because webkitgtk cannot configure without it -- and the walk says so
     printf '%s\n' "$_o" | grep -v '^#' | cut -f1 | grep -qix ruby \
-        && _p="$_p;the ignored package is in the order after all"
+        || _p="$_p;a REQUIRED dependency on the avoid list is left out of the order"
     # a dependency that is only ever RECOMMENDED is not reported -- that is
     # the normal, intended use of an avoid list.  (bubblewrap is the wrong
     # example: webkitgtk merely recommends it, but glycin in the same tree
@@ -19585,12 +19721,13 @@ if [ -n "$_bk54" ]; then
         && _p="$_p;ignoring a merely recommended package is reported as a problem"
 fi
 # packagemanager turns that into a warning with a way out
+# packagemanager names what was built despite the avoid list, and why
 sed -n '/def _report_ignored_required/,/^def /p' "$_pmQ" \
-    | grep -q 'REQUIRE something the ignore list' \
-    || _p="$_p;the plan does not warn about it"
+    | grep -q 'are built anyway -- something in this' \
+    || _p="$_p;the plan does not say an avoided package is built anyway"
 sed -n '/def _report_ignored_required/,/^def /p' "$_pmQ" \
-    | grep -q 'packagemanager install %s --run --recursive' \
-    || _p="$_p;no command offered to resolve it"
+    | grep -q 'required by %s' \
+    || _p="$_p;it does not name what requires the avoided package"
 grep -q '_report_ignored_required(steps)' "$_pmQ" \
     || _p="$_p;the report is never called"
 if [ -n "$_p" ]; then
@@ -19711,6 +19848,15 @@ i = s.index('        fail "! $name FAILED (phase ')
 j = s.index('        show_build_errors "$log"')
 body = "\n".join(l[4:] if l.startswith("    ") else l for l in s[i:j].split("\n"))
 print('set -u')
+# THE REPORT CALLS HELPERS NOW (_stdint_type, _stack_pin_hint, ...): the
+# real ones first, so the stubs below still win where a test wants them to
+import re as _re_h
+for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providing",
+           "_py_stdlib_lib", "_py_rebuild_cmd", "_stack_pin_hint", "_feature_needs_hint"):
+    _m = _re_h.search(r"^" + _h + r"\(\) *\{.*?^\}", s, _re_h.M | _re_h.S)
+    if _m:
+        print(_m.group(0))
+print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
@@ -20019,6 +20165,15 @@ i = s.index('        fail "! $name FAILED (phase ')
 j = s.index('        show_build_errors "$log"')
 body = "\n".join(l[4:] if l.startswith("    ") else l for l in s[i:j].split("\n"))
 print('set -u')
+# THE REPORT CALLS HELPERS NOW (_stdint_type, _stack_pin_hint, ...): the
+# real ones first, so the stubs below still win where a test wants them to
+import re as _re_h
+for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providing",
+           "_py_stdlib_lib", "_py_rebuild_cmd", "_stack_pin_hint", "_feature_needs_hint"):
+    _m = _re_h.search(r"^" + _h + r"\(\) *\{.*?^\}", s, _re_h.M | _re_h.S)
+    if _m:
+        print(_m.group(0))
+print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
@@ -20185,6 +20340,15 @@ i = s.index('        fail "! $name FAILED (phase ')
 j = s.index('        show_build_errors "$log"')
 body = "\n".join(l[4:] if l.startswith("    ") else l for l in s[i:j].split("\n"))
 print('set -u')
+# THE REPORT CALLS HELPERS NOW (_stdint_type, _stack_pin_hint, ...): the
+# real ones first, so the stubs below still win where a test wants them to
+import re as _re_h
+for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providing",
+           "_py_stdlib_lib", "_py_rebuild_cmd", "_stack_pin_hint", "_feature_needs_hint"):
+    _m = _re_h.search(r"^" + _h + r"\(\) *\{.*?^\}", s, _re_h.M | _re_h.S)
+    if _m:
+        print(_m.group(0))
+print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
@@ -20402,7 +20566,10 @@ _hlpN="$helper_src"
 _rt="$(_slice_fn "$_hlpN" cmd_build)"
 printf '%s' "$_rt" | grep -q 'RETRY THE PHASE THAT FAILED' \
     || _p="$_p;the retry still re-runs the whole build"
-printf '%s' "$_rt" | grep -q 'install|configure) _retry_phase=' \
+# install retries install; configure retries FROM install (1.14.415: a
+# configure that failed on what install never made cannot fix it alone)
+printf '%s' "$_rt" | grep -qE 'install\|configure\) _retry_phase=|install\)[[:space:]]+_retry_phase=install' \
+    && printf '%s' "$_rt" | grep -qE 'install\|configure\) _retry_phase=|configure\)[[:space:]]+_retry_phase=install' \
     || _p="$_p;a failure in install or configure is not retried on its own"
 # it must learn WHICH phase failed from run_phase_as, not by parsing the log a
 # second time -- the bookkeeping has one reader (see the 1.12.x rule above)
@@ -20875,6 +21042,15 @@ i = s.index('        fail "! $name FAILED (phase ')
 j = s.index('        show_build_errors "$log"')
 body = "\n".join(l[4:] if l.startswith("    ") else l for l in s[i:j].split("\n"))
 print('set -u')
+# THE REPORT CALLS HELPERS NOW (_stdint_type, _stack_pin_hint, ...): the
+# real ones first, so the stubs below still win where a test wants them to
+import re as _re_h
+for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providing",
+           "_py_stdlib_lib", "_py_rebuild_cmd", "_stack_pin_hint", "_feature_needs_hint"):
+    _m = _re_h.search(r"^" + _h + r"\(\) *\{.*?^\}", s, _re_h.M | _re_h.S)
+    if _m:
+        print(_m.group(0))
+print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
@@ -20987,6 +21163,15 @@ i = s.index('        fail "! $name FAILED (phase ')
 j = s.index('        show_build_errors "$log"')
 body = "\n".join(l[4:] if l.startswith("    ") else l for l in s[i:j].split("\n"))
 print('set -u')
+# THE REPORT CALLS HELPERS NOW (_stdint_type, _stack_pin_hint, ...): the
+# real ones first, so the stubs below still win where a test wants them to
+import re as _re_h
+for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providing",
+           "_py_stdlib_lib", "_py_rebuild_cmd", "_stack_pin_hint", "_feature_needs_hint"):
+    _m = _re_h.search(r"^" + _h + r"\(\) *\{.*?^\}", s, _re_h.M | _re_h.S)
+    if _m:
+        print(_m.group(0))
+print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
@@ -21331,7 +21516,9 @@ fi
 _p=""
 _hl8="$(dirname "$LFS_TOOL")/lfs-helper"
 if [ -f "$_hl8" ]; then
-    _pat="$(grep -m1 -o '"\^(make.*could not compile"' "$_hl8" | sed 's/^"//; s/"$//')"
+    # the whole quoted pattern after `grep -m1 -E`, however many dialects it
+    # has grown (it no longer ends at "could not compile")
+    _pat="$(sed -n 's/.*grep -m1 -E "\([\^](make[^"]*\)".*/\1/p' "$_hl8" | head -n1)"
     [ -n "$_pat" ] || _p="$_p;the swallowed-failure pattern cannot be read"
     # every dialect this system builds in must be caught, and nothing else
     _chk() {  # _chk <name> <line> <want: 1 catch / 0 ignore>
@@ -21779,7 +21966,8 @@ if [ -f "$pm_src" ]; then
     # .stack suffix, which is not a stack name, and running `install`, which
     # answers "everything is installed and up to date".  Re-running it could
     # never fix the feature (1.14.171).
-    _ex2="$(grep -n 'feature check failed' -A25 "$pm_src")"
+    # (the advice grew a cfg branch in front of it: read far enough)
+    _ex2="$(grep -n 'feature check failed' -A80 "$pm_src")"
     printf '%s' "$_ex2" | grep -q '_rebuild_cmd' \
         || _p="$_p;a failed feature check still points at a command that no-ops"
     # AND THE COMMAND DEPENDS ON THE KIND OF ENTRY.  `update --reinstall
@@ -21796,8 +21984,10 @@ if [ -f "$pm_src" ]; then
         || _p="$_p;a part-installed package that satisfies have= is not explained"
     printf '%s' "$_ex2" | grep -q 'will NOT rebuild it' \
         || _p="$_p;it does not say that re-running the entry cannot help"
-    printf '%s' "$_ex2" | grep -q 'stack %s --only %s --run' \
-        && _p="$_p;the suggested stack name still carries the .stack suffix"
+    # every suggested `stack NAME --only` strips the .stack suffix
+    [ "$(printf '%s' "$_ex2" | grep -c 'stack %s --only %s --run')" -le \
+      "$(printf '%s' "$_ex2" | grep -c 'replace(".stack", "")')" ] \
+        || _p="$_p;the suggested stack name still carries the .stack suffix"
     # the drift notice must show WHAT differs: two equal entry counts argued
     # there was nothing to take, for files differing in every entry
     grep -q 'the entry count is the same' "$pm_src" \
@@ -22051,7 +22241,7 @@ PYRES
     python3 - "$pm_src" <<'PYRI' || _p="$_p;--reinstall does nothing for a package with no recorded version"
 import sys
 src = open(sys.argv[1]).read()
-i = src.index("no_record.append(name)")
+i = src.index("no_record.append(")       # (it records the book's version too now)
 blk = src[max(0, i - 1200):i]
 sys.exit(0 if 'reinstall' in blk and '"(reinstall)", bv' in blk else 1)
 PYRI
@@ -22720,7 +22910,7 @@ if [ -f "$_pw" ]; then
     grep -q 'collector_prefix' "$_pw" \
         || _p="$_p;the group name ignores the collector prefix"
     grep -q 'POWER_GROUP' "$_pw" || _p="$_p;the group name cannot be overridden"
-    grep -q 'no collector_prefix in' "$_pw" \
+    grep -qE 'no collector_prefix in|no collector prefix' "$_pw" \
         || _p="$_p;a missing prefix silently becomes a default group name"
     # 0660 on the sysfs attribute: writing to it IS the suspend
     grep -q 'chmod 0660' "$_pw" \
@@ -22736,12 +22926,13 @@ if [ -f "$_pw" ]; then
     # usermod has returned 0 and changed nothing on this project, three times
     grep -q 'id -nG' "$_pw" || _p="$_p;the group membership is not read back"
     # and the two rules that cannot fire are named
-    grep -q 'KERNEL==\"state\"' "$_pw" \
+    # (since 1.14.2xx the step REMOVES both lines, with the reason beside it)
+    grep -qE 'KERNEL==\"state\"|KERNEL==\"\(state\|bootlog\)\"' "$_pw" \
         || _p="$_p;a udev rule that cannot fire is left unexplained"
-    grep -q 'KERNEL==\"bootlog\"' "$_pw" \
+    grep -qE 'KERNEL==\"bootlog\"|KERNEL==\"\(state\|bootlog\)\"' "$_pw" \
         || _p="$_p;the bootlog rule is left looking like something that works"
-    grep -q 'rc.site' "$_pw" \
-        || _p="$_p;it does not say where the boot log IS configured"
+    grep -q 'a file the bootscripts write, not a device' "$_pw" \
+        || _p="$_p;it does not say why the bootlog rule can never match"
 fi
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do
@@ -22795,8 +22986,13 @@ if [ -f "$_nw" ]; then
     # (First version of this assertion matched `>/dev/null` and a `>` inside
     # a quoted suggestion -- text about a command is not the command, which
     # is a rule this suite has caught five filters and one injector on.)
-    grep -qE '^[[:space:]]*(install|cp|mv|rm|mkdir|chmod|chown|tee|ln)[[:space:]]' "$_nw" \
-        && _p="$_p;a check writes to the system"
+    # (since net-wifi.conf it CAN write -- each one opt-in, all off by
+    #  default; a write the defaults allow is what this guards against)
+    if grep -qE '^[[:space:]]*(install|cp|mv|rm|mkdir|chmod|chown|tee|ln)[[:space:]]' "$_nw"; then
+        for _o in 'WRITE:=no' 'COPY_WPA:=no' 'USB_RENAME:=no' 'DISABLE_MISSING:-no'; do
+            grep -qF "$_o" "$_nw" || _p="$_p;a check writes to the system (${_o%%[:]*} is not off by default)"
+        done
+    fi
     # a check must be quiet about what it cannot know and loud about files
     grep -q 'chmod 600' "$_nw" \
         || _p="$_p;a world-readable psk file is not called out"
@@ -22850,6 +23046,13 @@ else
 fi
 
 # ---- firmware is answerable in a chroot, and fixable without a kernel build - #
+# (defined HERE: these were set by later lines or other blocks, so the
+#  first checks read nothing -- and a section is read whole, not N lines
+#  after its header, which every new comment in machine.conf broke)
+_mc5="$(dirname "$LFS_TOOL")/stacks/machine.conf"
+_ms="$(dirname "$LFS_TOOL")/stacks/media.stack"
+_sw2="$_DESKTOP_STACK"
+_sect5() { awk -v s="[$1]" '$0 == s { f = 1; next } /^\[/ { f = 0 } f' "$_mc5" 2>/dev/null; }
 # FIRMWARE_ONLY="amdgpu amd-ucode amd intel" installed intel/, and the AX200
 # still had no firmware:
 #     Direct firmware load for iwlwifi-cc-a0-77.ucode failed with error -2
@@ -22898,8 +23101,8 @@ if [ -f "$_k4" ]; then
     esac
     # the index, not the working tree: a sparse checkout has removed the very
     # file being looked for
-    _ms="$(_slice_fn "$_k4" _firmware_missing)"
-    printf '%s' "$_ms" | grep -q '_fw_index' \
+    _fwm="$(_slice_fn "$_k4" _firmware_missing)"
+    printf '%s' "$_fwm" | grep -q '_fw_index' \
         || _p="$_p;it searches the checkout instead of asking the index"
     # what it installs is the path the DRIVER asked for
     _pl="$(_slice_fn "$_k4" _fw_place)"
@@ -22938,7 +23141,7 @@ if [ -f "$_k4" ]; then
         || _p="$_p;a sparse index hides nested blobs from the lookup"
     printf '%s' "$_ix" | grep -q '_FW_INDEX_ERR' \
         || _p="$_p;a failed index lookup cannot be told from an absent file"
-    printf '%s' "$_ms" | grep -q 'UNKNOWN -- not absent' \
+    printf '%s' "$_fwm" | grep -q 'UNKNOWN -- not absent' \
         || _p="$_p;a failed lookup is still reported as a fact"
     # the scratch file must not land in someone else's checkout
     printf '%s' "$_ix" | grep -q 'mktemp' \
@@ -22960,19 +23163,19 @@ if [ -f "$_k4" ]; then
     # ONE dmesg PARSER: _fw_wanted must not re-implement _fw_requests
     printf '%s' "$_wt" | grep -q '_fw_requests' \
         || _p="$_p;there are two dmesg parsers to keep in step"
-    printf '%s' "$_ms" | grep -q 'the HOST kernel' \
+    printf '%s' "$_fwm" | grep -q 'the HOST kernel' \
         || _p="$_p;a chroot does not say whose boot the boot lines describe"
-    printf '%s' "$_ms" | grep -q 'modules scanned' \
+    printf '%s' "$_fwm" | grep -q 'modules scanned' \
         || _p="$_p;the report does not say which kernel's modules it read"
     # A DECLARATION IS NOT A FAILURE.  `modinfo -F firmware amdgpu` lists
     # every chip amdgpu supports, so the first modules scan printed 56
     # MISSING lines -- Vega, Aldebaran, five iwlwifi RF families this laptop
     # does not have -- each with its own remedy, and concluded "56 missing".
-    printf '%s' "$_ms" | grep -q 'CANDIDATES, not failures' \
+    printf '%s' "$_fwm" | grep -q 'CANDIDATES, not failures' \
         || _p="$_p;a module's declarations are reported as failures"
     printf '%s' "$_wt" | grep -q 'modules:\$m' \
         || _p="$_p;a declared file does not say which module declared it"
-    printf '%s' "$_ms" | grep -q -- '--fix --all' \
+    printf '%s' "$_fwm" | grep -q -- '--fix --all' \
         || _p="$_p;there is no way to install the declared files anyway"
     grep -q -- '--all) _FWALL=1' "$_k4" \
         || _p="$_p;the suggested --all is not a flag firmware accepts"
@@ -22991,20 +23194,20 @@ if [ -f "$_k4" ]; then
     # swallowed the whole explanation with it
     printf '%s' "$_nb" | grep -q '_FW_LOCAL=' \
         || _p="$_p;the explanation is captured instead of printed"
-    printf '%s' "$_ms" | grep -q '_fw_neighbours "\$req"' \
+    printf '%s' "$_fwm" | grep -q '_fw_neighbours "\$req"' \
         || _p="$_p;the neighbour check is never called"
     # SAY WHAT IS SATISFIED.  A boot line whose file is now on disk was
     # skipped in silence, so a run with everything in place looked exactly
     # like one that had not looked -- and in a chroot that line is the
     # reassurance the reader came for.
-    printf '%s' "$_ms" | grep -q 'installed now' \
+    printf '%s' "$_fwm" | grep -q 'installed now' \
         || _p="$_p;a request that is now satisfied is passed over silently"
     # ...and a green run is still not a promise: the driver derives the
     # firmware name from ids it reads off the card at run time
-    printf '%s' "$_ms" | grep -q 'Only a boot of THIS kernel settles it' \
+    printf '%s' "$_fwm" | grep -q 'Only a boot of THIS kernel settles it' \
         || _p="$_p;the report reads as a verdict on a kernel that has not run"
     # a chroot host can be another distribution on other hardware
-    printf '%s' "$_ms" | grep -q 'neither confirm nor deny' \
+    printf '%s' "$_fwm" | grep -q 'neither confirm nor deny' \
         || _p="$_p;the host's boot log is presented as evidence about this tree"
     # WHICH KERNEL: uname -r is the host's in a chroot
     _mv="$(_slice_fn "$_k4" _fw_modver)"
@@ -23017,16 +23220,16 @@ if [ -f "$_k4" ]; then
         || _p="$_p;regulatory.db is looked for in the wrong project"
     # FIRMWARE_ONLY is copied to the same relative path, so it can only
     # satisfy a request whose path matches the repository's
-    printf '%s' "$_ms" | grep -q 'no FIRMWARE_ONLY entry can express this' \
+    printf '%s' "$_fwm" | grep -q 'no FIRMWARE_ONLY entry can express this' \
         || _p="$_p;a nested blob with a flat request gets advice that cannot work"
     _if="$(_slice_fn "$_k4" _install_firmware)"
     printf '%s' "$_if" | grep -q 'cp -a --parents' \
         || _p="$_p;a nested FIRMWARE_ONLY entry is installed with its path dropped"
     # and an unchanged FIRMWARE_ONLY is not advice
-    printf '%s' "$_ms" | grep -q 'if \[ -n "\$sugg" \]' \
+    printf '%s' "$_fwm" | grep -q 'if \[ -n "\$sugg" \]' \
         || _p="$_p;it prints the unchanged FIRMWARE_ONLY as though it were a fix"
     # every flag the messages suggest is one the command accepts
-    printf '%s' "$_ms" | grep -q 'firmware --missing --fix' \
+    printf '%s' "$_fwm" | grep -q 'firmware --missing --fix' \
         && { grep -q -- '--fix)' "$_k4" \
              || _p="$_p;the suggested --fix is not a flag firmware accepts"; }
     # THE REGULATORY DATABASE IS A DIFFERENT PROJECT.  Naming it in
@@ -23048,7 +23251,7 @@ if [ -f "$_k4" ]; then
         || _p="$_p;a FIRMWARE_ONLY entry for it still fails the whole run"
     # in a chroot the boot list is NOT the reliable one, and the advice used
     # to say it was, two lines under a note saying the opposite
-    printf '%s' "$_ms" | grep -q 'boot THIS kernel and run this' \
+    printf '%s' "$_fwm" | grep -q 'boot THIS kernel and run this' \
         || _p="$_p;in a chroot it still points at the host's boot list as evidence"
     # AN OPTION IN THE WRONG SECTION FAILS THE WHOLE BUILD.  `alsa` reads
     # perfectly well under [gst10-plugins-bad] and is a gst-plugins-BASE
@@ -23065,9 +23268,9 @@ if [ -f "$_k4" ]; then
     printf '%s' "$_wu" | grep -q 'wrap_mode' \
         || _p="$_p;a meson built-in like wrap_mode would be dropped"
     # and the shipped machine.conf must put alsa where it belongs
-    grep -A2 '^\[gst10-plugins-base\]' "$_mc5" 2>/dev/null | grep -q 'alsa' \
+    _sect5 gst10-plugins-base | grep -q 'alsa' \
         || _p="$_p;alsa is not asked for where the option exists"
-    grep -A4 '^\[gst10-plugins-bad\]' "$_mc5" 2>/dev/null | grep -q '^alsa' \
+    _sect5 gst10-plugins-bad | grep -q '^alsa' \
         && _p="$_p;alsa is still under the section that has no such option"
 
     # A HARDWARE-ONLY MESA HAS NOTHING TO FALL BACK TO.  `gallium-drivers =
@@ -23075,9 +23278,9 @@ if [ -f "$_k4" ]; then
     # screen" and then nothing.  The book, twice: add softpipe or llvmpipe
     # as a backup gallium driver, and swrast as a backup vulkan one
     # (1.14.215).
-    grep -A3 '^\[mesa\]' "$_mc5" 2>/dev/null | grep -q 'gallium-drivers.*llvmpipe\|gallium-drivers.*softpipe' \
+    _sect5 mesa | grep -q 'gallium-drivers.*llvmpipe\|gallium-drivers.*softpipe' \
         || _p="$_p;mesa is built with no software gallium driver"
-    grep -A4 '^\[mesa\]' "$_mc5" 2>/dev/null | grep -q 'vulkan-drivers.*swrast' \
+    _sect5 mesa | grep -q 'vulkan-drivers.*swrast' \
         || _p="$_p;mesa is built with no software vulkan driver"
     grep -A2 -E '^book +mesa' "$_sw2" | grep -q 'swrast_dri.so' \
         || _p="$_p;nothing proves the software renderer was built"
@@ -23109,7 +23312,7 @@ if [ -f "$_k4" ]; then
     # book at all.  The option and the package must agree: the option
     # without the package fails configure, the package without the option
     # wastes the build (1.14.233).
-    _wk_rice="$(grep -A8 '^\[webkitgtk\]' "$_mc5" 2>/dev/null \
+    _wk_rice="$(_sect5 webkitgtk \
                 | grep -oE 'USE_LIBRICE *= *(ON|OFF)' | grep -oE '(ON|OFF)')"
     case "$_wk_rice" in
         ON)
@@ -23147,7 +23350,7 @@ PYRICE
     # x264enc EXISTS ONLY WITH -D gpl=enabled, in the book's own words, so
     # the shipped machine.conf has to ask for it
     _mc5="$(dirname "$LFS_TOOL")/stacks/machine.conf"
-    grep -A2 '^\[gst10-plugins-ugly\]' "$_mc5" 2>/dev/null | grep -q 'gpl *= *enabled' \
+    _sect5 gst10-plugins-ugly | grep -q 'gpl *= *enabled' \
         || _p="$_p;x264enc will not be built: gpl is not enabled for -ugly"
     grep -B4 '^\[gst10-plugins-ugly\]' "$_mc5" 2>/dev/null | grep -q 'A)GPL' \
         || _p="$_p;nothing says why that switch matters"
@@ -23200,15 +23403,15 @@ PYW
 )"
     [ "$_ord3" = OK ] \
         || _p="$_p;woff2 is missing from the stack or comes after webkitgtk"
-    grep -A6 '^\[webkitgtk\]' "$_mc5" 2>/dev/null | grep -q 'USE_WOFF2 *= *ON' \
+    _sect5 webkitgtk | grep -q 'USE_WOFF2 *= *ON' \
         || _p="$_p;USE_WOFF2 is not turned on, so installing woff2 changes nothing"
     grep -A2 -E '^book +webkitgtk' "$_sw2" | grep -q 'woff2' \
         || _p="$_p;nothing proves webkitgtk actually linked woff2"
 
     # and openh264 is ours: the book does not have it
-    grep -B8 -E '^tar +openh264' "$_sw2" | grep -q 'NOT in the BLFS book' \
+    grep -B14 -E '^tar +openh264' "$_sw2" | grep -q 'NOT in the BLFS book' \
         || _p="$_p;openh264 is not marked as an out-of-book entry"
-    grep -B8 -E '^tar +openh264' "$_sw2" | grep -qi 'meson path was NOT built' \
+    grep -B14 -E '^tar +openh264' "$_sw2" | grep -qi 'meson path was NOT built' \
         || _p="$_p;the unverified part of the openh264 entry is not said to be unverified"
 
     # and the shipped config covers this machine's wireless
@@ -23246,6 +23449,15 @@ i = s.index('        fail "! $name FAILED (phase ')
 j = s.index('        show_build_errors "$log"')
 body = "\n".join(l[4:] if l.startswith("    ") else l for l in s[i:j].split("\n"))
 print('set -u')
+# THE REPORT CALLS HELPERS NOW (_stdint_type, _stack_pin_hint, ...): the
+# real ones first, so the stubs below still win where a test wants them to
+import re as _re_h
+for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providing",
+           "_py_stdlib_lib", "_py_rebuild_cmd", "_stack_pin_hint", "_feature_needs_hint"):
+    _m = _re_h.search(r"^" + _h + r"\(\) *\{.*?^\}", s, _re_h.M | _re_h.S)
+    if _m:
+        print(_m.group(0))
+print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
@@ -24112,8 +24324,10 @@ case "$_o" in
     *) _p="$_p;a pending .new is not mentioned when the stack runs" ;;
 esac
 # the counts are what make it obvious something is missing
+# (the notice compares LINES now: equal counts argued there was nothing to
+#  take for files that differed in every entry)
 case "$_o" in
-    *"(4 entries, this file has 2)"*) ;;
+    *"(4 entries, this file has 2)"*|*"2 line(s) added, 0 removed"*) ;;
     *) _p="$_p;the entry counts are not compared" ;;
 esac
 case "$_o" in
@@ -24183,7 +24397,7 @@ case "$_o3" in
     *) _p="$_p;--take-new does not take the shipped file" ;;
 esac
 case "$_o3" in
-    *"3 entries now"*) ;;
+    *"3 entries now"*|*"stack: demo.stack  (3 entries)"*) ;;
     *) _p="$_p;the run does not continue with the new file" ;;
 esac
 [ -f "$_nw/demo.stack.bak" ] || _p="$_p;the user's own file was not kept as .bak"
@@ -24218,20 +24432,27 @@ fi
 _p=""
 _sd4="$(dirname "$LFS_TOOL")/stacks"
 _pmK2="$(dirname "$LFS_TOOL")/packagemanager"
+# desktop-user.sh is mytools.sh now (1.14.14x: one setting, one step); the
+# rules are the same and are checked there
+_du="$_sd4/mytools.sh"
 # the step verifies its own work before succeeding
-grep -q 'and are NOT installed' "$_sd4/desktop-user.sh" \
+grep -qE 'and are NOT installed|was not installed' "$_du" \
     || _p="$_p;desktop-user exits 0 even when nothing was installed"
-grep -q 'exit 1' "$_sd4/desktop-user.sh" \
+grep -q 'exit 1' "$_du" \
     || _p="$_p;the step never fails"
 # ...including the mode: setuid root, group = the user, or the GPU stays shut
-grep -q "4750" "$_sd4/desktop-user.sh" \
+grep -q "4750" "$_du" \
     || _p="$_p;the wrapper's setuid mode is not checked"
 # and it names the way out when there is no network
-grep -q 'SEATD_USER_URL=file://' "$_sd4/desktop-user.sh" \
+grep -qE 'SEATD_USER_URL=file://|file:// path works offline' "$_du" "$_sd4/mytools/install_mytools" \
     || _p="$_p;no offline route is offered"
 # the runner does not record a git entry whose proof is still absent
-_mk2="$(sed -n '/DO NOT RECORD A GIT ENTRY THAT IS NOT THERE/,/done += 1/p' "$_pmK2")"
-printf '%s' "$_mk2" | grep -q 'not _git_installed(e)' \
+# (book entries are judged the same way now: _installed_now, set from
+#  _git_installed(e) for git/tar; read up to the record itself)
+_mk2="$(sed -n '/DO NOT RECORD A GIT ENTRY THAT IS NOT THERE/,/_stack_mark_done(path/p' "$_pmK2")"
+{ printf '%s' "$_mk2" | grep -q 'not _git_installed(e)' \
+  || { printf '%s' "$_mk2" | grep -q '_installed_now = _git_installed(e)' \
+       && printf '%s' "$_mk2" | grep -q 'elif not _installed_now'; }; } \
     || _p="$_p;a git entry is recorded done without checking it landed"
 printf '%s' "$_mk2" | grep -q 'NOT recording' \
     || _p="$_p;nothing says why the entry was not recorded"
@@ -24273,7 +24494,7 @@ printf '%s' "$_rf" | grep -q 'fn.startswith(".")' \
     || _p="$_p;the .shipped bookkeeping directory still crosses into the chroot"
 printf '%s' "$_rf" | grep -q 'fn.endswith((".new", ".bak"))' \
     || _p="$_p;merge leftovers still cross into the chroot"
-_rg="$(sed -n '/AND A STACK FILE THAT DIFFERS IS THE CHROOT/,/shutil.copy2(src_f, dst_f)$/p' "$_lfs")"
+_rg="$(sed -n '/AND A STACK FILE THAT DIFFERS IS THE CHROOT/,/refreshed_stacks.append(fn)$/p' "$_lfs")"
 printf '%s' "$_rg" | grep -q 'fn.endswith(".stack") and os.path.exists(dst_f)' \
     || _p="$_p;a stack file edited in the chroot is overwritten from the host"
 printf '%s' "$_rg" | grep -q 'dst_f + ".new"' \
@@ -24371,7 +24592,7 @@ case "$_o" in
     *"not in this stack: nosuch"*) ;;
     *) _p="$_p;an unknown --only name is not refused" ;;
 esac
-case "$_o" in *"it has:"*) ;; *) _p="$_p;it does not list what the stack has" ;; esac
+case "$_o" in *"it has:"*|*"entries: acpid, fcron, zlib"*) ;; *) _p="$_p;it does not list what the stack has" ;; esac
 _o2="$(timeout 120 python3 "$_pmL2" stack "$_oo/o.stack" --only acpid,zlib 2>&1)"
 case "$_o2" in *"acpid"*) ;; *) _p="$_p;--only dropped a name it was given" ;; esac
 case "$_o2" in *"zlib"*) ;; *) _p="$_p;a comma-separated --only is not split" ;; esac
@@ -24512,18 +24733,23 @@ grep -q 'where package homes live (/usr/src/pkgusr)' "$_lfsB" \
 python3 - "$_lfsB" <<'PYROOT' || _p="$_p;the two readings of the base do not agree"
 import sys, importlib.machinery as m
 l = m.SourceFileLoader('lfs', sys.argv[1]).load_module()
-l.read_config = lambda *a, **k: {}
+# _accounts_root reads layout() and load_config(); the test sets both
+# (read_config and LAYOUT_DEFAULTS were what it read before 1.14.3xx)
+_cfg = {}
+l.load_config = lambda *a, **k: dict(_cfg)
+_base = ["/usr/src"]
+l.layout = lambda key, target=False: _base[0]
 for base in ("/usr/src", "/usr/src/pkgusr"):
-    l.LAYOUT_DEFAULTS["target_pkgusr_home"] = base
+    _base[0] = base
     got = l._accounts_root("pkgusr")
     assert got == "/usr/src/pkgusr", (base, got)
-l.LAYOUT_DEFAULTS["target_pkgusr_home"] = "/opt/lfs/src"
+_base[0] = "/opt/lfs/src"
 assert l._accounts_root("pkgusr") == "/opt/lfs/src/pkgusr", l._accounts_root("pkgusr")
 # a configured subdir is honoured, and not doubled
-l.read_config = lambda *a, **k: {"pkgusr_subdir": "packages"}
-l.LAYOUT_DEFAULTS["target_pkgusr_home"] = "/usr/src"
+_cfg["pkgusr_subdir"] = "packages"
+_base[0] = "/usr/src"
 assert l._accounts_root("pkgusr") == "/usr/src/packages", l._accounts_root("pkgusr")
-l.LAYOUT_DEFAULTS["target_pkgusr_home"] = "/usr/src/packages"
+_base[0] = "/usr/src/packages"
 assert l._accounts_root("pkgusr") == "/usr/src/packages", l._accounts_root("pkgusr")
 PYROOT
 # and lfs-helper's own default already agreed with packagemanager
@@ -24753,7 +24979,9 @@ if [ -f "$_k" ]; then
     # the values the author asked for
     grep -q '^ESP=/boot/efi/EFI/NimGnu$' "$_kc" \
         || _p="$_p;the shipped ESP is not the author's"
-    grep -q '^KERNEL_NAME=vmlinuz_new$' "$_kc" \
+    # (vmlinuz_new was the author's first choice; the real/trial pair --
+    #  vmlinuz beside vmlinuz-test -- replaced it, see HANDOFF-history)
+    grep -qE '^KERNEL_NAME=vmlinuz(_new)?$' "$_kc" \
         || _p="$_p;the shipped kernel name is not the author's"
     grep -q '^JOBS=-j14$' "$_kc" \
         || _p="$_p;the shipped job count is not the author's default"
@@ -24769,7 +24997,12 @@ if [ -f "$_k" ]; then
     grep -q '_as_pkg() {' "$_k" || _p="$_p;there is no way to run as the package user"
     for _stage in 'make $JOBS' 'make modules_prepare' 'make modules_install' \
                   'make olddefconfig' 'make headers'; do
-        grep -q "_as_pkg \"$_stage" "$_k" \
+        # (olddefconfig is $CONFIG_REFRESH's default now, and follows
+        #  scripts/config on the same _as_pkg line)
+        { grep -q "_as_pkg \"$_stage" "$_k" \
+          || { [ "$_stage" = 'make olddefconfig' ] \
+               && grep -q '_as_pkg "make $CONFIG_REFRESH"' "$_k" \
+               && grep -q '_as_pkg "./scripts/config .*&& make olddefconfig"' "$_k"; }; } \
             || _p="$_p;'$_stage' does not run as the package user"
     done
     grep -qE '^make (\$JOBS|modules_install|headers)' "$_k" \
@@ -24827,8 +25060,9 @@ RELJSON
     # all ten gigabytes".
     grep -q '^FIRMWARE_ONLY="' "$_kc" \
         || _p="$_p;FIRMWARE_ONLY is not quoted, so its value is lost"
-    _q="$( printf 'FIRMWARE_ONLY=a b c\n' > "$T/bad.conf"
-           . "$T/bad.conf" 2>/dev/null; printf '[%s]' "$FIRMWARE_ONLY" )"
+    _q="$( unset FIRMWARE_ONLY      # (an earlier block may have sourced a kernel.conf)
+           printf 'FIRMWARE_ONLY=a b c\n' > "$T/bad.conf"
+           . "$T/bad.conf" 2>/dev/null; printf '[%s]' "${FIRMWARE_ONLY:-}" )"
     [ "$_q" = "[]" ] || _p="$_p;the unquoted form no longer demonstrates the bug"
     # a pattern that matches nothing must show what IS there: linux-firmware
     # moves blobs between the top level and subdirectories between releases
@@ -24871,7 +25105,9 @@ RELJSON
           && git sparse-checkout set --no-cone '/amdgpu/' '/intel/' ) >/dev/null 2>&1
         # the fixture must really hide it from the tree, or it proves nothing
         [ -e "$_gf/iwlwifi" ] && _p="$_p;the sparse fixture did not hide the directory"
-        _nf="$( CONF=/etc/pkgusr/kernel.conf
+        _nf="$( CONF=/etc/pkgusr/kernel.conf; _FW_INDEX_ERR=""
+                # (the index is read by its own helper now)
+                eval "$(_slice_fn "$_k" _fw_index)"
                 eval "$(_slice_fn "$_k" _firmware_not_found)"
                 _firmware_not_found "$_gf" iwlwifi )"
         case "$_nf" in
@@ -24937,7 +25173,9 @@ RELJSON
               "$(_sparse_mode 'amdgpu intel')" "$(_sparse_args 'amdgpu intel')" \
               "$(_sparse_mode 'amdgpu iwlwifi-cc-*')" "$(_sparse_args 'amdgpu iwlwifi-cc-*')" )"
     case "$_sp" in
-        "A[][amdgpu intel] B[--no-cone][/amdgpu/ iwlwifi-cc-*]") ;;
+        # (non-cone also keeps /WHENCE: it maps every link the driver asks
+        #  for, and a pattern checkout without it cannot resolve them)
+        "A[][amdgpu intel] B[--no-cone][/amdgpu/ iwlwifi-cc-*]"|"A[][amdgpu intel] B[--no-cone][/amdgpu/ iwlwifi-cc-* /WHENCE]") ;;
         *) _p="$_p;sparse-checkout arguments are wrong: $_sp" ;;
     esac
     # a pattern is installed with a glob, a directory by name
@@ -25013,8 +25251,11 @@ RELJSON
     grep -q 'BUILDING IN A CHROOT IS FINE' "$_k" \
         || _p="$_p;the kernel step refuses to run in a chroot"
     _kg="$(sed -n '/BUILDING IN A CHROOT IS FINE/,/^fi$/p' "$_k")"
-    printf '%s' "$_kg" | grep -q 'exit 1' \
-        && _p="$_p;the chroot case is still fatal"
+    # the one stop allowed: installing over the HOST's own kernel (a shared
+    # ESP, 1.14.3xx) -- any other exit in the chroot case is the old bug
+    [ "$(printf '%s\n' "$_kg" | grep -c 'exit 1')" -le \
+      "$(printf '%s\n' "$_kg" | grep -B8 'exit 1' | grep -c 'the HOST boots from')" ] \
+        || _p="$_p;the chroot case is still fatal"
     printf '%s' "$_kg" | grep -q 'lib/modules' \
         || _p="$_p;it does not say which paths to verify"
     printf '%s' "$_kg" | grep -q 'CONFIG_FROM=file:' \
@@ -25261,8 +25502,11 @@ assert m, "no launcher heredoc"
 body = m.group(1)
 open(sys.argv[2], "w").write(body)
 # every check must come before the exec, or it runs too late to matter
-assert body.index("/run/udev") < body.index("exec dbus-run-session"), "check after exec"
-assert body.index("seatd-$(id -un)") < body.index("exec dbus-run-session"), "seat check after exec"
+# (the launcher execs sway itself now: the session bus is the user's)
+ex = body.index("exec dbus-run-session") if "exec dbus-run-session" in body \
+    else body.index("exec sway")
+assert body.index("/run/udev") < ex, "check after exec"
+assert body.index("seatd-$(id -un)") < ex, "seat check after exec"
 PYLAUNCH
     bash -n "$T/launcher.sh" || _p="$_p;the generated sway-session does not parse"
     # ...and it really refuses, with the reason, when udev is absent
@@ -25519,7 +25763,9 @@ grep -q 'ROOT COPIES, THEN HANDS THE FILES OVER' "$_k3" \
     || _p="$_p;the header copy still runs as the wrong account"
 grep -q 'su - "$_hacct" -c "cp -r' "$_k3" \
     && _p="$_p;the headers are still copied across accounts through a 0750 home"
-grep -q 'chown -R "$_hacct:$_hacct" /usr/include' "$_k3" \
+# (only the headers it COPIED are chowned -- a -R over /usr/include gave
+#  this package every header on the system, 1.14.3xx)
+grep -qE 'chown -R "\$_hacct:\$_hacct" /usr/include|xargs -0 -r chown -h "\$_hacct:\$_hacct"' "$_k3" \
     || _p="$_p;the installed headers are not given to the headers package"
 # verify checks what the CONFIG asked to install, not only what the image
 # embeds -- the wireless firmware is loaded at run time and nothing checked it
@@ -25543,7 +25789,7 @@ grep -q 'HEADERS_PKG:=linux-headers' "$_k3" \
     || _p="$_p;the headers package cannot be named"
 # (1.14.142: root copies and hands over, because the source lives inside a
 #  0750 home that the headers account cannot read)
-grep -q 'chown -R "$_hacct:$_hacct" /usr/include' "$_k3" \
+grep -qE 'chown -R "\$_hacct:\$_hacct" /usr/include|xargs -0 -r chown -h "\$_hacct:\$_hacct"' "$_k3" \
     || _p="$_p;the headers are not given to the account that owns them"
 grep -q 'reload-pkg-list "$HEADERS_PKG"' "$_k3" \
     || _p="$_p;the headers package manifest is not refreshed"
@@ -26162,6 +26408,238 @@ PYGS
     fi
 else
     skip "no lfs-phases or no git here: the branch-ref check cannot run"
+fi
+
+# ---- a web page is not a tarball  (1.14.461) -------------------------------- #
+# linuxtv.org answers wget with an Anubis "Access Denied" page and exit 0:
+# v4l-utils-1.32.0.tar.xz was 7044 bytes of HTML, "saved", then "md5sum
+# check failed" -- and the page stayed for the next run to fail on.
+_p=""
+_hw="$T/htmlfetch"; rm -rf "$_hw"; mkdir -p "$_hw/bin" "$_hw/run"
+cat > "$_hw/bin/wget" <<'FAKEWGET'
+#!/bin/bash
+out=""; while [ $# -gt 0 ]; do case "$1" in -O) out="$2"; shift 2;; -4|-c) shift;; *) u="$1"; shift;; esac; done
+case "$u" in *bot-wall*) printf '<!DOCTYPE html>\n<html><title>Access Denied</title>' > "$out" ;;
+             *osuosl*) printf '\375' > "$out"; printf '7zXZ-real' >> "$out" ;; *) exit 8 ;; esac
+FAKEWGET
+chmod +x "$_hw/bin/wget"
+_hr="$( cd "$_hw/run" && PATH="$_hw/bin:$PATH" bash -c '
+    _pp_say() { echo "say: $*"; }; _pp_fail() { echo "FAIL: $*"; }; sleep() { :; }
+    eval "$(sed -n "/^_pp_is_html()/,/^}/p;/^_pp_mirrors_for()/,/^}/p;/^_pp_fetch()/,/^}/p;/^_pp_check_md5()/,/^}/p" "'"$PHASES_LIB"'")"
+    pkg=demo-1.0.tar.xz; link=https://bot-wall.example/demo-1.0.tar.xz
+    printf "<!DOCTYPE html><html>left by an earlier run" > "$pkg"
+    md5_sum="$(printf "\375"; printf "7zXZ-real")"; md5_sum="$(printf "%s" "$md5_sum" | md5sum | cut -d" " -f1)"
+    _pp_check_md5 && echo "MD5-OK"
+    _pp_is_html "$pkg" && echo "STILL-HTML"
+    printf "plain text\n" > notes.txt; _pp_is_html notes.txt && echo "TEXT-AS-HTML"
+' 2>&1 )"
+case "$_hr" in *"MD5-OK"*) ;; *) _p="$_p;a saved web page is not replaced by the tarball: $_hr" ;; esac
+case "$_hr" in *"STILL-HTML"*) _p="$_p;the web page is still there after the repair" ;; esac
+case "$_hr" in *"TEXT-AS-HTML"*) _p="$_p;a plain text file is taken for a web page" ;; esac
+case "$_hr" in *"sent a web page"*) ;; *) _p="$_p;a bot wall is not named as such" ;; esac
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a web page saved as a tarball is detected, removed, and fetched from the next source"
+fi
+
+# ---- the package's own -Werror, the systemd switch  (1.14.459/460) ---------- #
+# elogind stopped on [-Werror=override-init]; bluez on "systemd system unit
+# directory is required".  Both name their own cure, and the repair loop
+# never tried it ("did not recognise this failure, rounds run: 0").
+_p=""
+_wl="$T/werror"; rm -rf "$_wl"; mkdir -p "$_wl"
+printf '%s\n' "src/basic/errno-to-name.h:71:23: error: initialized field overwritten [-Werror=override-init]" \
+    "x.c:1: warning: unused [-Wunused]" > "$_wl/e.log"
+_wo="$( { echo 'build_env_pairs() { printf " CFLAGS='"'"'-O2'"'"'"; }; note() { echo "$*"; }'
+          echo 'unprefix_pkg_user() { echo "${1#p_}"; }; name=p_elogind'
+          _slice_fn "$helper_src" _werror_names; _slice_fn "$helper_src" _werror_env
+          echo 'e="$(_werror_env '"$_wl"'/e.log "" 2>/dev/null)"; echo "ENV[$e]"'
+          echo '_werror_env '"$_wl"'/e.log "$e" >/dev/null 2>&1 || echo ONCE'; } | bash 2>&1 )"
+case "$_wo" in *"CFLAGS='-O2 -Wno-error=override-init'"*) ;; *) _p="$_p;-Werror=override-init is not retried as a warning: $_wo" ;; esac
+case "$_wo" in *"-Wno-error=unused"*) _p="$_p;a plain warning is turned into a switch" ;; esac
+case "$_wo" in *ONCE*) ;; *) _p="$_p;the -Wno-error retry repeats" ;; esac
+_slice_fn "$helper_src" cmd_build | grep -q '_werror_env "\$log"' \
+    || _p="$_p;the -Wno-error retry is not in the repair loop"
+printf 'checking systemd system unit dir... configure: error: systemd system unit directory is required\n' > "$_wl/sd.log"
+printf 'build_pkg() {\n./configure --prefix=/usr &&\nmake\n}\n' > "$_wl/install_bluez"
+_so="$( { echo 'note() { :; }'; _slice_fn "$helper_src" _systemd_off_from_log
+          echo '_systemd_off_from_log '"$_wl"'/sd.log '"$_wl"'/install_bluez bluez && echo FIXED'
+          echo '_systemd_off_from_log '"$_wl"'/sd.log '"$_wl"'/install_bluez bluez || echo ONCE'; } \
+        | sed 's|\[ -d /run/systemd/system \] && return 1|:|' | bash 2>&1 )"
+case "$_so" in *FIXED*ONCE*) ;; *) _p="$_p;the systemd switch is not added once: $_so" ;; esac
+grep -q '^\./configure --disable-systemd --prefix=/usr' "$_wl/install_bluez" \
+    || _p="$_p;--disable-systemd did not land on the configure line"
+grep -A2 '^\[bluez\]' "$(dirname "$LFS_TOOL")/stacks/package-fixes.conf" | grep -q -- '--disable-systemd' \
+    || _p="$_p;bluez's first build still fails on systemd"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a -Werror the package set and a systemd-only configure check are repaired, once"
+fi
+
+# ---- the SysV page's switches, before the build  (1.14.461) ----------------- #
+# The preflight reads `blfs diff-init` against the svn (SysV) book and adds a
+# systemd switch the SysV page has and ours lacks -- here with the diff
+# blfs printed for bluez, so it runs without either book.
+_p=""
+_pf="$T/preflight"; rm -rf "$_pf"; mkdir -p "$_pf"
+printf 'build_pkg() {\n./configure --prefix=/usr --enable-library &&\nmake\n}\n' > "$_pf/install_BlueZ-5.87"
+_pfo="$(PKGUSR_CONFIG=/dev/null python3 - "$pm_src" "$_pf/install_BlueZ-5.87" 2>&1 <<'PYPF'
+import sys, os, types
+mod = types.ModuleType("pm"); mod.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), mod.__dict__)
+diff = """=== bluez ===
+--- bluez (svn-combined-nochunks.html)
++++ bluez (BLFS-BOOK-13.1-systemd-nochunks.html)
+ ./configure --prefix=/usr         \\
+-            --enable-library      \\
+-            --disable-systemd     &&
++            --enable-library      &&
+"""
+def fake(args, book=None):
+    if len(args) == 2:
+        return 0, "  bluez                        commands differ\n", ""
+    return 0, diff, ""
+mod.run_blfs = fake
+mod._default_book_file = lambda: "/x/BLFS-BOOK-13.1-systemd-nochunks.html"
+mod._book_path_for = lambda sel, refresh=False: sys.argv[2] if sel == "svn" else None
+_isdir = os.path.isdir
+mod.os.path.isdir = lambda p: False if p == "/run/systemd/system" else _isdir(p)
+print("SW", mod._sysv_page_switches("bluez"), mod._sysv_page_switches("zlib"))
+mod._apply_sysv_switches("bluez", sys.argv[2])
+print("BODY", open(sys.argv[2]).read().splitlines()[1])
+PYPF
+)"
+case "$_pfo" in *"SW ['--disable-systemd'] []"*) ;; *) _p="$_p;the SysV-only switch is not found in the diff: $_pfo" ;; esac
+case "$_pfo" in *"BODY ./configure --disable-systemd --prefix=/usr"*) ;; *) _p="$_p;the switch is not added before the build: $_pfo" ;; esac
+grep -qE '^[[:space:]]+_apply_sysv_switches\(anchor, script_path\)$' "$pm_src" \
+    || _p="$_p;the preflight is not part of the script checks"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a switch the SysV page has and the systemd page lacks is added before the build"
+fi
+
+# ---- one run shows every failure  (1.14.461) -------------------------------- #
+# A stack stopped at its first failure, so a fresh build met its problems one
+# per run.  --keep-going notes a failed entry, runs the rest, lists them all.
+_p=""
+_kgd="$T/keepgoing"; rm -rf "$_kgd"; mkdir -p "$_kgd"
+printf '#!/bin/bash\necho failing on purpose; exit 1\n' > "$_kgd/kgfail.sh"
+printf '#!/bin/bash\n: > "%s/ran-second"\n' "$_kgd" > "$_kgd/kgok.sh"
+chmod +x "$_kgd"/*.sh
+printf 'cfg    kgfail\ncfg    kgok\n' > "$_kgd/kg.stack"
+# absolute: an earlier block may have changed directory, and ./lfs's
+# dirname is "."
+_kgt="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+if [ "$(id -u)" = 0 ]; then
+    # its own stack cache: a finished entry is skipped by the next run, so a
+    # cache shared with earlier runs hid the entry this checks
+    export LFS_PKGUSR_DIR="$_kgd/state"
+    _kgo="$( cd "$_kgd" && PATH="$_kgt:$PATH" timeout 120 python3 "$_kgt/packagemanager" stack "$_kgd/kg.stack" --run --yes --keep-going 2>&1)"; _kgrc=$?
+    [ -e "$_kgd/ran-second" ] || _p="$_p;the entry after a failed one did not run"
+    [ "$_kgrc" != 0 ] || _p="$_p;a run with a failure exits 0"
+    case "$_kgo" in *"1 of 2 entries FAILED"*) ;; *) _p="$_p;the failures are not listed at the end" ;; esac
+    rm -f "$_kgd/ran-second"; rm -rf "$_kgd/state"
+    ( cd "$_kgd" && PATH="$_kgt:$PATH" timeout 120 python3 "$_kgt/packagemanager" stack "$_kgd/kg.stack" --run --yes >/dev/null 2>&1 )
+    [ -e "$_kgd/ran-second" ] && _p="$_p;without --keep-going a failure no longer stops the stack"
+fi
+unset LFS_PKGUSR_DIR
+grep -q 'if anchor.lower() in _stack_failed_earlier():' "$pm_src" \
+    || _p="$_p;a package that failed is built again by the next entry"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "--keep-going runs past a failed entry and lists every failure; without it, the first stops the run"
+fi
+
+# ---- the BLFS book travels with the tools  (1.14.458) ----------------------- #
+# Only install-tools copied it -- the last step of `lfs run` -- so bootstrap
+# inside the chroot found no book and could not look up wget.
+_p=""
+_bb="$T/blfsbook"; rm -rf "$_bb"; mkdir -p "$_bb/store/books" "$_bb/tree/sources" "$_bb/tree/usr/bin"
+echo '<html>' > "$_bb/store/books/BLFS-BOOK-13.1-systemd-nochunks.html"
+echo '{"default": "13.1-systemd"}' > "$_bb/store/config.json"
+BLFS_STORE="$_bb/store" python3 - "$LFS_TOOL" "$_bb/tree" >/dev/null 2>&1 <<'PYBB'
+import sys, importlib.util
+src = open(sys.argv[1]).read().split('if __name__ ==')[0]
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("t", None))
+m.__file__ = sys.argv[1]
+exec(compile(src, "lfs", "exec"), m.__dict__)
+m._copy_blfs_books(sys.argv[2], quiet=True)
+PYBB
+[ -f "$_bb/tree/usr/share/blfs/books/BLFS-BOOK-13.1-systemd-nochunks.html" ] \
+    || _p="$_p;the BLFS book does not reach the tree's store"
+[ -f "$_bb/tree/sources/BLFS-BOOK-13.1-systemd-nochunks.html" ] \
+    || _p="$_p;no copy of the book in the tree's sources for bootstrap"
+grep -q '"default": "13.1-systemd"' "$_bb/tree/usr/share/blfs/config.json" 2>/dev/null \
+    || _p="$_p;the host's default book is not carried over"
+sed -n '/^def _refresh_chroot_tools/,/^def /p' "$LFS_TOOL" | grep -q '_copy_blfs_books(lfs' \
+    || _p="$_p;a chroot refresh (run, enter, sync-tools) does not copy the book"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "every chroot refresh brings the BLFS book, for bootstrap to find"
+fi
+
+# ---- kernel.conf: merged on update, grouped by name  (1.14.452/456) --------- #
+_p=""
+_kk="$(dirname "$LFS_TOOL")/lfs-kernel"
+_km="$T/kconf"; rm -rf "$_km"; mkdir -p "$_km"
+printf '# new comment\nA="1"\nCONFIG_SET="X=y"\nB=2\n' > "$_km/shipped"
+printf '# old comment\nA="mine"\nCONFIG_SET="\n    X=y\n    Y=m\n"\nMY_OWN="z"\n' > "$_km/yours"
+bash "$_kk" merge-conf "$_km/shipped" "$_km/yours" > "$_km/merged" 2>/dev/null \
+    || _p="$_p;merge-conf failed on plain assignments"
+grep -q '^# new comment' "$_km/merged" || _p="$_p;the shipped comments do not arrive"
+grep -q '^A="mine"' "$_km/merged" || _p="$_p;your value is not kept"
+grep -q '^B=2' "$_km/merged" || _p="$_p;a new shipped key does not arrive"
+grep -q '^MY_OWN="z"' "$_km/merged" || _p="$_p;a key only you have is lost"
+( . "$_km/merged"; [ "$(echo $CONFIG_SET)" = "X=y Y=m" ] ) || _p="$_p;a multi-line value does not survive the merge"
+printf 'A=1\nif true; then B=2; fi\n' > "$_km/code"
+bash "$_kk" merge-conf "$_km/shipped" "$_km/code" >/dev/null 2>&1; [ $? = 2 ] \
+    || _p="$_p;a kernel.conf with code in it is merged instead of left as .new"
+grep -q 'merge-conf kernel.conf' "$(dirname "$LFS_TOOL")/Makefile" \
+    || _p="$_p;make install does not merge kernel.conf"
+# groups: enable writes CONFIG_SET_<ROW>, the build applies all, last wins
+sed "s|^CONF=/etc/pkgusr/kernel.conf|CONF=$_km/kernel.conf|" "$_kk" > "$_km/lk"
+printf 'CONFIG_SET="A=y B=m"\nCONFIG_SET_ZZ="B=y C=m"\n' > "$_km/kernel.conf"
+_cs="$(cd "$_km" && grep -n '^_CS_GROUPS=' lk >/dev/null && bash -c '
+    CONF='"$_km"'/kernel.conf; . "$CONF"; set -f
+    eval "$(sed -n "/^_CS_BASE=/,/^unset _cs_all _g/p" lk)"
+    echo "[$CONFIG_SET]"' 2>&1)"
+case "$_cs" in *"[A=y B=y C=m]"*) ;; *) _p="$_p;the groups are not applied together, last value winning: $_cs" ;; esac
+grep -q '_conf_set_var "$(_cs_group "$_a")"' "$_kk" || _p="$_p;enable does not write a group per row"
+grep -q '_conf_del_var "$(_cs_group "$_a")"' "$_kk" || _p="$_p;disable does not delete the row's group"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "kernel.conf is merged on update, and its symbols live in groups"
+fi
+
+# ---- a swap file, a size  (1.14.453/454) ------------------------------------ #
+_p=""
+_sw5="$(python3 - "$LFS_TOOL" 2>&1 <<'PYSWAP'
+import sys, importlib.util
+src = open(sys.argv[1]).read().split('if __name__ ==')[0]
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("t", None))
+m.__file__ = sys.argv[1]
+exec(compile(src, "lfs", "exec"), m.__dict__)
+print("SIZES", [m._swapfile_bytes(x) for x in ("16G", "8192M", "x", "0G")])
+print("PATH", m._swapfile_path({"lfs_fstype": "btrfs"}), m._swapfile_path({"lfs_fstype": "ext4"}))
+fs = m._fstab_script({"lfs_device": "/dev/x", "lfs_fstype": "btrfs", "lfs_swapfile": "16G"})
+print("NOAUTO", "/swap/swapfile" in fs and "noauto" in fs)
+print("S41", "rcS.d/S41swapfile" in fs)
+PYSWAP
+)"
+case "$_sw5" in *"SIZES [17179869184, 8589934592, None, None]"*) ;; *) _p="$_p;swap sizes are not read as sizes: $_sw5" ;; esac
+case "$_sw5" in *"PATH /swap/swapfile /swapfile"*) ;; *) _p="$_p;the btrfs swap file is not in its own subvolume path" ;; esac
+case "$_sw5" in *"NOAUTO True"*) ;; *) _p="$_p;the swap file is switched on while / is read-only" ;; esac
+case "$_sw5" in *"S41 True"*) ;; *) _p="$_p;nothing switches the swap file on after mountfs" ;; esac
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a swap file is a size, lives in its own btrfs subvolume, and comes on after mountfs"
 fi
 
 #@@ SUMMARY @@ -- everything below runs whichever blocks were selected

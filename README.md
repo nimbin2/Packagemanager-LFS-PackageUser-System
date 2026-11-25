@@ -51,9 +51,9 @@ make uninstall
 `/usr` is the default: the chroot invokes these by name, and
 `packagemanager` runs `lfs-helper pm-install` for installs.
 
-Installs the tools, the stack files and `kernel.conf` (never over an edited
-copy — a changed one lands beside yours as `.new`), and the completion
-script.
+Installs the tools, the stack files, `kernel.conf` and the completion
+script. An edited `kernel.conf` is merged: your values stay, new keys and
+comments arrive, the old file is kept as `.bak`.
 
 **Requires:** Python 3.9+, bash, coreutils, tar. Book parsing needs
 `beautifulsoup4` and `requests`.
@@ -117,6 +117,12 @@ lfs build-system run
 
 `restart` refuses while anything is mounted inside `$LFS`.
 
+Swap: `lfs_swap` is a partition (`/dev/nvme0n1p3`), `lfs_swapfile` a size
+(`16G`). No swap partition? `lfs config lfs_swapfile 16G` (or answer the
+session question). `session --run` makes the file on the root filesystem and uses it
+for the build; the built system's fstab and boot scripts switch it on. On
+btrfs it lives in its own subvolume, `/swap/swapfile`. `restart` keeps it.
+
 ---
 
 ## SysV on LFS 13.0+
@@ -127,19 +133,20 @@ the result as a normal book:
 
 ```sh
 lfs fetch 12.4                # donor: the last SysV book
-lfs fetch 13.0-systemd        # target: the new release
-lfs-sysvbook make             # -> 13.0-sysv (book + wget-list + md5sums)
-lfs-sysvbook check --book 13.0-sysv
-lfs --book 13.0-sysv run
+lfs fetch 13.1-systemd        # target: the newest stable release
+lfs-sysvbook make             # -> 13.1-sysv (book + wget-list + md5sums)
+lfs-sysvbook check --book 13.1-sysv
+lfs build-system set-book 13.1-sysv
 ```
 
-Everything builds at 13.0 versions. The transplanted SysV pieces (udev from
+Everything builds at 13.1 versions. The transplanted SysV pieces (udev from
 systemd, sysvinit, sysklogd, bootscripts, chapter 9) stay pinned at the
 donor's versions — those instructions are known to work. Section numbers on
 transplanted pages keep the donor's numbering; the build order is by document
 position and is correct.
 
-For a newer release later: `lfs-sysvbook make --target 13.1-systemd`.
+`make` grafts onto the newest systemd book in the store; `--target` picks
+another. The session screen shows which book the build uses.
 `check` fails loudly if a future book layout breaks a rule.
 
 BLFS is not grafted. On a SysV machine the systemd BLFS book is used as
@@ -249,6 +256,9 @@ unpushed commits, uncommitted files. Only pushed commits are ever installed.
 `packagemanager stack <name>` shows, per entry: installed version, book
 version, which book, and the verdict. `--run` builds only what is **not
 installed**; **update available** is `packagemanager update --stack <name> --run`.
+`--keep-going` (`-k`) goes on past a failed entry and lists every failure at
+the end, so one run shows all problems. On SysV, the plan adds a systemd switch
+the SysV (svn) book's page has and the systemd page lacks, before building.
 
 ### Application users
 
@@ -342,6 +352,17 @@ The scripts themselves come from blfs-bootscripts, one `make install-<target>`
 per service. `packagemanager stack services --only bootscripts --run` installs
 the ones whose package is here and whose script is not, from the mapping in
 `/etc/pkgusr/stacks/bootscripts.conf`.
+
+Sound: `/etc/sysconfig/audio` says `AUDIO=alsa` (no server, the default),
+`pipewire` or `pulse` — asked by `lfs build-system session` (`lfs config
+audio`) and written into the built system. pipewire and pulseaudio stay installed for the apps
+that link them; nothing starts at boot. `exec audio-start` in the sway
+config starts what `AUDIO` names; `audio-start pulse` once for an app that
+needs it.
+
+Closing the lid suspends (acpid, `cfg lid` in services.stack). To keep
+working with the lid closed: `lid off`; back with `lid on`. Every boot starts
+with `on`.
 
 ---
 
@@ -465,8 +486,8 @@ lfs-kernel firmware --missing [--fix]   # firmware this machine wants and lacks
 lfs-kernel status               # how far the last build got, what is installed
 lfs-kernel promote --run        # the test kernel (vmlinuz_new) becomes vmlinuz; old one kept as vmlinuz_old
 lfs-kernel enable --list        # hardware this tool knows by name
-lfs-kernel enable ath9k-htc     # its symbols into CONFIG_SET, its firmware
-                                # into FIRMWARE_ONLY -- kernel.conf, backed up
+lfs-kernel enable ath9k-htc     # its symbols into CONFIG_SET_ATH9K_HTC, its
+                                # firmware into FIRMWARE_ONLY -- kernel.conf, backed up
 lfs-kernel enable thinkpad-p14s-gen6-amd   # a whole machine at once
 lfs-kernel disable thinkpad-p14s-gen6-amd  # and out again
 lfs-kernel check thinkpad-p14s-gen6-amd    # in use? config, drivers bound, firmware
@@ -477,6 +498,10 @@ lfs-kernel config save --good   # keep the running config as a known-good one
 lfs-kernel config from last-good           # build from it, not from /proc
 lfs-kernel config diff          # prev-good -> last-good
 ```
+
+Symbols live in groups in `kernel.conf`: `CONFIG_SET` is yours,
+`CONFIG_SET_<NAME>` one per enabled name. Add your own
+(`CONFIG_SET_QEMU="KVM=y KVM_AMD=m"`); delete one to drop it.
 
 Every config the tool builds with is copied to `/etc/pkgusr/kernel-configs`,
 outside the source tree, so removing the package cannot take it: the last

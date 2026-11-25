@@ -1,4 +1,5 @@
 #!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.456)
 # sway-session.sh -- wire the session together (root step, idempotent).
 set -u
 # The desktop user: LFS_DESKTOP_USER, or what mytools.sh recorded in
@@ -72,15 +73,101 @@ exec sway "$@"
 LAUNCH
 chmod 755 /usr/bin/sway-session
 
-# 2. pipewire on demand, not at boot
-cat > /usr/bin/pipewire-start <<'PW'
+# 2. AUDIO: which sound server, if any -- /etc/sysconfig/audio.
+#
+#   AUDIO=alsa      no server (the default).  Apps open ALSA themselves.
+#   AUDIO=pipewire  pipewire + wireplumber, started with the session
+#   AUDIO=pulse     a PulseAudio server: pipewire-pulse on pipewire, or
+#                   pulseaudio's own daemon where pipewire is not installed
+#
+# The packages stay installed either way: apps LINK libpulse and
+# libpipewire, and the choice is only what RUNS.  Nothing starts at boot;
+# `exec audio-start` in the sway config starts what AUDIO says.  Set it
+# with AUDIO=<choice> on this step, or edit the file.
+want="${AUDIO:-}"
+case "$want" in alsa|pipewire|pulse|"") ;; *)
+    echo "!! AUDIO=$want -- alsa, pipewire or pulse"; exit 1 ;;
+esac
+if [ -n "$want" ] || [ ! -f /etc/sysconfig/audio ]; then
+    mkdir -p /etc/sysconfig
+    cat > /etc/sysconfig/audio <<SYSCONF
+# /etc/sysconfig/audio -- the sound server of the desktop session.
+# Written by the sway-session step (lfs-pkgusr); edit freely.
+#   alsa      no server: apps use ALSA directly.  Apps that only speak
+#             PulseAudio (Firefox, many Electron apps) stay silent until
+#             you run:  audio-start pulse
+#   pipewire  pipewire + wireplumber
+#   pulse     a PulseAudio server (pipewire-pulse, else pulseaudio)
+# Read by audio-start (in the sway config: exec audio-start).
+AUDIO=${want:-alsa}
+SYSCONF
+    echo "# wrote /etc/sysconfig/audio: AUDIO=${want:-alsa}"
+fi
+. /etc/sysconfig/audio
+
+# NOTHING STARTS BEHIND YOUR BACK.  libpulse autospawns a pulseaudio
+# daemon whenever an app wants one -- a server running while AUDIO says
+# alsa, or a second one beside pipewire-pulse.  audio-start starts
+# servers; clients never do.
+if [ -f /etc/pulse/client.conf ]; then
+    if grep -qE '^[[:space:]]*autospawn[[:space:]]*=[[:space:]]*no' /etc/pulse/client.conf; then
+        :
+    elif grep -qE '^[[:space:]]*[;#]?[[:space:]]*autospawn[[:space:]]*=' /etc/pulse/client.conf; then
+        sed -i -E 's/^[[:space:]]*[;#]?[[:space:]]*autospawn[[:space:]]*=.*/autospawn = no/' /etc/pulse/client.conf
+        echo "# /etc/pulse/client.conf: autospawn = no"
+    else
+        echo "autospawn = no" >> /etc/pulse/client.conf
+        echo "# /etc/pulse/client.conf: autospawn = no"
+    fi
+fi
+
+# ALSA's DEFAULT DEVICE.  pipewire can route ALSA's "default" into itself
+# (alsa conf.d 99-pipewire-default.conf); with no pipewire running, every
+# plain ALSA app then has no sound.  Only with AUDIO=pipewire|pulse.
+f=/etc/alsa/conf.d/99-pipewire-default.conf
+if [ "$AUDIO" = alsa ] && [ -e "$f" ]; then
+    mv -f "$f" "$f.off" && echo "# AUDIO=alsa: $f -> .off (ALSA's default stays the card)"
+elif [ "$AUDIO" != alsa ] && [ -e "$f.off" ] && [ ! -e "$f" ]; then
+    mv -f "$f.off" "$f" && echo "# AUDIO=$AUDIO: $f back on"
+fi
+
+cat > /usr/bin/audio-start <<'AS'
 #!/bin/bash
-# start pipewire + wireplumber for this session, if not already up
-pgrep -x pipewire >/dev/null || { pipewire & disown; }
-pgrep -x wireplumber >/dev/null || { wireplumber & disown; }
-echo "# pipewire is up (its sockets go in \${XDG_RUNTIME_DIR:-<unset>})"
-PW
+# audio-start -- start this session's sound server, as AUDIO says.
+#   audio-start                       what /etc/sysconfig/audio says
+#   audio-start alsa|pipewire|pulse   that, this once
+#   audio-start stop                  stop your sound servers
+#   audio-start status
+# Written by the sway-session step (lfs-pkgusr).
+[ -r /etc/sysconfig/audio ] && . /etc/sysconfig/audio
+mode="${1:-${AUDIO:-alsa}}"
+up()  { pgrep -u "$(id -u)" -x "$1" >/dev/null; }
+run() { command -v "$1" >/dev/null || { echo "!! $1 is not installed"; return 1; }
+        up "$1" || { setsid "$@" >/dev/null 2>&1 < /dev/null & }; }
+case "$mode" in
+    alsa)     echo "# AUDIO=alsa: no sound server (apps use ALSA directly)" ;;
+    pipewire) run pipewire && run wireplumber && echo "# pipewire is up" ;;
+    pulse)    if command -v pipewire >/dev/null; then
+                  run pipewire && run wireplumber && run pipewire-pulse \
+                      && echo "# PulseAudio server: pipewire-pulse"
+              else
+                  pulseaudio --start && echo "# PulseAudio server: pulseaudio"
+              fi ;;
+    stop)     for p in pipewire-pulse wireplumber pipewire; do pkill -u "$(id -u)" -x "$p"; done
+              pulseaudio --kill 2>/dev/null
+              echo "# sound servers stopped" ;;
+    status)   echo "AUDIO=${AUDIO:-alsa}  (/etc/sysconfig/audio)"
+              for p in pipewire wireplumber pipewire-pulse pulseaudio; do
+                  up "$p" && echo "  running: $p"
+              done; true ;;
+    *)        echo "Usage: audio-start [alsa|pipewire|pulse|stop|status]"; exit 1 ;;
+esac
+AS
+chmod 755 /usr/bin/audio-start
+# the old name, for sway configs that still say it
+printf '#!/bin/sh\nexec audio-start pipewire\n' > /usr/bin/pipewire-start
 chmod 755 /usr/bin/pipewire-start
+echo "# audio: AUDIO=$AUDIO -- in the sway config:  exec audio-start"
 
 # 3. a sway config skeleton for the desktop user, only if none exists
 if [ -d "$HOME_DIR" ] && [ ! -f "$HOME_DIR/.config/sway/config" ]; then
@@ -90,7 +177,7 @@ if [ -d "$HOME_DIR" ] && [ ! -f "$HOME_DIR/.config/sway/config" ]; then
         echo ""
         echo "# --- added by the sway stack ---"
         echo "exec swbr"
-        echo "# audio when needed:  exec pipewire-start"
+        echo "exec audio-start   # the sound server AUDIO names (/etc/sysconfig/audio)"
         echo 'bindsym Mod4+b exec browser-mini'
         echo 'bindsym Mod4+a exec swas'
         echo 'bindsym Mod4+Tab exec swov'

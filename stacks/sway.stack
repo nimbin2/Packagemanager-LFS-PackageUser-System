@@ -1,6 +1,6 @@
 # sway.stack -- the Sway desktop: the compositor, its tools, your programs.
-# stack-version: 1.14.439
-# AI-modified: Claude Opus 5.5 (1.14.439)
+# stack-version: 1.14.461
+# AI-modified: Claude Opus 5.5 (1.14.456)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -30,7 +30,8 @@ include media
 
 
 # 7. audio: alsa-lib is wayland.stack's entry 1b (it has to be early);
-#    the server comes after media.stack, so pipewire finds gstreamer
+#    the server comes after media.stack, so pipewire finds gstreamer.
+#    Installed, not started: AUDIO (sway-session, below) says what runs.
 book   alsa-utils
 book   pipewire
 book   wireplumber
@@ -240,4 +241,10 @@ git    swas        url=https://git.christianimmanuel.de/sway/SwAS     prog=swas
 #                       make -C ~/Git/Git-Server/gitsync config   (as you)
 git    gitsync     url=https://git.christianimmanuel.de/web-tools/Git-Server.git prog=gitsync needs=rsync,openssh build="true" install="make PREFIX=/usr install"
 
-cfg    sway-session
+# sway-session also sets the SOUND SERVER: /etc/sysconfig/audio, AUDIO=alsa
+# (default: no server), pipewire or pulse, started by `exec audio-start` in
+# the sway config.  pipewire and wireplumber above are installed either way
+# -- apps link them; AUDIO decides only what runs.  Choose on this step:
+#     AUDIO=pipewire packagemanager stack sway --only sway-session --run
+cfg    sway-session \
+       expect="test -x /usr/bin/audio-start && test -f /etc/sysconfig/audio"

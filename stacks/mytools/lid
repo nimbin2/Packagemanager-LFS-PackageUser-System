@@ -1,0 +1,44 @@
+#!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.451)
+#
+# lid -- what closing the lid does.
+#
+#   lid           show it
+#   lid off       keep working with the lid closed
+#   lid on        suspend on close again (the default after every boot)
+#   lid toggle    switch between the two
+#
+# acpid runs /etc/acpi/lid.sh on every lid event; that script suspends
+# unless /run/lid/keep-awake exists.  This command only makes or removes
+# that file.  /run/lid belongs to the power group (power-perms), so its
+# members need no root.
+
+KEEP=/run/lid/keep-awake
+
+show() {
+    if [ -e "$KEEP" ]; then
+        echo "lid: off -- closing the lid keeps the laptop running"
+    else
+        echo "lid: on  -- closing the lid suspends"
+    fi
+    pgrep -x acpid >/dev/null 2>&1 || echo "!! acpid is not running: nothing reacts to the lid (/etc/rc.d/init.d/acpid start)"
+    grep -q 'lfs-pkgusr' /etc/acpi/lid.sh 2>/dev/null \
+        || echo "!! /etc/acpi/lid.sh is not ours: packagemanager stack services --only lid --run"
+}
+
+nowrite() {
+    echo "!! cannot write /run/lid -- be in the power group (log in again after"
+    echo "   being added) or run as root"
+    exit 1
+}
+
+want="${1:-}"
+if [ "$want" = toggle ]; then
+    if [ -e "$KEEP" ]; then want=on; else want=off; fi
+fi
+case "$want" in
+    "")   show ;;
+    off)  touch "$KEEP" 2>/dev/null || nowrite; show ;;
+    on)   rm -f "$KEEP" 2>/dev/null; [ -e "$KEEP" ] && nowrite; show ;;
+    *)    echo "Usage: lid [on|off|toggle]"; exit 1 ;;
+esac

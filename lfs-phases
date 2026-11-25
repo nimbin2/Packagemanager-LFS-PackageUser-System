@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.419)
+# AI-modified: Claude Opus 5.5 (1.14.461)
 # lfs-phases -- the shared phase runner sourced by every generated install
 # script.  The script holds what is specific to the package: its variables at
 # the top and its commands in build_pkg / install_pkg / configure_pkg /
@@ -35,7 +35,7 @@
 # scripts are also SOURCED by lfs-helper to read their metadata, and this file
 # comes along -- it must not shadow anything in the sourcing shell.
 
-PKGUSR_LIB_VERSION="1.14.450"
+PKGUSR_LIB_VERSION="1.14.461"
 
 _pp_build_id() {
     local f="${BASH_SOURCE[0]}"
@@ -223,6 +223,22 @@ _pp_mirrors_for() {
     return 0
 }
 
+# A WEB PAGE IS NOT A TARBALL.
+#
+# linuxtv.org sits behind Anubis, a bot wall: wget asked for
+# v4l-utils-1.32.0.tar.xz and got "Access Denied", 7044 bytes of HTML, with
+# exit status 0 -- "saved", then "md5sum check failed", and the HTML stayed
+# behind under the tarball's name for the next run to fail on again.  An
+# archive or a patch never starts with an HTML tag, so the first bytes
+# decide.  (Text files the page asks for that ARE html stay allowed.)
+_pp_is_html() {   # <file> -> 0 when it is a web page, not what was asked for
+    local f="$1"
+    [ -f "$f" ] || return 1
+    case "$f" in *.html|*.htm|*.xhtml) return 1 ;; esac
+    head -c 512 "$f" 2>/dev/null | tr -d '\0' | tr 'A-Z' 'a-z' \
+        | grep -qE '^[[:space:]]*(<!doctype html|<html|<head|<\?xml[^>]*>[[:space:]]*<html)'
+}
+
 _pp_fetch() {
     # SAVE IT AS THE NAME THE SCRIPT ASKS FOR.
     #
@@ -241,12 +257,26 @@ _pp_fetch() {
             [ -n "$u" ] || continue
             [ "$u" = "$url" ] || _pp_say "trying mirror: $u"
             if [ -n "$out" ]; then
-                wget -4 -c -O "$out" "$u" && return 0
+                # a web page left by an earlier try is not a partial download:
+                # -c would "resume" it
+                _pp_is_html "$out" && rm -f "$out"
+                if wget -4 -c -O "$out" "$u"; then
+                    _pp_is_html "$out" || return 0
+                    _pp_say "$u sent a web page, not ${out##*/} (a bot wall or an"
+                    _pp_say "  error page) -- trying the next source"
+                    rm -f "$out"
+                    continue
+                fi
                 # -O leaves an empty file behind on a 404, and -c would then
                 # "resume" it for ever
                 [ -s "$out" ] || rm -f "$out"
             else
-                wget -4 -c "$u" && return 0
+                if wget -4 -c "$u"; then
+                    _pp_is_html "${u##*/}" || return 0
+                    _pp_say "$u sent a web page, not ${u##*/} -- trying the next source"
+                    rm -f "${u##*/}"
+                    continue
+                fi
             fi
         done <<< "$(_pp_mirrors_for "$url" | awk '!seen[$0]++')"
         [ "$try" = 3 ] && break
@@ -259,6 +289,23 @@ _pp_fetch() {
 _pp_check_md5() {
     [ -n "${md5_sum:-}" ] || return 0
     grep -wq "$md5_sum" <<< "$(md5sum "$pkg")" && return 0
+    # THE TARBALL IS A WEB PAGE: an earlier download (here, or get-sources
+    # into the sources store) saved a bot wall under its name.  Removing it
+    # and fetching again is the repair; the md5 still has to match after.
+    if _pp_is_html "$pkg" && [ -n "${link:-}" ] && [ -z "${_PP_HTML_REFETCHED:-}" ]; then
+        _PP_HTML_REFETCHED=1
+        _pp_say "$pkg is a web page, not the tarball (saved by an earlier download)"
+        local _t
+        _t="$(readlink -f "$pkg" 2>/dev/null)"
+        rm -f "$pkg"
+        [ -n "$_t" ] && [ "$_t" != "$PWD/$pkg" ] && _pp_is_html "$_t" \
+            && rm -f "$_t" 2>/dev/null && _pp_say "  removed it from ${_t%/*} as well"
+        _pp_fetch "$link" "$pkg" && [ -f "$pkg" ] && _pp_check_md5 && return 0
+        _pp_fail "no source sent $pkg itself -- every one answered with a web page or failed"
+        echo "   download it with a browser and put it in ${SOURCES_DIR:-/sources}:" >&2
+        echo "     $link" >&2
+        return 1
+    fi
     if [ "${PM_SKIP_MD5:-0}" = 1 ]; then
         _pp_fail "md5sum does NOT match, and PM_SKIP_MD5=1 -- continuing anyway"
         return 0
@@ -878,7 +925,7 @@ pkgusr_run() {
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     case "${1:-}" in
         --version) echo "lfs-phases $PKGUSR_LIB_VERSION (build $(_pp_build_id))" ;;
-        *) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' ;;
+        *) sed -n '2,/^$/p' "$0" | grep -v '^# AI-modified:' | sed 's/^# \{0,1\}//' ;;
     esac
     exit 0
 fi

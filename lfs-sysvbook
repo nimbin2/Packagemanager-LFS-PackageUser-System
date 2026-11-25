@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-modified: Claude Opus 5.5 (1.14.455)
 # lfs-sysvbook -- graft the SysV init flavour onto a systemd-only LFS book.
 #
 # LFS 13.0 dropped the SysV edition.  The difference between the two flavours
@@ -47,7 +48,7 @@ except ImportError:
         "      packagemanager pip install beautifulsoup4\n")
     sys.exit(2)
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 
 
 def _build_id():
@@ -320,7 +321,34 @@ def resolve_input(ver, file_arg, what):
     return ver, p
 
 
+def _newest_cached_systemd():
+    """The newest systemd book in the store (13.1-systemd over 13.0-systemd),
+    or None.  The default target was a fixed 13.0-systemd, so `make` kept
+    grafting the old release after a newer one was fetched."""
+    best = None
+    try:
+        names = os.listdir(books_dir())
+    except OSError:
+        return None
+    for n in names:
+        m = re.match(r"^LFS-BOOK-(\d+)\.(\d+)(?:\.(\d+))?-systemd-NOCHUNKS\.html$", n)
+        if not m:
+            continue
+        key = tuple(int(x or 0) for x in m.groups())
+        if best is None or key > best[0]:
+            best = (key, n[len("LFS-BOOK-"):-len("-NOCHUNKS.html")])
+    return best[1] if best else None
+
+
 def cmd_make(args):
+    if not args.target and not args.target_file:
+        args.target = _newest_cached_systemd()
+        if not args.target:
+            sys.stderr.write("no systemd book in the store to graft onto.  Fetch "
+                             "the newest stable one:\n      lfs books\n"
+                             "      lfs fetch 13.1-systemd\n")
+            return 1
+        print(f"# target: {args.target} (the newest systemd book in the store)")
     d_label, d_path = resolve_input(args.donor, args.donor_file, "donor")
     t_label, t_path = resolve_input(args.target, args.target_file, "target")
     out_ver = args.out or (t_label.replace("-systemd", "") + "-sysv"
@@ -656,8 +684,9 @@ def main():
     p.add_argument("--donor", default="12.4",
                    help="cached SysV book version (default: 12.4, the last "
                         "SysV release)")
-    p.add_argument("--target", default="13.0-systemd",
-                   help="cached systemd book version (default: 13.0-systemd)")
+    p.add_argument("--target", default=None,
+                   help="cached systemd book version (default: the newest "
+                        "systemd book in the store)")
     p.add_argument("--donor-file", help="local donor html instead of the store")
     p.add_argument("--target-file", help="local target html instead of the store")
     p.add_argument("--udev", choices=("donor", "target"), default="donor",

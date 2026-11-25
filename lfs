@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.431)
+# AI-modified: Claude Opus 5.5 (1.14.461)
 # -*- coding: utf-8 -*-
 #
 # lfs -- Linux From Scratch book tool (follow one cached book)
@@ -61,7 +61,7 @@ except ImportError:
         "      packagemanager pip install beautifulsoup4\n")
     sys.exit(2)
 
-LFS_VERSION = "1.14.450"
+LFS_VERSION = "1.14.461"
 
 
 def _build_id():
@@ -1552,8 +1552,15 @@ _SESSION_KEYS = [
     ("lfs_mount", "LFS mount point", "/mnt/lfs"),
     ("lfs_device", "root partition device (e.g. /dev/sda2)", ""),
     ("lfs_fstype", "root filesystem type", "ext4"),
-    ("lfs_swap", "swap device (optional, blank to skip)", ""),
-    ("lfs_home_device", "separate /home device (optional)", ""),
+    ("lfs_swap", "swap PARTITION -- a device like /dev/nvme0n1p3 ('none' "
+                 "if there is none; a swap FILE is the next question)", ""),
+    # A swap FILE for a machine without a swap partition: made on the root
+    # filesystem when the session starts (so the build itself can use it),
+    # and put into the built system's fstab.
+    ("lfs_swapfile", "swap FILE on the root filesystem -- a SIZE like 16G "
+                     "or 8192M ('none' for no swap file)", ""),
+    ("lfs_home_device", "separate /home device, like /dev/nvme0n1p4 "
+                        "('none' for none)", ""),
     ("collector_prefix", "prefix for collector groups (packages that install "
                          "into another package's directory join <prefix>_<owner>)",
                          "sysgroup"),
@@ -1562,19 +1569,19 @@ _SESSION_KEYS = [
     # `man` or `news` collides with a real system account, and nothing in the
     # passwd file says which accounts belong to the build.  Blank = no prefix.
     ("pkgusr_prefix",    "prefix for package users (p gives p_gcc, p_zlib; "
-                         "blank for none)", "p"),
+                         "'none' for no prefix)", "p"),
     # Config steps carry their OWN prefix, not the package one stacked on top
     # of it.  `p_cfg_bootscripts` wore both: `p_` claimed it was a package
     # while the account lived in the config root, and every rule about
     # prefixes had to special-case it.  One account, one prefix.
     ("cfguser_prefix",   "prefix for config-step users (cfg gives "
-                         "cfg_bootscripts; blank for none)", "cfg"),
+                         "cfg_bootscripts; 'none' for no prefix)", "cfg"),
     # Asked here with the rest of the session settings: a groups export from a
     # previous build saves answering the same sharing questions again, and it
     # has to be known BEFORE the chroot scripts are generated (that is when the
     # file is copied into the tree).  Blank means "start fresh".
     ("collector_import_file", "collector-group export to import from a previous "
-                         "build (blank for none)", ""),
+                         "build ('none' for none)", ""),
     # Asked here rather than left to a default nobody sees.  These end up in
     # the generated chroot scripts, and a wrong locale or triplet only shows
     # up much later -- a mismatched $LFS_TGT means the compiler looks for its
@@ -1616,8 +1623,83 @@ _SESSION_KEYS = [
     # The account you will actually log in as.  The `init-accounts` step reads
     # this; without it, a freshly booted system has only root, with no password.
     ("main_user",        "login account to create on the built system "
-                         "(blank for none)", ""),
+                         "('none' for none)", ""),
+    # The sound server is a property of the BUILT system: written to its
+    # /etc/sysconfig/audio, read by audio-start in the desktop session.
+    ("audio",            "sound server of the built desktop: alsa (no server), "
+                         "pipewire or pulse", "alsa"),
 ]
+
+
+def _swapfile_bytes(size):
+    """'16G' / '8192M' / '16g' -> bytes, or None when it is not a size."""
+    m = re.match(r"^\s*(\d+)\s*([MmGg])i?[Bb]?\s*$", size or "")
+    if not m or int(m.group(1)) == 0:
+        return None
+    return int(m.group(1)) * (1 << (30 if m.group(2) in "Gg" else 20))
+
+
+def _swapfile_path(cfg):
+    """Where the swap file lives, as the BUILT system sees it.
+
+    btrfs: in its own subvolume /swap.  A swap file must be NOCOW and
+    uncompressed, and a subvolume holding an active one cannot be
+    snapshotted -- /swap being a subvolume of its own keeps it out of every
+    snapshot of /."""
+    return "/swap/swapfile" if (cfg.get("lfs_fstype") or "") == "btrfs" \
+        else "/swapfile"
+
+
+def _ensure_swapfile(mount, cfg):
+    """Make the swap file under the mounted tree if it is not there, and
+    switch it on.  Returns False on a failure that was reported."""
+    size = cfg.get("lfs_swapfile") or ""
+    if not size:
+        return True
+    want = _swapfile_bytes(size)
+    if want is None:
+        fail("! lfs_swapfile = '%s' is not a size (like 16G):  lfs config "
+             "lfs_swapfile 16G" % size)
+        return False
+    rel = _swapfile_path(cfg)
+    path = mount.rstrip("/") + rel
+    btrfs = (cfg.get("lfs_fstype") or "") == "btrfs"
+    script = r"""
+set -u
+f=%(path)s; d="$(dirname "$f")"; want=%(want)d
+if [ -f "$f" ]; then
+    have=$(stat -c %%s "$f")
+    if [ "$have" != "$want" ]; then
+        echo "! $f is $((have >> 20)) MiB, lfs_swapfile asks $((want >> 20)) MiB"
+        echo "  to remake it:  swapoff $f; rm $f; lfs build-system session --run"
+    fi
+else
+    if [ %(btrfs)d = 1 ]; then
+        if [ ! -d "$d" ]; then
+            btrfs subvolume create "$d" || mkdir -p "$d"
+        fi
+        if btrfs filesystem mkswapfile --help >/dev/null 2>&1; then
+            btrfs filesystem mkswapfile --size %(mib)dm "$f" || exit 1
+        else
+            # btrfs-progs older than 6.1: the same by hand -- NOCOW (which
+            # also means uncompressed) set on the EMPTY file, then filled
+            truncate -s 0 "$f" && chattr +C "$f"               && fallocate -l "$want" "$f" && chmod 600 "$f" && mkswap "$f"               || exit 1
+        fi
+    else
+        mkdir -p "$d"
+        { fallocate -l "$want" "$f" 2>/dev/null           || dd if=/dev/zero of="$f" bs=1M count=%(mib)d status=none; }           && chmod 600 "$f" && mkswap "$f" >/dev/null || exit 1
+    fi
+    echo "# made $f ($((want >> 20)) MiB)"
+fi
+chmod 600 "$f"
+if grep -q "^$f " /proc/swaps; then
+    echo "# $f is already in use as swap"
+else
+    swapon -v "$f" || echo "! swapon $f failed -- the build runs without it"
+fi
+""" % {"path": shlex.quote(path), "want": want, "mib": want >> 20,
+       "btrfs": 1 if btrfs else 0}
+    return _run_bash(script) == 0
 
 
 def _is_mounted(path):
@@ -1643,7 +1725,16 @@ def _prompt_session_config(cfg, force=False):
         if cfg.get(k) and not force:
             continue
         val = input(f"  {desc} [{cur}]: ").strip()
-        val = val if val else cur
+        # ENTER KEEPS what is in brackets; 'none' empties it.  "blank" was
+        # the word the questions used, and typing it was taken as a value.
+        if val.lower() in ("none", "blank", "-", "''", '""'):
+            val = ""
+        elif not val:
+            val = cur
+        if k == "audio":
+            while val not in ("alsa", "pipewire", "pulse"):
+                fail("    !! '%s' -- alsa, pipewire or pulse" % val)
+                val = input(f"  {desc} [{cur}]: ").strip().lower() or cur
         # Refuse a mount point that is the running system, HERE, where you can
         # simply type another one.  The guard in require_lfs_for_root catches
         # it later too, but by then it is stored, every command refuses, and
@@ -1655,6 +1746,22 @@ def _prompt_session_config(cfg, force=False):
                     "       The LFS mount point is an empty directory the LFS\n"
                     "       partition mounts on, e.g. /mnt/lfs.\n" % val)
                 val = input(f"  {desc} [{cur}]: ").strip() or cur
+        if k == "lfs_swap" and val and not val.startswith("/"):
+            if _swapfile_bytes(val) is not None:
+                print("    %s is a size, not a device -- taken as the swap FILE "
+                      "size (lfs_swapfile); no swap partition" % val)
+                cfg["lfs_swapfile"] = val
+                val = ""
+            else:
+                while val and not val.startswith("/"):
+                    fail("    !! '%s' is not a device -- a swap partition is a "
+                         "path like /dev/nvme0n1p3 (blank for none)" % val)
+                    val = input(f"  {desc} [{cur}]: ").strip()
+        if k == "lfs_swapfile" and val:
+            while val and _swapfile_bytes(val) is None:
+                fail("    !! '%s' is not a size -- like 16G or 8192M "
+                     "(blank for no swap file)" % val)
+                val = input(f"  {desc} [{cur}]: ").strip()
         if k == "collector_import_file" and val:
             # Accepting a path that is not there means the groups silently
             # never get imported and every sharing question comes back.
@@ -1988,6 +2095,17 @@ def cmd_bs_session(args):
         # file being used is named, because "which config is this?" was the
         # question that could not be answered.
         print("Session config:  (%s)" % config_path())
+        # WHICH BOOK was the one question this screen could not answer.
+        _bv = build_version()
+        _bsrc = ("build_book" if cfg.get("build_book")
+                 else "the default book -- build_book is unset" if _bv else "")
+        if _bv:
+            _flav = ("SysV" if _bv.endswith("-sysv") or not _bv.endswith("-systemd")
+                     else "systemd")
+            print("  %-16s = %s  (%s, from %s)" % ("build book", _bv, _flav, _bsrc))
+        else:
+            print("  %-16s = (none -- lfs books; lfs build-system set-book <ver>)"
+                  % "build book")
         _tree = cfg.get("lfs_mount") or "/mnt/lfs"
         for k, desc, _ in _SESSION_KEYS:
             _v = cfg.get(k, "")
@@ -2015,9 +2133,13 @@ def cmd_bs_session(args):
             if have_all and not args.reconfigure:
                 keep = input("\nKeep these settings? [Y/n]: ").strip().lower()
                 if keep in ("n", "no"):
+                    print("  Enter keeps the value in [brackets], 'none' empties it")
                     cfg = _prompt_session_config(cfg, force=True)
             else:
-                print("\nSome settings are missing -- let's set them:")
+                print("\nEvery setting once more -- Enter keeps the value in "
+                      "[brackets], 'none' empties it:" if args.reconfigure
+                      else "\nSome settings are missing -- let's set them "
+                      "(Enter keeps [brackets], 'none' empties):")
                 cfg = _prompt_session_config(cfg, force=args.reconfigure)
         mount = cfg.get("lfs_mount")
 
@@ -2034,6 +2156,9 @@ def cmd_bs_session(args):
                   f"{cfg['lfs_device']} {mount}")
         if cfg.get("lfs_swap"):
             print(f"  /sbin/swapon -v {cfg['lfs_swap']}")
+        if cfg.get("lfs_swapfile"):
+            print(f"  make {mount}{_swapfile_path(cfg)} ({cfg['lfs_swapfile']}) "
+                  f"if missing, swapon it")
         print(f"  chown lfs (build dirs under {mount})")
         print(f"\nexport LFS={mount}   # <-- run this in your shell")
         print()
@@ -2060,8 +2185,14 @@ def cmd_bs_session(args):
         subprocess.run(["mkdir", "-pv", os.path.join(mount, "home")], cwd="/")
         subprocess.run(["mount", "-v", cfg["lfs_home_device"],
                         os.path.join(mount, "home")], cwd="/")
-    if cfg.get("lfs_swap"):
+    if cfg.get("lfs_swap") and not cfg["lfs_swap"].startswith("/"):
+        fail("! lfs_swap = '%s' is not a device.  A swap partition is a path "
+             "like /dev/nvme0n1p3;\n  a swap file is a size:  lfs config "
+             "--unset lfs_swap; lfs config lfs_swapfile %s" % (cfg["lfs_swap"], cfg["lfs_swap"]))
+    elif cfg.get("lfs_swap"):
         subprocess.run(["/sbin/swapon", "-v", cfg["lfs_swap"]], cwd="/")
+    if cfg.get("lfs_swapfile"):
+        _ensure_swapfile(mount, cfg)
     # Re-apply the 4.3 chown through _chown_tree_to_lfs, NOT by hand.
     #
     # This was a second copy of `chown -R lfs` over the build tree, and it had
@@ -2959,8 +3090,8 @@ CONFIG_SECTIONS = [
         "default", "mirror", "editor", "sudo",
     ]),
     ("building a system: the disk", [
-        "lfs_mount", "lfs_device", "lfs_fstype", "lfs_swap", "lfs_home_device",
-        "esp", "bootloader",
+        "lfs_mount", "lfs_device", "lfs_fstype", "lfs_swap", "lfs_swapfile",
+        "lfs_home_device", "esp", "bootloader",
     ]),
     ("building a system: how it is built", [
         "build_book", "lfs_tgt", "makeflags", "collector_prefix",
@@ -2968,7 +3099,7 @@ CONFIG_SECTIONS = [
     ]),
     ("the system being built: how it is set up", [
         "hostname", "locale", "charmap", "paper_size", "locales", "network",
-        "timezone", "keymap", "console_font",
+        "timezone", "keymap", "console_font", "audio",
     ]),
 ]
 
@@ -2986,12 +3117,12 @@ CONFIG_SECTIONS = [
     ]),
     ("building a system", [
         "build_book", "lfs_mount", "lfs_device", "lfs_fstype", "lfs_swap",
-        "lfs_home_device", "lfs_tgt", "makeflags", "bootloader", "esp",
+        "lfs_swapfile", "lfs_home_device", "lfs_tgt", "makeflags", "bootloader", "esp",
         "snapshot_dir",
     ]),
     ("the system being built (its settings, not yours)", [
         "locale", "charmap", "paper_size", "hostname", "network",
-        "static_ip", "gateway", "dns", "domain", "fqdn", "timezone",
+        "static_ip", "gateway", "dns", "domain", "fqdn", "timezone", "audio",
     ]),
     ("installing packages", [
         "default", "mirror", "collector_prefix", "collector_import_file",
@@ -3008,7 +3139,11 @@ CONFIG_KEYS = [
     ("lfs_mount",       "where the LFS partition is mounted ($LFS)"),
     ("lfs_device",      "the LFS root partition device"),
     ("lfs_fstype",      "filesystem type of that device"),
-    ("lfs_swap",        "swap device (optional)"),
+    ("lfs_swap",        "swap PARTITION, a device like /dev/nvme0n1p3 "
+                        "(optional)"),
+    ("lfs_swapfile",    "swap FILE, a SIZE like 16G or 8192M (optional): made on the "
+                        "root filesystem by `session --run`, in the built "
+                        "fstab; on btrfs in its own subvolume /swap"),
     ("lfs_home_device", "separate /home device (optional)"),
     ("lfs_tgt",         "cross-compile target triplet ($LFS_TGT); "
                         "default: $(uname -m)-lfs-linux-gnu"),
@@ -3040,6 +3175,8 @@ CONFIG_KEYS = [
                         "letter. The book writes 'PAGE=<paper_size>', which a "
                         "shell would read as an input redirect"),
     ("hostname",        "hostname for the built system (default: lfs)"),
+    ("audio",           "sound server of the built desktop: alsa (default, no "
+                        "server), pipewire or pulse -- its /etc/sysconfig/audio"),
     ("locales",         "languages to keep for translated man pages and "
                         "message catalogues (space separated; English is "
                         "always kept). Used by 'lfs-helper prune-locales'. "
@@ -3304,6 +3441,27 @@ def cmd_config(args):
         if args.key not in known:
             sys.stderr.write(f"unknown key '{args.key}'. Known keys:\n  "
                              + "\n  ".join(known) + "\n")
+            sys.exit(2)
+        # the two swap keys take different things: a device, or a size
+        if args.key == "lfs_swap" and args.value and not args.value.startswith("/"):
+            if _swapfile_bytes(args.value) is not None:
+                print("%s is a size, not a device -- set as the swap FILE:"
+                      % args.value)
+                args.key = "lfs_swapfile"
+            else:
+                fail("! lfs_swap is a swap PARTITION, a device like "
+                     "/dev/nvme0n1p3 -- '%s' is not one.\n"
+                     "  A swap FILE is a size:  lfs config lfs_swapfile 16G"
+                     % args.value)
+                sys.exit(2)
+        if args.key == "audio" and args.value not in ("alsa", "pipewire", "pulse"):
+            fail("! audio is alsa, pipewire or pulse -- not '%s'" % args.value)
+            sys.exit(2)
+        if args.key == "lfs_swapfile" and args.value \
+                and _swapfile_bytes(args.value) is None:
+            fail("! lfs_swapfile is a SIZE, like 16G or 8192M -- '%s' is not "
+                 "one.\n  A swap partition is a device:  lfs config lfs_swap "
+                 "/dev/nvme0n1p3" % args.value)
             sys.exit(2)
         cfg[args.key] = args.value
         save_config(cfg)
@@ -3817,8 +3975,30 @@ def write_chroot_env(lfs, quiet=False):
                 f'export LFS_TIMEZONE="{cfg.get("timezone") or "UTC"}"\n'
                 f'export LFS_MAIN_USER="{cfg.get("main_user") or ""}"\n'
                 f'export LFS_STRIP="{"1" if strip_binaries() else "0"}"\n'
-                f'export LFS_REMOVE_TOOLS="{"1" if remove_tools() else "0"}"\n')
+                f'export LFS_REMOVE_TOOLS="{"1" if remove_tools() else "0"}"\n'
+                f'export LFS_AUDIO="{cfg.get("audio") or "alsa"}"\n')
     _make_world_readable(path)
+    # THE SOUND SERVER, into the built system.  sway-session (stacks) keeps
+    # an existing /etc/sysconfig/audio, so this is the answer it finds; a
+    # file already in the tree is the system's own and stays.
+    try:
+        _sc = os.path.join(lfs, "etc", "sysconfig")
+        _af = os.path.join(_sc, "audio")
+        if os.path.isdir(os.path.join(lfs, "etc")) and not os.path.exists(_af):
+            os.makedirs(_sc, exist_ok=True)
+            with open(_af, "w") as _f:
+                _f.write("# /etc/sysconfig/audio -- the sound server of the "
+                         "desktop session.\n# From `lfs config audio` at build "
+                         "time; edit freely.\n#   alsa      no server: apps "
+                         "use ALSA directly\n#   pipewire  pipewire + "
+                         "wireplumber\n#   pulse     a PulseAudio server "
+                         "(pipewire-pulse, else pulseaudio)\n# Read by "
+                         "audio-start (in the sway config: exec audio-start).\n"
+                         "AUDIO=%s\n" % (cfg.get("audio") or "alsa"))
+            os.chmod(_af, 0o644)
+    except OSError as e:
+        if not quiet:
+            print("# could not write %s: %s" % (_af, e))
     if not quiet:
         print(f"# build env -> {path}  (LFS_TGT={tgt}, MAKEFLAGS={mkf})")
     return path
@@ -3855,7 +4035,9 @@ def _find_helper_source(name="lfs-helper"):
 # truth; the literal tuple below is the fallback for a tree with no Makefile
 # beside the tools.
 def _toolchain_scripts():
-    here = os.path.dirname(os.path.abspath(__file__))
+    # runs at import: a loader without __file__ (the suite's exec) must not
+    # turn that into a NameError for the whole module
+    here = os.path.dirname(os.path.abspath(globals().get("__file__") or sys.argv[0]))
     mk = os.path.join(here, "Makefile")
     try:
         with open(mk) as fh:
@@ -4800,6 +4982,116 @@ def _tree_prefix(lfs, key, fallback):
     return fallback
 
 
+def _copy_blfs_books(lfs, quiet=False):
+    """The host's BLFS book(s) into the tree: /usr/share/blfs/books, and a
+    second copy in the tree's sources for bootstrap.
+
+    Called by install-tools AND by every chroot refresh (run, chroot enter,
+    sync-tools).  Only install-tools copied it, and install-tools is the LAST
+    step of `lfs run` -- so a `packagemanager bootstrap` run inside the chroot
+    before it found no book, no wget, and stopped:
+        wget: there is no BLFS book on this system to look it up in.
+    Adds and refreshes book files only; a default book the tree set itself
+    is kept."""
+    import shutil
+    # The BLFS book lives in its OWN store (/usr/share/blfs), so copying only
+    # the LFS store left the chroot with no BLFS book at all -- and every
+    # `packagemanager install <pkg>` failed with "not found in book" when the
+    # real problem was that there was no book to look in.
+    # A store that HOLDS a book, not one whose books/ merely exists: blfs
+    # creates /usr/share/blfs/books on every run (its writability probe), so
+    # an empty one there shadowed a real book in ~/.cache/blfs and nothing
+    # was copied -- while _blfs_book_on_host() said there was a book.
+    _blfs_src = None
+    for cand in (os.environ.get("BLFS_STORE"), "/usr/share/blfs",
+                 os.path.expanduser("~/.cache/blfs")):
+        if not cand:
+            continue
+        _d = os.path.join(cand, "books")
+        try:
+            if any(f.endswith((".html", ".html.gz")) for f in os.listdir(_d)):
+                _blfs_src = _d
+                break
+        except OSError:
+            continue
+    if _blfs_src:
+        _blfs_dst = os.path.join(lfs, "usr", "share", "blfs", "books")
+        os.makedirs(_blfs_dst, exist_ok=True)
+        # THE HOST'S CHOICE OF BOOK GOES WITH THE BOOKS.  Without a
+        # config.json the tree's blfs picked by init: SysV -> "stable-sysv",
+        # which BLFS 13 does not publish, so it fell back to "a cached book"
+        # -- an svn snapshot weeks old -- and SDL3 asked for
+        # SDL3-3.4.18-upstream_fixes-1.patch, gone from the svn patches
+        # (svn is at 3.4.20).  The host builds from its set default; so does
+        # the tree.  A default the tree already set is kept.
+        _hcfg = os.path.join(os.path.dirname(_blfs_src), "config.json")
+        _tcfg = os.path.join(os.path.dirname(_blfs_dst), "config.json")
+        try:
+            _hdef = json.load(open(_hcfg)).get("default")
+        except (OSError, ValueError):
+            _hdef = None
+        try:
+            _tc = json.load(open(_tcfg))
+        except (OSError, ValueError):
+            _tc = {}
+        if _hdef and not _tc.get("default"):
+            _tc["default"] = _hdef
+            try:
+                with open(_tcfg, "w") as _f:
+                    json.dump(_tc, _f, indent=2)
+                _make_world_readable(_tcfg)
+                print("    %-22s -> %s (the host's)" % ("BLFS default book", _hdef))
+            except OSError:
+                pass
+        _n = 0
+        for f in os.listdir(_blfs_src):
+            if not f.endswith((".html", ".html.gz", ".meta")):
+                continue
+            d = os.path.join(_blfs_dst, f)
+            # A NEWER HOST COPY REPLACES THE TREE'S.  A book the host re-made
+            # (blfs 1.14.411 re-stitches the svn book so page links resolve)
+            # never reached a tree that already had one of that name.
+            _s = os.path.join(_blfs_src, f)
+            if not os.path.isfile(d) or os.path.getmtime(_s) > os.path.getmtime(d) + 1:
+                shutil.copy2(_s, d)
+                _make_world_readable(d)
+                _n += 0 if f.endswith(".meta") else 1
+            # ...and a second copy in the tree's SOURCES.  The one in
+            # /usr/share/blfs can be gone by the time bootstrap runs; /sources
+            # is where bootstrap looks for everything else it needs.
+            if not f.endswith(".meta"):
+                # named so bootstrap can tell it from the LFS book
+                _sd = os.path.join(lfs, "sources",
+                                   f if "blfs" in f.lower() else "blfs-book-" + f)
+                if os.path.isdir(os.path.dirname(_sd)) and (
+                        not os.path.isfile(_sd)
+                        or os.path.getmtime(_s) > os.path.getmtime(_sd) + 1):
+                    try:
+                        shutil.copy2(_s, _sd)
+                        _make_world_readable(_sd)
+                    except OSError:
+                        pass
+        if _n:
+            if not quiet:
+                print("    %-22s -> /usr/share/blfs/books" % ("BLFS book" if _n == 1
+                                                              else "BLFS books"))
+    else:
+        # NOT an aside.  This is the whole of `packagemanager bootstrap`
+        # failing later, announced early and quietly enough to scroll past:
+        # with no book here, `blfs sources wget` gave nothing, so get-sources
+        # staged no wget tarball either, and the tree ends up unable to fetch
+        # the book because it has no download tool and unable to install the
+        # download tool because it has no book.
+        warn("!   BLFS book: none cached on this host, so none was copied in.")
+        warn("      The tree will have no book AND no wget tarball, and")
+        warn("      `packagemanager bootstrap` inside cannot break that circle.")
+        warn("      Fix it here, while there is still a network:")
+        warn("          blfs fetch          # or: blfs import <book.html>")
+        warn("          lfs build-system get-sources --run")
+        warn("          lfs build-system install-tools --run")
+
+
+
 def _refresh_chroot_tools(lfs, quiet=False):
     """Copy the TOOLS into the tree if what is in there is out of date.
 
@@ -4812,9 +5104,10 @@ def _refresh_chroot_tools(lfs, quiet=False):
     host" plus advice to sync -- from a tool that had just been given the
     chance to sync and had refreshed one file.
 
-    Nothing here touches the tree's config or its books: `lfs set-default`
+    Nothing here touches the tree's LFS config or books: `lfs set-default`
     inside the chroot is the system's own decision, and entering must not
-    quietly undo it."""
+    quietly undo it.  The BLFS book IS copied (_copy_blfs_books: files added
+    or refreshed, a default the tree set kept) -- bootstrap needs it."""
     import hashlib, shutil
 
     def _md5(p):
@@ -4886,8 +5179,28 @@ def _refresh_chroot_tools(lfs, quiet=False):
                     shutil.copy2(_cs, _cd)
                     refreshed_stacks.append(_cf)
                 elif _md5(_cs) != _md5(_cd):
-                    shutil.copy2(_cs, _cd + ".new")
-                    refreshed_stacks.append(_cf + ".new (yours kept)")
+                    # MERGED, as make install does: `lfs-kernel enable`
+                    # wrote the chroot's values into it, so it always
+                    # differs.  The shipped file with those values put back
+                    # replaces it (old one .bak); .new only when it cannot.
+                    _lk = next((p for p in (os.path.join(here, "lfs-kernel"),
+                                            "/usr/bin/lfs-kernel")
+                                if os.path.isfile(p)), "")
+                    _mr = subprocess.run(["bash", _lk, "merge-conf", _cs, _cd],
+                                         capture_output=True, text=True) if _lk else None
+                    if _mr is not None and _mr.returncode == 0 and _mr.stdout:
+                        with open(_cd) as _f:
+                            _old = _f.read()
+                        if _mr.stdout != _old:
+                            shutil.copy2(_cd, _cd + ".bak")
+                            with open(_cd, "w") as _f:
+                                _f.write(_mr.stdout)
+                            refreshed_stacks.append(_cf + " (merged, yours was .bak)")
+                        if os.path.exists(_cd + ".new"):
+                            os.remove(_cd + ".new")
+                    else:
+                        shutil.copy2(_cs, _cd + ".new")
+                        refreshed_stacks.append(_cf + ".new (yours kept)")
             except OSError as e:
                 fail("! could not refresh %s: %s" % (_cf, e))
 
@@ -4920,7 +5233,8 @@ def _refresh_chroot_tools(lfs, quiet=False):
                         os.makedirs(dst_f, exist_ok=True)
                         for sub in sorted(os.listdir(src_f)):
                             s_sub, d_sub = os.path.join(src_f, sub), os.path.join(dst_f, sub)
-                            if not os.path.isfile(s_sub):
+                            if not os.path.isfile(s_sub) or sub.startswith(".") \
+                                    or sub.endswith((".new", ".bak")):
                                 continue
                             if os.path.exists(d_sub) and _md5(s_sub) == _md5(d_sub):
                                 continue
@@ -4988,6 +5302,27 @@ def _refresh_chroot_tools(lfs, quiet=False):
                         except OSError:
                             pass
                         refreshed_stacks.append(fn + " (updated -- not edited)")
+                        continue
+                    # NO RECORD, AND FROM AN OLDER RELEASE.  The record is
+                    # new (1.14.427); a chroot from before it has none for
+                    # any file, so every stack it had "differed" and sat
+                    # beside a .new for ever.  A file whose stack-version is
+                    # older than the incoming one (or that has none) predates
+                    # the record: it is updated, and the old one is kept as
+                    # .bak -- the same rule `make install` uses for scripts.
+                    # Same version and different is still yours (.new).
+                    if not os.path.isfile(_rec) and (
+                            not _dv or (_sv and _version_tuple(_dv) < _version_tuple(_sv))):
+                        shutil.copy2(dst_f, dst_f + ".bak")
+                        shutil.copy2(src_f, dst_f)
+                        os.makedirs(os.path.dirname(_rec), exist_ok=True)
+                        shutil.copy2(src_f, _rec)
+                        try:
+                            os.remove(dst_f + ".new")
+                        except OSError:
+                            pass
+                        refreshed_stacks.append("%s (updated from %s; yours is %s.bak)"
+                                                % (fn, _dv or "an older release", fn))
                         continue
                     shutil.copy2(src_f, dst_f + ".new")
                     _stacks_waiting.append(fn)
@@ -5066,6 +5401,12 @@ def _refresh_chroot_tools(lfs, quiet=False):
     if updated and not quiet:
         print("# refreshed in the chroot: %s  (now %s, build %s)"
               % (", ".join(updated), LFS_VERSION, _build_id()))
+    # the BLFS book goes with the tools: bootstrap inside needs it before
+    # install-tools (the last step) has ever run
+    try:
+        _copy_blfs_books(lfs, quiet=quiet)
+    except OSError as e:
+        fail("! could not copy the BLFS book into the tree: %s" % e)
     return updated
 
 
@@ -5418,9 +5759,15 @@ def cmd_bs_restart(args):
     except OSError as e:
         sys.stderr.write("cannot read %s: %s\n" % (lfs, e))
         sys.exit(1)
+    # the swap file stays: it is no part of the build, it may be in use as
+    # swap right now (rm: Operation not permitted), and the next session
+    # would only make it again
+    _swf = (_swapfile_path(load_config()).strip("/").split("/")[0]
+            if load_config().get("lfs_swapfile") else None)
     doomed = [e for e in entries
               if e not in ("dev", "proc", "sys", "run")
-              and not (keep_sources and e == "sources")]
+              and not (keep_sources and e == "sources")
+              and e != _swf]
 
     def _du(p):
         try:
@@ -5770,6 +6117,14 @@ def _fstab_script(cfg):
     rows = ["%-16s %-15s %-9s %-20s %s" % (dev, "/", fstype, opts, fsck)]
     if swap:
         rows.append("%-16s %-15s %-9s %-20s %s" % (swap, "swap", "swap", "pri=1", "0     0"))
+    # THE SWAP FILE IS noauto.  The swap bootscript (rcS.d S20) runs
+    # `swapon -a` while / is still read-only, and swapon of a file there
+    # fails with "Read-only file system".  The swapfile bootscript written
+    # below switches it on after mountfs; swap's stop (swapoff -a) still
+    # switches it off at shutdown.
+    swapfile = _swapfile_path(cfg) if cfg.get("lfs_swapfile") else ""
+    if swapfile:
+        rows.append("%-16s %-15s %-9s %-20s %s" % (swapfile, "swap", "swap", "noauto", "0     0"))
     if home:
         rows.append("%-16s %-15s %-9s %-20s %s" % (home, "/home", fstype, "defaults", "0     2"))
     for a, b, c, d, e in (
@@ -5802,6 +6157,39 @@ def _fstab_script(cfg):
         "",
         'echo "# wrote /etc/fstab"',
         "sed 's/^/    /' /etc/fstab",
+        "",
+    ]
+    if swapfile:
+        out += [
+            "# the swap file, after / is read-write (mountfs is S40)",
+            "if [ -d /etc/rc.d/init.d ]; then",
+            "cat > /etc/rc.d/init.d/swapfile <<'SWAPFILE_EOF'",
+            "#!/bin/sh",
+            "# swapfile -- switch on %s once / is writable." % swapfile,
+            "# Generated by lfs (lfs_swapfile).  Off at shutdown: swap's swapoff -a.",
+            "### BEGIN INIT INFO",
+            "# Provides:            swapfile",
+            "# Required-Start:      mountfs",
+            "# Default-Start:       S",
+            "# Short-Description:   swap file on the root filesystem",
+            "### END INIT INFO",
+            "F=%s" % swapfile,
+            'case "$1" in',
+            '  start)  grep -q "^$F " /proc/swaps || swapon "$F" ;;',
+            '  stop)   swapoff "$F" 2>/dev/null; true ;;',
+            '  status) grep "^$F " /proc/swaps || echo "$F: not in use" ;;',
+            '  *)      echo "Usage: $0 {start|stop|status}"; exit 1 ;;',
+            "esac",
+            "SWAPFILE_EOF",
+            "chmod 754 /etc/rc.d/init.d/swapfile",
+            "ln -sf ../init.d/swapfile /etc/rc.d/rcS.d/S41swapfile",
+            'echo "# wrote /etc/rc.d/init.d/swapfile (rcS.d/S41, after mountfs)"',
+            "else",
+            '    echo "! no /etc/rc.d/init.d: %s stays off until: swapon %s"' % (swapfile, swapfile),
+            "fi",
+            "",
+        ]
+    out += [
         "",
         '# A device name can change between boots; a UUID cannot.',
         'if command -v blkid >/dev/null 2>&1; then',
@@ -7173,100 +7561,7 @@ def cmd_bs_install_tools(args):
         shutil.copy(src, dst)
         os.chmod(dst, 0o755)
 
-    # The BLFS book lives in its OWN store (/usr/share/blfs), so copying only
-    # the LFS store left the chroot with no BLFS book at all -- and every
-    # `packagemanager install <pkg>` failed with "not found in book" when the
-    # real problem was that there was no book to look in.
-    # A store that HOLDS a book, not one whose books/ merely exists: blfs
-    # creates /usr/share/blfs/books on every run (its writability probe), so
-    # an empty one there shadowed a real book in ~/.cache/blfs and nothing
-    # was copied -- while _blfs_book_on_host() said there was a book.
-    _blfs_src = None
-    for cand in (os.environ.get("BLFS_STORE"), "/usr/share/blfs",
-                 os.path.expanduser("~/.cache/blfs")):
-        if not cand:
-            continue
-        _d = os.path.join(cand, "books")
-        try:
-            if any(f.endswith((".html", ".html.gz")) for f in os.listdir(_d)):
-                _blfs_src = _d
-                break
-        except OSError:
-            continue
-    if _blfs_src:
-        _blfs_dst = os.path.join(lfs, "usr", "share", "blfs", "books")
-        os.makedirs(_blfs_dst, exist_ok=True)
-        # THE HOST'S CHOICE OF BOOK GOES WITH THE BOOKS.  Without a
-        # config.json the tree's blfs picked by init: SysV -> "stable-sysv",
-        # which BLFS 13 does not publish, so it fell back to "a cached book"
-        # -- an svn snapshot weeks old -- and SDL3 asked for
-        # SDL3-3.4.18-upstream_fixes-1.patch, gone from the svn patches
-        # (svn is at 3.4.20).  The host builds from its set default; so does
-        # the tree.  A default the tree already set is kept.
-        _hcfg = os.path.join(os.path.dirname(_blfs_src), "config.json")
-        _tcfg = os.path.join(os.path.dirname(_blfs_dst), "config.json")
-        try:
-            _hdef = json.load(open(_hcfg)).get("default")
-        except (OSError, ValueError):
-            _hdef = None
-        try:
-            _tc = json.load(open(_tcfg))
-        except (OSError, ValueError):
-            _tc = {}
-        if _hdef and not _tc.get("default"):
-            _tc["default"] = _hdef
-            try:
-                with open(_tcfg, "w") as _f:
-                    json.dump(_tc, _f, indent=2)
-                _make_world_readable(_tcfg)
-                print("    %-22s -> %s (the host's)" % ("BLFS default book", _hdef))
-            except OSError:
-                pass
-        _n = 0
-        for f in os.listdir(_blfs_src):
-            if not f.endswith((".html", ".html.gz", ".meta")):
-                continue
-            d = os.path.join(_blfs_dst, f)
-            # A NEWER HOST COPY REPLACES THE TREE'S.  A book the host re-made
-            # (blfs 1.14.411 re-stitches the svn book so page links resolve)
-            # never reached a tree that already had one of that name.
-            _s = os.path.join(_blfs_src, f)
-            if not os.path.isfile(d) or os.path.getmtime(_s) > os.path.getmtime(d) + 1:
-                shutil.copy2(_s, d)
-                _make_world_readable(d)
-                _n += 0 if f.endswith(".meta") else 1
-            # ...and a second copy in the tree's SOURCES.  The one in
-            # /usr/share/blfs can be gone by the time bootstrap runs; /sources
-            # is where bootstrap looks for everything else it needs.
-            if not f.endswith(".meta"):
-                # named so bootstrap can tell it from the LFS book
-                _sd = os.path.join(lfs, "sources",
-                                   f if "blfs" in f.lower() else "blfs-book-" + f)
-                if os.path.isdir(os.path.dirname(_sd)) and (
-                        not os.path.isfile(_sd)
-                        or os.path.getmtime(_s) > os.path.getmtime(_sd) + 1):
-                    try:
-                        shutil.copy2(_s, _sd)
-                        _make_world_readable(_sd)
-                    except OSError:
-                        pass
-        if _n:
-            print("    %-22s -> /usr/share/blfs/books" % ("BLFS book" if _n == 1
-                                                          else "BLFS books"))
-    else:
-        # NOT an aside.  This is the whole of `packagemanager bootstrap`
-        # failing later, announced early and quietly enough to scroll past:
-        # with no book here, `blfs sources wget` gave nothing, so get-sources
-        # staged no wget tarball either, and the tree ends up unable to fetch
-        # the book because it has no download tool and unable to install the
-        # download tool because it has no book.
-        warn("!   BLFS book: none cached on this host, so none was copied in.")
-        warn("      The tree will have no book AND no wget tarball, and")
-        warn("      `packagemanager bootstrap` inside cannot break that circle.")
-        warn("      Fix it here, while there is still a network:")
-        warn("          blfs fetch          # or: blfs import <book.html>")
-        warn("          lfs build-system get-sources --run")
-        warn("          lfs build-system install-tools --run")
+    _copy_blfs_books(lfs)
 
     for sub in ("books", "crosschain"):
         s_dir = os.path.join(store_dir(), sub)

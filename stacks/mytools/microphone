@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.448)
+# AI-modified: Claude Opus 5.5 (1.14.456)
 #
 # microphone -- load the internal digital mic (AMD ACP) on demand.
 #
@@ -23,22 +23,27 @@
 
 MODS_RN="snd_rn_pci_acp3x snd_acp3x_pdm_dma snd_acp3x_rn"
 MODS_YC="snd_pci_acp6x snd_acp6x_pdm_dma snd_soc_acp6x_mach"
-MODS_PS="snd_pci_ps snd_ps_pdm_dma snd_ps_mach"
+MODS_PS="snd_pci_ps snd_ps_pdm_dma snd_soc_ps_mach"
 MODS_ACP70="snd_acp_pci snd_acp70 snd_acp_pdm snd_acp_legacy_mach"
 # unload order: machine drivers first, the PCI drivers last
-MODS_ALL="snd_acp3x_rn snd_soc_acp6x_mach snd_ps_mach snd_acp_legacy_mach snd_acp_mach
+MODS_ALL="snd_acp3x_rn snd_soc_acp6x_mach snd_soc_ps_mach snd_acp_legacy_mach snd_acp_mach
           snd_acp3x_pdm_dma snd_acp6x_pdm_dma snd_ps_pdm_dma snd_acp_pdm snd_acp70
           snd_sof_amd_rembrandt snd_sof_amd_acp63 snd_sof_amd_acp70 snd_rpl_pci_acp6x
           snd_rn_pci_acp3x snd_pci_acp6x snd_pci_ps snd_acp_pci
           snd_acp_legacy_common snd_acp_config snd_soc_dmic"
 
-acp_rev() {   # -> 0x01, 0x63, ... of the first 1022:15e2; empty without one
+acp_dev() {   # -> the sysfs dir of the first 1022:15e2; empty without one
     local d
     for d in /sys/bus/pci/devices/*; do
         [ "$(cat "$d/vendor" 2>/dev/null)" = 0x1022 ] || continue
         [ "$(cat "$d/device" 2>/dev/null)" = 0x15e2 ] || continue
-        cat "$d/revision"; return 0
+        echo "$d"; return 0
     done
+}
+acp_rev() { local d; d="$(acp_dev)" && [ -n "$d" ] && cat "$d/revision"; }
+acp_driver() {   # -> the driver bound to the ACP, or empty
+    local d; d="$(acp_dev)"
+    [ -n "$d" ] && [ -e "$d/driver" ] && basename "$(readlink -f "$d/driver")"
 }
 
 mic_mods() {   # the driver set for this ACP
@@ -58,12 +63,25 @@ mic_Enable() {
     # snd_acp_config may be built in (SND_AMD_ACP_CONFIG=y): modprobe says yes
     modprobe snd_acp_config 2>/dev/null
     modprobe snd_soc_dmic 2>/dev/null
+    local miss=""
     for m in $mods; do
-        modprobe "$m" 2>/dev/null && ok=1 || echo "# $m: not available in this kernel"
+        modprobe "$m" 2>/dev/null && ok=1 || miss="$miss $m"
     done
     [ "$ok" = 1 ] || { echo "!! none of the mic drivers loaded -- lfs-kernel enable amd-mic"; return 1; }
     sleep 1
-    mic_card >/dev/null || echo "!! modules loaded, but no ACP capture card -- dmesg | grep -i acp"
+    # THE VERDICT: who took the ACP, and is there a card.  A module of the
+    # other path missing is normal (the BIOS picks one path); say it only
+    # when nothing worked.
+    local drv card
+    drv="$(acp_driver)"; card="$(mic_card)"
+    if [ -n "$card" ]; then
+        echo "# mic: card '$card' (ACP $(acp_rev), driver ${drv:-?}) -- microphone test"
+    else
+        echo "!! no ACP capture card.  ACP $(acp_rev), bound driver: ${drv:-none}"
+        [ -n "$miss" ] && echo "   not in this kernel:$miss"
+        echo "   dmesg | grep -iE 'acp|dmic|pdm'"
+        return 1
+    fi
 }
 
 mic_Disable() {
@@ -95,7 +113,7 @@ case "$1" in
         mic_Disable
         ;;
     "status")
-        echo "ACP revision: $(acp_rev || true)"
+        echo "ACP revision: $(acp_rev || true), driver: $(acp_driver || echo none)"
         lsmod | grep -E '^snd_(acp|rn_|pci_acp|pci_ps|ps_|soc_acp|soc_dmic|sof_amd)' \
             || echo "mic modules: not loaded"
         arecord -l 2>/dev/null | grep '^card' || echo "no capture cards"

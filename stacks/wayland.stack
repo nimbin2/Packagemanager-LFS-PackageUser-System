@@ -1,5 +1,6 @@
 # wayland.stack -- the base a Wayland desktop stands on, whichever compositor.
-# stack-version: 1.14.320
+# AI-modified: Claude Opus 5.5 (1.14.460)
+# stack-version: 1.14.461
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -61,8 +62,14 @@ include avoid
 check  kernel-sway
 
 # 1. seat and session (SysV: elogind is the logind; seatd is not in the book)
+#
+# elogind FROM THE SVN BOOK.  BLFS 13 is systemd-only, and the systemd book
+# has no elogind page (systemd brings its own logind) -- so this entry always
+# fell through to its git fallback, v255.17, while the SysV pages carry
+# 257.x.  svn IS the SysV edition (see media.stack): its page is the one.
+# The git line stays as the fallback for a machine without the svn book.
 book   dbus
-book   elogind url=https://github.com/elogind/elogind ref=v255.17 prog=loginctl build="meson setup build --prefix=/usr --buildtype=release -Dcgroup-controller=elogind -Ddbuspolicydir=/etc/dbus-1/system.d; ninja -C build" install="ninja -C build install"
+book   elogind from-book=svn url=https://github.com/elogind/elogind ref=v255.17 prog=loginctl build="meson setup build --prefix=/usr --buildtype=release -Dcgroup-controller=elogind -Ddbuspolicydir=/etc/dbus-1/system.d; ninja -C build" install="ninja -C build install"
 
 # 1b. THE AUDIO FLOOR, BEFORE ANYTHING THAT LOOKS FOR IT.
 #
@@ -169,6 +176,13 @@ book   gtk4
 book   glib-networking  # TLS for libsoup, or the browser has no https
 book   libsoup3
 
+# wlroots' DRM backend (a git entry below) needs libdisplay-info; without
+# it meson DISABLES drm at configure time and says so only in a summary line, and sway then dies at
+# runtime with "Cannot create DRM backend: disabled at compile-time".
+book   libdisplay-info
+# (a book entry: it sits before the marker, which starts the clones-only
+#  block, and before wlroots, which needs it)
+
 # ---------------------------------------------------------------------
 # Everything from here needs GIT: kept to the end.
 #
@@ -182,10 +196,6 @@ book   git
 # libseat needs for LIBSEAT_BACKEND=seatd; logind stays enabled as a fallback
 # but is unusable here (no pam_elogind).
 git    seatd   url=https://git.sr.ht/~kennylevinsen/seatd ref=0.9.1 prog=seatd build="meson setup build --prefix=/usr --buildtype=release -Dserver=enabled -Dlibseat-seatd=enabled -Dlibseat-logind=elogind; ninja -C build" install="ninja -C build install"
-# wlroots' DRM backend needs libdisplay-info; without it meson DISABLES drm
-# at configure time and says so only in a summary line, and sway then dies at
-# runtime with "Cannot create DRM backend: disabled at compile-time".
-book   libdisplay-info
 
 # -Dbackends=drm,libinput,... is explicit on purpose: an auto-detected
 # backend list is a silent dependency, and this is the dependency that was

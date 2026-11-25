@@ -1,5 +1,5 @@
 # lfs-pkgusr -- install the package-user toolchain.
-# AI-modified: Claude Opus 5.5 (1.14.428)
+# AI-modified: Claude Opus 5.5 (1.14.452)
 #
 #   make install                    -> /usr
 #   make install PREFIX=/usr/local  -> /usr/local
@@ -138,11 +138,26 @@ install:
 	        && echo "    backup.conf -> KEPT YOURS ($$d.new)"; \
 	    fi; \
 	fi
+	@# kernel.conf is MERGED, not kept aside: `lfs-kernel enable` writes your
+	@# values into it, so it always differs, and every update left a .new
+	@# nobody merged.  The shipped file with your values put back (lists
+	@# included, your extra keys appended) replaces it; the old one is .bak.
+	@# Only a file holding more than assignments still gets a .new.
 	@if [ -f kernel.conf ]; then \
-	    d="$(DESTDIR)/etc/pkgusr/kernel.conf"; \
+	    d="$(DESTDIR)/etc/pkgusr/kernel.conf"; t="$$d.merge.$$$$"; \
 	    if [ ! -e "$$d" ] || cmp -s kernel.conf "$$d"; then \
 	        $(INSTALL) -m 644 kernel.conf "$$d" && echo "    kernel.conf"; \
+	    elif bash ./lfs-kernel merge-conf kernel.conf "$$d" > "$$t" 2>/dev/null \
+	         && bash -n "$$t"; then \
+	        if cmp -s "$$t" "$$d"; then \
+	            echo "    kernel.conf (yours; nothing new shipped)"; \
+	        else \
+	            cp -f "$$d" "$$d.bak" && $(INSTALL) -m 644 "$$t" "$$d" \
+	            && echo "    kernel.conf (merged: your values kept, the rest updated; old one is kernel.conf.bak)"; \
+	        fi; \
+	        rm -f "$$t" "$$d.new"; \
 	    else \
+	        rm -f "$$t"; \
 	        $(INSTALL) -m 644 kernel.conf "$$d.new" \
 	        && echo "    kernel.conf -> KEPT YOURS ($$d.new)"; \
 	    fi; \
@@ -151,20 +166,23 @@ install:
 	@# only, so stacks/mytools/install_mytools -- the package-user script
 	@# the mytools step runs -- was never installed, and the step would
 	@# have failed with "missing .../mytools/install_mytools".  Copy the
-	@# subdirectories too, without clobbering a script the user edited.
+	@# subdirectories too.  They are scripts, so they are UPDATED; an edited
+	@# copy is kept beside it as .bak (the microphone update sat as .new).
 	@for d in stacks/*/; do \
 	    [ -d "$$d" ] || continue; \
 	    b="$$(basename $$d)"; \
 	    $(MKDIR) "$(DESTDIR)/etc/pkgusr/stacks/$$b"; \
+	    $(MKDIR) "$(DESTDIR)/etc/pkgusr/stacks/.shipped/$$b"; \
 	    for f in "$$d"*; do \
 	        [ -f "$$f" ] || continue; \
 	        t="$(DESTDIR)/etc/pkgusr/stacks/$$b/$$(basename $$f)"; \
-	        if [ ! -e "$$t" ] || cmp -s "$$f" "$$t"; then \
-	            $(INSTALL) -m 755 "$$f" "$$t"; \
-	        else \
-	            $(INSTALL) -m 755 "$$f" "$$t.new" \
-	            && echo "    $$b/$$(basename $$f) -> KEPT YOURS ($$t.new)"; \
+	        r="$(DESTDIR)/etc/pkgusr/stacks/.shipped/$$b/$$(basename $$f)"; \
+	        if [ -e "$$t" ] && ! cmp -s "$$f" "$$t" \
+	           && ! { [ -f "$$r" ] && cmp -s "$$r" "$$t"; }; then \
+	            cp -f "$$t" "$$t.bak" \
+	            && echo "    $$b/$$(basename $$f) updated -- yours is $$t.bak"; \
 	        fi; \
+	        $(INSTALL) -m 755 "$$f" "$$t" && cp -f "$$f" "$$r" && rm -f "$$t.new"; \
 	    done; \
 	    echo "    $$b/ ($$(ls -1 $$d | wc -l) file(s))"; \
 	done; true

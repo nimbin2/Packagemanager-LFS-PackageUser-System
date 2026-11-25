@@ -1,6 +1,6 @@
 # services.stack -- the boot-time services a SysV desktop needs.
-# stack-version: 1.14.446
-# AI-modified: Claude Opus 5.5 (1.14.446)
+# stack-version: 1.14.461
+# AI-modified: Claude Opus 5.5 (1.14.451)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -199,7 +199,7 @@ cfg    app-users \
 # says why.  Re-checked on every run: the group, the mode and owner of halt,
 # and the boot script.
 cfg    power \
-       expect='g="${POWER_GROUP:-}"; if [ -z "$g" ]; then p="$(grep "^collector_prefix=" /etc/pkgusr/packagemanager.conf 2>/dev/null | head -n1 | cut -d= -f2)"; g="${p%_}_power"; fi; h=/usr/bin/halt; [ -f "$h" ] || h=/sbin/halt; getent group "$g" >/dev/null 2>&1 && test -f /etc/rc.d/init.d/power-perms && test "$(stat -Lc "%a %U:%G" "$h" 2>/dev/null)" = "4550 root:$g"'
+       expect='g="${POWER_GROUP:-}"; if [ -z "$g" ]; then p="$(grep "^collector_prefix=" /etc/pkgusr/packagemanager.conf 2>/dev/null | head -n1 | cut -d= -f2)"; g="${p%_}_power"; fi; h=/usr/bin/halt; [ -f "$h" ] || h=/sbin/halt; getent group "$g" >/dev/null 2>&1 && grep -q /run/lid /etc/rc.d/init.d/power-perms && test "$(stat -Lc "%a %U:%G" "$h" 2>/dev/null)" = "4550 root:$g"'
 book   fcron                    # the cron daemon; make-ca's weekly update needs one
 # ...and what its page sets up after the install, as root: /usr/bin/run-parts
 # and /etc/cron.{hourly,daily,weekly,monthly}, which the system table calls.
@@ -252,3 +252,12 @@ tar    blfs-bootscripts \
 # later is noticed on the next run.
 cfg    bootscripts \
        expect='! command -v dhcpcd >/dev/null 2>&1 || { { test -e /lib/services/dhcpcd || test -e /usr/lib/services/dhcpcd; } && ls /etc/sysconfig/ifconfig.* >/dev/null 2>&1; }'
+
+# THE LID.  The acpid page's lid example calls pm-suspend, which is not
+# installed: the lid closed, the panel went dark, nothing suspended.  This
+# writes acpid's lid rule and /etc/acpi/lid.sh, which suspends on "close"
+# (echo mem > /sys/power/state) unless /run/lid/keep-awake exists.  That
+# file is the switch: `lid off` / `lid on` (mytools); every boot starts
+# with suspend-on-close.  After acpid, the bootscripts and power (/run/lid).
+cfg    lid \
+       expect='grep -q lfs-pkgusr /etc/acpi/lid.sh 2>/dev/null && grep -q "%e" /etc/acpi/events/lid 2>/dev/null'

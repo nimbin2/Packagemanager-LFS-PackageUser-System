@@ -1,4 +1,5 @@
 #!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.451)
 # power.sh -- delegate shutdown, reboot and suspend to a GROUP.
 #
 # A PACKAGE USER OWNS FILES, NOT IDENTITY.  halt, poweroff and reboot have to
@@ -131,7 +132,8 @@ LOGFILE=/var/log/pm-suspend.log
 
 case "\$1" in
   start)
-    for d in "\$LOCKDIR" "\$STORAGE"; do
+    # /run/lid: the \`lid off\` switch (stacks/lid.sh) -- the group may write it
+    for d in "\$LOCKDIR" "\$STORAGE" /run/lid; do
         [ -d "\$d" ] || mkdir -p "\$d" || continue
         chown "root:\$GRP" "\$d" && chmod 2775 "\$d"
     done

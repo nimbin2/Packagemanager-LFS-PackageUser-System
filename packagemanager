@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.436)
+# AI-modified: Claude Opus 5.5 (1.14.461)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -189,7 +189,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.450"
+TOOL_VERSION = "1.14.461"
 
 
 def _build_id():
@@ -853,7 +853,17 @@ def _book_override(anchor):
     if anchor not in _BOOK_FOR_PKG:
         opts = _machine_opts_for(anchor)
         sel = opts.get("book") or _stack_book_map().get(anchor.lower()) or ""
-        _BOOK_FOR_PKG[anchor] = (_book_path_for(sel) or sel) if sel else ""
+        # A PATH THAT IS NOT THERE STAYS THAT PATH.  `blfs path` resolves
+        # what matches nothing to "a cached book", so a machine.conf `book =`
+        # naming a file that was moved read the svn book instead -- silently,
+        # for that one package.  Keep it, say it, and let the lookup fail.
+        if sel and ("/" in sel or sel.endswith((".html", ".html.gz"))) \
+                and not os.path.isfile(sel):
+            printWarning("  %s: book = %s -- no such file; nothing else is read "
+                         "in its place" % (anchor, sel))
+            _BOOK_FOR_PKG[anchor] = sel
+        else:
+            _BOOK_FOR_PKG[anchor] = (_book_path_for(sel) or sel) if sel else ""
     if _BOOK_FOR_PKG[anchor]:
         return _BOOK_FOR_PKG[anchor]
     _lk = _lockstep_book(anchor)
@@ -2572,6 +2582,100 @@ def _warn_missing_build_tools(anchor, script_path):
     return missing
 
 
+# PREFLIGHT: THE SYSV PAGE'S SWITCHES, BEFORE THE BUILD.
+#
+# BLFS 13 is systemd-only, so on SysV the pages come from the systemd book,
+# whose configure lines lack what the SysV pages always passed.  bluez found
+# out an hour in, at "systemd system unit directory is required" -- while
+# the svn book (the SysV edition) sat in the cache with --disable-systemd on
+# that very line.  `blfs diff-init` names the pages whose commands differ by
+# init; for those, a systemd switch the SysV page has and ours lacks is
+# added to the script's configure/meson line now, and said.
+_SYSV_SWITCH_RE = re.compile(
+    r"(--disable-systemd\b|--without-systemd\b|--disable-logind\b"
+    r"|--with-systemd[a-z]*=no\b|--with-systemdsystemunitdir=no\b"
+    r"|-D[A-Za-z_-]*(?:systemd|logind)[A-Za-z_-]*=(?:false|disabled|no)\b)")
+_SYSV_DIFF = None
+
+
+def _sysv_page_switches(anchor):
+    """Switches the SysV (svn) page passes and the systemd page lacks."""
+    global _SYSV_DIFF
+    if _SYSV_DIFF is None:
+        _SYSV_DIFF = {}
+        if os.path.isdir("/run/systemd/system"):
+            return []
+        _dflt = os.path.basename(_default_book_file() or "")
+        if "systemd" not in _dflt:
+            return []
+        _sv = _book_path_for("svn")
+        if not _sv or not os.path.isfile(_sv) or "systemd" in os.path.basename(_sv):
+            return []
+        try:
+            _rc, _out, _e = run_blfs(["diff-init", _sv])
+        except Exception:
+            return []
+        _names = {l.split()[0].lower() for l in (_out or "").splitlines()
+                  if l.strip().endswith("commands differ")}
+        _SYSV_DIFF = {"book": _sv, "names": _names}
+    if not _SYSV_DIFF or anchor.lower() not in _SYSV_DIFF.get("names", ()):
+        return []
+    try:
+        _rc, _out, _e = run_blfs(["diff-init", _SYSV_DIFF["book"], anchor])
+    except Exception:
+        return []
+    svn_only, ours = set(), set()
+    for l in (_out or "").splitlines():
+        if l.startswith("---") or l.startswith("+++"):
+            continue
+        if l.startswith("-"):
+            svn_only.update(_SYSV_SWITCH_RE.findall(l))
+        elif l.startswith("+"):
+            ours.update(_SYSV_SWITCH_RE.findall(l))
+    return sorted(svn_only - ours)
+
+
+def _apply_sysv_switches(anchor, script_path):
+    """Add what _sysv_page_switches found to the script; say it."""
+    sw = _sysv_page_switches(anchor)
+    if not sw:
+        return []
+    try:
+        body = open(script_path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return []
+    sw = [x for x in sw if x not in body]
+    if not sw:
+        return []
+    was_pristine = script_edited(body) is False
+    meson = [x for x in sw if x.startswith("-D")]
+    conf = [x for x in sw if not x.startswith("-D")]
+    new = body
+    if conf and re.search(r"(^|\s)\./configure\b", new, re.M):
+        new = re.sub(r"(^|\s)(\./configure)\b", r"\1\2 " + " ".join(conf), new,
+                     count=1, flags=re.M)
+    else:
+        conf = []
+    if meson and "meson setup" in new:
+        new = new.replace("meson setup", "meson setup " + " ".join(meson), 1)
+    else:
+        meson = []
+    added = conf + meson
+    if not added or new == body:
+        return []
+    with open(script_path, "w", encoding="utf-8") as f:
+        f.write(new)
+    if was_pristine:
+        _restamp_md5(script_path)
+    printInfo("  preflight: %s's SysV page passes %s, which this (systemd) book's"
+              " page lacks -- added" % (anchor, " ".join(added)))
+    printInfo("    (from %s; to keep it whatever the books say:"
+              " machine.conf [%s] configure_args = %s)"
+              % (os.path.basename(_SYSV_DIFF.get("book", "the svn book")), anchor,
+                 " ".join(added)))
+    return added
+
+
 def _check_script_prereqs(anchor, script_path):
     """Everything knowable from a script before it runs.
 
@@ -2581,6 +2685,10 @@ def _check_script_prereqs(anchor, script_path):
     """
     _warn_unset_env(anchor, script_path)
     _warn_missing_build_tools(anchor, script_path)
+    try:
+        _apply_sysv_switches(anchor, script_path)
+    except Exception as e:          # a preflight must never stop a build
+        printWarning("  preflight for %s skipped: %s" % (anchor, e))
 
 
 def _has_command(body, cmd):
@@ -5748,10 +5856,17 @@ def cmd_install(args, _replanned=False):
         _home_copy = os.path.join(pkgusr_home(anchor), os.path.basename(path))
         if _home_copy != path and os.path.isfile(_home_copy):
             apply_machine_opts(anchor, _home_copy)
+        if anchor.lower() in _stack_failed_earlier():
+            # FAILED EARLIER IN THIS STACK RUN (--keep-going): building it
+            # again would fail the same way, after the same build time
+            printError("%s failed earlier in this stack run -- not building it"
+                       " again; the entry that needs it stops here" % nv)
+            sys.exit(1)
         result = run_pm_install(anchor, path, penv)
         add_run_entry(run_log, anchor, "install", result.returncode == 0,
                       result.returncode, _pkg_log_dir(anchor))
         if result.returncode != 0:
+            _stack_note_failed(anchor)
             errors += 1
             clear_status()
             printError(f"install failed for {nv} (exit {result.returncode}); "
@@ -15077,6 +15192,57 @@ def _stack_row_view(e, state):
 _STACK_ROW_FMT = "  %-6s %-26s %-12s %-12s %-14s %s"
 
 
+def _stack_fail(args, failed, kind, target):
+    """A stack entry failed (its message is already out).  Without
+    --keep-going: stop, as always.  With it: note it, and the loop goes on."""
+    if not getattr(args, "keep_going", False):
+        sys.exit(1)
+    printError("%s %s FAILED -- going on (--keep-going); it is listed at the end"
+               % (kind, target))
+    failed.append((kind, target))
+
+
+def _stack_failed_earlier():
+    """Packages that failed earlier in this --keep-going stack run."""
+    f = os.environ.get("PM_STACK_FAILED_FILE")
+    if not f:
+        return set()
+    try:
+        return {l.strip().lower() for l in open(f) if l.strip()}
+    except OSError:
+        return set()
+
+
+def _stack_note_failed(anchor):
+    f = os.environ.get("PM_STACK_FAILED_FILE")
+    if f:
+        try:
+            with open(f, "a") as fh:
+                fh.write(anchor + "\n")
+        except OSError:
+            pass
+
+
+def _stack_keep_going_report(args, failed, total):
+    pk = sorted(_stack_failed_earlier())
+    print()
+    printError("%d of %d entries FAILED (--keep-going went on past them):"
+               % (len(failed), total))
+    for kind, target in failed:
+        printError("    %-5s %s" % (kind, target))
+    if pk:
+        printInfo("  the packages that failed: %s" % ", ".join(pk))
+        printInfo("  their logs:  packagemanager errors")
+    printInfo("  Fix them, then run the stack again -- finished entries are"
+              " skipped:")
+    printInfo("      packagemanager stack %s --run --keep-going" % args.name)
+    try:
+        os.unlink(os.environ.pop("PM_STACK_FAILED_FILE", ""))
+    except OSError:
+        pass
+    sys.exit(1)
+
+
 def cmd_stack(args):
     if not args.name:
         return _list_stacks()
@@ -15491,6 +15657,20 @@ def cmd_stack(args):
             # A book entry carrying url= FALLS BACK to git where the book
             # does not know it -- one stack file serves a system whose book
             # flavour has the package and one whose book does not.
+            # PREFLIGHT: falling back to git where the SysV book has the
+            # page.  elogind did exactly that for weeks (v255.17 from git,
+            # 257.x in svn) because the systemd book has no elogind page.
+            if state == "NOT IN BOOK" and "url" in e["opts"] \
+                    and not e["opts"].get("from-book"):
+                try:
+                    _svv = _map_lookup(_versions_for("svn"), [e["target"]])
+                except Exception:
+                    _svv = None
+                if _svv:
+                    printWarning("  preflight: %s is not in the default book, but the"
+                                 " svn (SysV) book has %s --" % (e["target"], _svv))
+                    printWarning("    the git fallback is used; to read the book page"
+                                 " instead, add from-book=svn to the entry")
             if state == "NOT IN BOOK" and "url" in e["opts"]:
                 e["kind"] = "git"
                 state = ("installed" if _git_installed(e)
@@ -15663,12 +15843,25 @@ def cmd_stack(args):
 
     print()
     done = 0
-    for e, state in rows:
+    # KEEP GOING (-k).  A stack stopped at its first failure, so a fresh
+    # build met its problems one per run: v4l-utils, then bluez, then the
+    # next, each after hours.  With -k a failed entry is noted and the run
+    # goes on; a package that failed is not built again by a later entry's
+    # plan (PM_STACK_FAILED_FILE) -- that entry stops at once, naming it --
+    # and the end lists every failure with the command to retry.
+    _kg_failed = []
+    if getattr(args, "keep_going", False):
+        import tempfile as _tf
+        _kgf = _tf.NamedTemporaryFile("w", prefix="pm-stack-failed.", delete=False)
+        _kgf.close()
+        os.environ["PM_STACK_FAILED_FILE"] = _kgf.name
+    for _pos, (e, state) in enumerate(rows, 1):
         kind, target = e["kind"], e["target"]
         if state == "done (stack cache)":
             done += 1
             continue
-        printHeader("stack (%d/%d): %s %s" % (done + 1, len(rows), kind, target))
+        # the entry's place in the file: with --keep-going, done + 1 repeats
+        printHeader("stack (%d/%d): %s %s" % (_pos, len(rows), kind, target))
         # A BOOK ENTRY CAN BECOME A CLONE.  elogind is `book ... url=...`,
         # and its kind only turns into "git" when the judging finds it absent
         # from the book -- after the early --no-git filter has run.  So the
@@ -15712,7 +15905,8 @@ def cmd_stack(args):
                 printError("stack stopped at %r (%d of %d done).  Fix it and "
                            "re-run -- finished entries are skipped."
                            % (target, done, len(rows)))
-                sys.exit(1)
+                _stack_fail(args, _kg_failed, kind, target)
+                continue
         elif kind in ("git", "tar"):
             if _git_installed(e) and not args.force:
                 printSuccess("  %s: already installed (--force rebuilds)"
@@ -15743,6 +15937,7 @@ def cmd_stack(args):
                 # `needs=` closes that: the named packages are installed --
                 # through the same door as everything else -- before the entry
                 # runs.
+                _entry_failed = False      # an inner loop's `continue` is not the entry's
                 for _need in [_resolve_need(x.strip()) for x in
                               (e["opts"].get("needs") or "").replace(",", " ").split()
                               if x.strip()]:
@@ -15754,7 +15949,11 @@ def cmd_stack(args):
                         printError("stack stopped at %s %r: could not install"
                                    " %s (%d of %d done)."
                                    % (kind, target, _need, done, len(rows)))
-                        sys.exit(1)
+                        _stack_fail(args, _kg_failed, kind, target)
+                        _entry_failed = True
+                        break
+                if _entry_failed:
+                    continue
                 # MACHINE.CONF REACHES A GIT ENTRY TOO.
                 #
                 # apply_machine_opts was called only from resolve_script, the
@@ -15789,7 +15988,11 @@ def cmd_stack(args):
                             printError("stack stopped at %s %r: could not"
                                        " install %s (%d of %d done)."
                                        % (kind, target, _prov, done, len(rows)))
-                            sys.exit(1)
+                            _stack_fail(args, _kg_failed, kind, target)
+                            _entry_failed = True
+                            break
+                    if _entry_failed:
+                        continue
                     if _stuck:
                         _report_missing_tools()
                         printError("stack stopped at %s %r: it needs %s, which"
@@ -15799,8 +16002,18 @@ def cmd_stack(args):
                         printInfo("  Those come from LFS -- check they were"
                                   " built and are on PATH.")
                         printInfo("  To start regardless:  --ignore-prereqs")
-                        sys.exit(1)
-                install_local(target, spath, True, args.yes, "install")
+                        _stack_fail(args, _kg_failed, kind, target)
+                        continue
+                try:
+                    install_local(target, spath, True, args.yes, "install")
+                except SystemExit as _se:
+                    if not _se.code:
+                        raise
+                    _stack_note_failed(target)
+                    printError("stack stopped at %s %r (%d of %d done)."
+                               % (kind, target, done, len(rows)))
+                    _stack_fail(args, _kg_failed, kind, target)
+                    continue
         else:   # check / cfg -- a root script through the one runner
             sp = _stack_root_script(e, stack_dir)
             # THE SETTINGS COME FROM THE RESOLVER, NOT FROM EACH SCRIPT.
@@ -15838,7 +16051,8 @@ def cmd_stack(args):
             if rc != 0:
                 printError("stack stopped at %s %r (exit %d, %d of %d done)."
                            % (kind, target, rc, done, len(rows)))
-                sys.exit(1)
+                _stack_fail(args, _kg_failed, kind, target)
+                continue
         # DO NOT RECORD A GIT ENTRY THAT IS NOT THERE.
         #
         # The cache makes an entry disappear from every later run, so a false
@@ -15904,13 +16118,12 @@ def cmd_stack(args):
                 # are rebuilt by the stack itself, with --force.
                 if e["kind"] == "book":
                     printInfo("      %s" % " ".join(_rebuild_cmd(target)))
-                    printInfo("  Re-running this stack entry will NOT rebuild"
-                              " it: the package is installed,")
+                    printInfo("  Re-running this stack entry will NOT rebuild it:"
+                              " the package is installed,")
                     printInfo("  so the entry's install step has nothing to"
                               " do.  The line above does.")
                 else:
-                    printInfo("      packagemanager stack %s --only %s --run"
-                              " --force"
+                    printInfo("      packagemanager stack %s --only %s --run --force"
                               % (os.path.basename(path).replace(".stack", ""),
                                  target))
                     printInfo("  This is a %s entry, not a book page: there is"
@@ -15962,6 +16175,8 @@ def cmd_stack(args):
         else:
             _stack_mark_done(path, e["_key"])
         done += 1
+    if _kg_failed:
+        _stack_keep_going_report(args, _kg_failed, len(rows))
     # A SECOND PASS IS PART OF THE JOB, not an afterthought.
     #
     # Optional features are decided at configure time, and a stack builds
@@ -16631,8 +16846,21 @@ commands, by what you are doing:
     late-deps                  what was built before a dependency it can use
     late-deps --rebuild --run  rebuild those, in dependency order
     late-deps <pkg> --why      the edges it used, and which names resolved
+    used-by <lib> (needed-by)  what still links against a library
+    provider <program>         which package provides a program
+
+  git packages
+    git-status (git)           what each git package follows, and what is newer
+    git-ref <pkg>              the branches and tags it could follow
+    dev <pkg> <dir>            build a git package from your own local checkout
+
+  the system
+    service                    the SysV services: list, start/stop, enable
+    network                    every interface and its ifconfig file
 
   settings and housekeeping
+    overview (where)           what is set, and which book is used for what
+    books                      every cached LFS/BLFS book and who reads it
     config                     show or change settings
     paths                      where everything lives
     init                       first-run setup
@@ -16644,6 +16872,7 @@ commands, by what you are doing:
                                cannot have installed (setuid files, other
                                packages' symlinks) and clean its pkg.lst
     which-package <path>       which package installed it
+    rename <old> <new>         rename a package: account, group, home, records
     blfs ...                   pass a command straight to blfs
 
 LFS base packages are the `lfs` tool's job; BLFS packages are handled here.
@@ -17348,6 +17577,11 @@ def main():
     p.add_argument("--no-git", action="store_true",
                    help="skip git and tarball entries (the extras); useful "
                         "before git itself is built")
+    p.add_argument("--keep-going", "-k", action="store_true",
+                   help="go on past a failed entry, and list every failure "
+                        "at the end (one run shows all the problems, not the "
+                        "first); a package that failed is not built again by "
+                        "a later entry")
     p.add_argument("--full", action="store_true",
                    help="with --status: every package in the tree and its state")
     p.add_argument("--ignore-prereqs", action="store_true",
