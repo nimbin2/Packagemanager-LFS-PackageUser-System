@@ -1,5 +1,5 @@
 # sway.stack -- the Sway desktop: the compositor, its tools, your programs.
-# stack-version: 1.14.461
+# stack-version: 1.14.471
 # AI-modified: Claude Opus 5.5 (1.14.456)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack

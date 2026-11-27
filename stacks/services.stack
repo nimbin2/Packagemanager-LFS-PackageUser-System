@@ -1,5 +1,5 @@
 # services.stack -- the boot-time services a SysV desktop needs.
-# stack-version: 1.14.461
+# stack-version: 1.14.471
 # AI-modified: Claude Opus 5.5 (1.14.451)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
@@ -157,9 +157,11 @@ book   linux-pam
 #
 # expect= is what this step keeps true, and it is re-checked on every run even
 # when the entry is cached: shadow's configure phase or a rebuild can undo it
-# later, and a cached "done" then hides it (1.14.275).
+# later, and a cached "done" then hides it (1.14.275).  It did not name
+# /etc/pam.d/su: with that file gone and su linked to PAM, every build
+# failed "su: Authentication failure" while this step stayed done (1.14.471).
 cfg    shadow-pam \
-       expect='test -u /usr/bin/su && test "$(stat -c %U /usr/bin/su)" = root && { test ! -d /etc/pam.d || { test -f /etc/pam.d/login && test -f /etc/pam.d/passwd && test -f /etc/pam.d/system-auth; }; }'
+       expect='test -u /usr/bin/su && test "$(stat -c %U /usr/bin/su)" = root && { test ! -d /etc/pam.d || { test -f /etc/pam.d/login && test -f /etc/pam.d/passwd && test -f /etc/pam.d/system-auth; }; } && { ! ldd /usr/bin/su 2>/dev/null | grep -q libpam || test -f /etc/pam.d/su; }'
 
 # THE APPLICATION ACCOUNTS, from a file rather than a command line.
 #

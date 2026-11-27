@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.461)
+# AI-modified: Claude Opus 5.5 (1.14.471)
 # lfs-phases -- the shared phase runner sourced by every generated install
 # script.  The script holds what is specific to the package: its variables at
 # the top and its commands in build_pkg / install_pkg / configure_pkg /
@@ -35,7 +35,7 @@
 # scripts are also SOURCED by lfs-helper to read their metadata, and this file
 # comes along -- it must not shadow anything in the sourcing shell.
 
-PKGUSR_LIB_VERSION="1.14.461"
+PKGUSR_LIB_VERSION="1.14.471"
 
 _pp_build_id() {
     local f="${BASH_SOURCE[0]}"
@@ -234,7 +234,15 @@ _pp_mirrors_for() {
 _pp_is_html() {   # <file> -> 0 when it is a web page, not what was asked for
     local f="$1"
     [ -f "$f" ] || return 1
-    case "$f" in *.html|*.htm|*.xhtml) return 1 ;; esac
+    # ONLY FOR WHAT CANNOT BE HTML: an archive, a patch, a package file.  A
+    # name with no such ending may be a page on purpose -- and refusing one
+    # (cdparanoia's wiki link, fetched as ./cdparanoia) failed a build that
+    # had never needed it.
+    case "${f##*/}" in
+        *.tar|*.tar.*|*.tgz|*.tbz|*.tbz2|*.txz|*.tlz|*.zip|*.gz|*.bz2|*.xz|*.zst|*.lz|*.lzma|*.7z) ;;
+        *.patch|*.diff|*.whl|*.crate|*.jar|*.gem|*.rpm|*.deb|*.iso|*.bin) ;;
+        *) return 1 ;;
+    esac
     head -c 512 "$f" 2>/dev/null | tr -d '\0' | tr 'A-Z' 'a-z' \
         | grep -qE '^[[:space:]]*(<!doctype html|<html|<head|<\?xml[^>]*>[[:space:]]*<html)'
 }

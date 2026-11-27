@@ -1,24 +1,34 @@
 #!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.470)
 # lfs-backup -- back up the configuration files you changed, and put them on
 # another system without overwriting anything there.
 #
 #   lfs-backup list                      what the config names, and what exists
 #   lfs-backup create [--run] [ARCHIVE]  write the archive (root; secrets inside)
+#                                        (first refreshes the collector-group
+#                                        export: lfs-helper export-groups)
 #   lfs-backup show ARCHIVE              what an archive holds
 #   lfs-backup restore ARCHIVE [--run]   put it on THIS system:
-#                                          missing file   -> created
+#                                          missing file   -> created (a
+#                                            system file only where its
+#                                            directory exists, except in
+#                                            /etc/pkgusr)
 #                                          same content   -> left alone
 #                                          different      -> <file>.new, listed
 #   lfs-backup clean ARCHIVE [--run]     remove the .new files restore left,
 #                                        unless you edited one (kept, listed)
 #   lfs-backup merge ARCHIVE             go through those .new files one by
 #                                        one: diff, then keep live / take new /
-#                                        edit both / skip
+#                                        take new for all the rest / edit both /
+#                                        skip
 #   lfs-backup sections [ARCHIVE]        the section names to pick from
 #   lfs-backup plan ARCHIVE [FILE]       write a restore plan to edit: one
 #                                        line per file, restore or skip, and
 #                                        where it goes
 #   lfs-backup restore ARCHIVE --plan FILE [--run]   restore by that plan
+#   lfs-backup restore ARCHIVE --missing-only [--run]
+#                                        only the missing files: one that
+#                                        differs was merged already, no .new
 #
 #   --only a,b   restore/create/clean just these sections
 #   --skip a,b   everything except these
@@ -41,7 +51,12 @@
 # OWNERSHIP GOES BY NAME, NOT NUMBER.  Ids differ between two systems; the
 # archive records owner and group names and the mode.  The old main user's
 # name becomes this system's main user on restore; a name this system does
-# not have becomes root, and is reported.
+# not have becomes root, and is reported.  A system file is never restored
+# as a package account's (p_*): root owns it.
+#
+# RUN RESTORE AGAIN AS THE SYSTEM GROWS.  Files waiting for the main user or
+# for a directory a package makes are counted, not invented; identical files
+# are left alone, so a second run only adds what has a place now.
 #
 # NOTHING IS REPLACED.  An existing file with different content gets a .new
 # beside it, with the backed-up mode and owner, and the end of the run lists
@@ -52,7 +67,7 @@
 # THE ARCHIVE HOLDS SECRETS (shadow, wpa_supplicant keys): created 0600, root.
 set -u
 
-VERSION="1.3.0"
+VERSION="1.3.6"
 PROG="lfs-backup"
 CONF="${LFS_BACKUP_CONF:-/etc/pkgusr/backup.conf}"
 # ROOT: the tree to read from (create) and write to (restore).  / on a
@@ -61,6 +76,7 @@ ROOT="${LFS_BACKUP_ROOT:-/}"
 ROOT="${ROOT%/}"
 RUN=0
 PLAN=""
+MISSING_ONLY=0
 ONLY=""
 SKIP=""
 TMPD=""
@@ -80,7 +96,7 @@ note() { printf '#  %s\n' "$*"; }
 warn() { printf '!! %s\n' "$*" >&2; }
 die()  { warn "$*"; exit 1; }
 
-usage() { sed -n '2,/^set -u/p' "$0" | sed '/^set -u/d; s/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -u/p' "$0" | sed '/^set -u/d; /^# AI-modified:/d; s/^# \{0,1\}//'; }
 
 need_root() { [ "$(id -u)" = 0 ] || die "$PROG $1 needs root (root's files, /etc/shadow)"; }
 
@@ -93,7 +109,31 @@ main_user() {
         u="$(sed -n "s/^export PKGUSR_SYS_MAIN_USER=['\"]\{0,1\}\([^'\"]*\).*/\1/p" \
              "$ROOT/etc/profile.d/pkgusr-system.sh" | head -n1)"
     fi
+    # IN THE CHROOT THAT FILE IS NOT WRITTEN YET (1.3.2): `packagemanager env
+    # --system` runs on the booted system.  The interview's answer is already
+    # in packagemanager.conf (key=value, read as init-accounts reads it), and
+    # the stacks' own fallback is desktop-user.
+    if [ -z "$u" ] && [ -r "$ROOT/etc/pkgusr/packagemanager.conf" ]; then
+        u="$(sed -n 's/^[[:space:]]*main_user[[:space:]]*=[[:space:]]*//p' \
+             "$ROOT/etc/pkgusr/packagemanager.conf" | head -n1 | tr -d '[:space:]"')"
+    fi
+    if [ -z "$u" ] && [ -r "$ROOT/etc/pkgusr/desktop-user" ]; then
+        u="$(head -n1 "$ROOT/etc/pkgusr/desktop-user" | tr -d '[:space:]')"
+    fi
     printf '%s' "$u"
+}
+# OUR OWN TREE (1.3.5): /etc/pkgusr belongs to lfs-pkgusr, not to a package,
+# so no package will ever make /etc/pkgusr/kernel-configs -- waiting for it
+# kept your kernel configs out of the very kernel build that reads them.
+own_tree() { case "$1" in /etc/pkgusr/*) return 0 ;; esac; return 1; }
+# A PACKAGE ACCOUNT, in this tree: `package <name>` in the comment field
+# (lfs-helper writes it), or a member of the install group.
+is_pkg_account() {   # is_pkg_account <name>
+    [ -n "$1" ] && [ "$1" != root ] || return 1
+    awk -F: -v u="$1" '$1 == u && $5 ~ /^package / { f = 1 } END { exit !f }' "$ROOT/etc/passwd" 2>/dev/null \
+        && return 0
+    awk -F: -v u="$1" '$1 == "install" { n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) f = 1 }
+                       END { exit !f }' "$ROOT/etc/group" 2>/dev/null
 }
 home_of() {   # home_of <user>  -- from THIS tree's passwd
     awk -F: -v u="$1" '$1 == u { print $6; exit }' "$ROOT/etc/passwd" 2>/dev/null
@@ -232,6 +272,16 @@ do_create() {
         printf '# host=%s main_user=%s created=%s\n' "$host" "$(main_user)" "$(date -Iseconds)"
         printf '# scope\tname\tmode\towner\tgroup\twas_link_to\tsection\n'
     } > "$stage/manifest"
+    # THE COLLECTOR-GROUP MAP IS EXPORTED FIRST (1.14.463), so the archive
+    # carries which directory went to which group as it is NOW, not as it
+    # was the last time someone remembered to run export-groups.  Only on
+    # the running system (ROOT /), and only when the config takes the file.
+    if [ "$RUN" = 1 ] && [ -z "$ROOT" ] && command -v lfs-helper >/dev/null 2>&1 \
+       && grep -q 'collector-groups\.export' "$CONF" 2>/dev/null; then
+        note "refreshing the collector-group export (lfs-helper export-groups)"
+        lfs-helper export-groups >/dev/null 2>&1 \
+            || warn "lfs-helper export-groups failed -- the archive takes the last export, if there is one"
+    fi
     while IFS=$'\t' read -r scope name src label; do
         if [ "$scope" = missing ]; then
             note "not there: [$label] $src"; m=$((m + 1)); continue
@@ -300,6 +350,7 @@ map_group() {
 #             group that exists here
 #   [system]  the recorded names where they exist here, else root -- but
 #             never the main user (an /etc file owned by a login is a mistake)
+#             and never a package account (1.3.2)
 owner_for() {   # owner_for <scope> <owner> <group> -> "owner group"
     local scope="$1" o="$2" g="$3"
     case "$scope" in
@@ -314,6 +365,14 @@ owner_for() {   # owner_for <scope> <owner> <group> -> "owner group"
         *)
             [ "$o" = "$old_main" ] && o=root
             [ "$g" = "$old_main" ] && g=root
+            # A PACKAGE NEVER OWNS A RESTORED CONFIG FILE (1.3.2).  The old
+            # system had /etc/rc.d/rc.iptables as p_dbus's: written inside
+            # some package's build window, so a package user could edit a
+            # script root runs at boot.  By name it came back the same way
+            # wherever this system had a p_dbus, and as root where it had
+            # not -- the result depended on what happened to be installed.
+            is_pkg_account "$o" && o=root
+            is_pkg_account "$g" && g=root
             printf '%s %s' "$(map_owner "$o" "" "")" "$(map_group "$g" "" "")" ;;
     esac
 }
@@ -353,7 +412,8 @@ do_plan() {
         printf '#\n'
         printf '# action: restore or skip.  target: where it goes on this system (an\n'
         printf '# absolute path; ~/ also works: the home of that line'"'"'s kind).\n'
-        printf '# state is what restore would find NOW: new, differs (-> .new), same.\n'
+        printf '# state is what restore would find NOW: new, differs (-> .new), same,\n'
+        printf '# no-dir (restore waits until the directory exists).\n'
         printf '# Apply:  lfs-backup restore %s --plan %s        (add --run)\n' "$a" "$out"
         printf '#\n# action  | state   | kind:section   | name in the archive | target\n'
         while IFS=$'\t' read -r scope name mode owner group link label; do
@@ -362,6 +422,7 @@ do_plan() {
             selected "$scope" "$label" || continue
             t="$(target_for "$scope" "$name")"
             if [ -z "$t" ]; then state="no-home"; act=skip
+            elif [ "$scope" = system ] && [ ! -d "$(dirname "$t")" ] && ! own_tree "${t#$ROOT}"; then state="no-dir"; act=restore
             elif [ ! -e "$t" ] && [ ! -L "$t" ]; then state="new"; act=restore
             elif cmp -s "$tmp/files/$scope/${name#\~/}" "$t"; then state="same"; act=skip
             else state="differs"; act=restore
@@ -415,6 +476,7 @@ do_restore() {
 
     local scope name mode owner group link label rel target o g planned
     local created=() same=() news=() skipped=() modediff=() unselected=0 planskip=0 unplanned=0
+    local nouser=0 nodir=() mergedkeep=0
     [ -n "$PLAN" ] && { load_plan "$PLAN"; note "restoring by plan $PLAN"; }
     while IFS=$'\t' read -r scope name mode owner group link label; do
         case "$scope" in ''|\#*) continue ;; esac
@@ -432,7 +494,20 @@ do_restore() {
         fi
         target="$(target_for "$scope" "$planned")"
         if [ -z "$target" ]; then
-            skipped+=("$name ($([ -z "$uhome" ] && echo "no main user here" || echo "target '$planned' is neither ~/... nor absolute"))")
+            if [ -z "$uhome" ] && [ "$scope" = user ]; then
+                nouser=$((nouser + 1))
+            else
+                skipped+=("$name (target '$planned' is neither ~/... nor absolute)")
+            fi
+            continue
+        fi
+        # A SYSTEM FILE GOES WHERE THE SYSTEM HAS A PLACE FOR IT (1.3.2).
+        # Creating the directory made /usr/share/vim/vim92 root's before vim
+        # was built -- p_vim could not install into it -- and would have
+        # written refind.conf under an unmounted /boot/efi.  The directory a
+        # package or a mount makes is not invented: run restore again later.
+        if [ "$scope" = system ] && [ ! -d "$(dirname "$target")" ] && ! own_tree "${target#$ROOT}"; then
+            nodir+=("$(dirname "${target#$ROOT}")")
             continue
         fi
         read -r o g <<< "$(owner_for "$scope" "$owner" "$group")"
@@ -452,6 +527,13 @@ do_restore() {
             else
                 why="new"
             fi
+        elif [ "$MISSING_ONLY" = 1 ] && ! cmp -s "$src" "$target"; then
+            # A SECOND PASS ONLY ADDS (1.3.6).  Run after the first merge,
+            # every file you had decided about came back as a .new -- and
+            # kernel.conf, which lfs-kernel had pointed at this system's own
+            # ESP directory, was offered back with the host's.
+            mergedkeep=$((mergedkeep + 1))
+            continue
         elif cmp -s "$src" "$target"; then
             same+=("$target")
             [ "$(stat -L -c %a "$target")" = "$mode" ] \
@@ -489,8 +571,22 @@ do_restore() {
     say "${verb}created: ${#created[@]}"
     for x in "${created[@]}"; do say "    $x"; done
     say "identical, left alone: ${#same[@]}"
+    [ "$mergedkeep" -gt 0 ] && say "differ, left alone (--missing-only: merged before): $mergedkeep"
     for x in "${modediff[@]}"; do say "    mode only: $x"; done
     [ "${#skipped[@]}" -gt 0 ] && { say "skipped: ${#skipped[@]}"; for x in "${skipped[@]}"; do say "    $x"; done; }
+    # ONE LINE PER REASON, not one per file: a vim plugin in ~/.vim made
+    # this 966 lines that all said "no main user here".
+    if [ "$nouser" -gt 0 ]; then
+        say "waiting for the main user: $nouser file(s) of [user]"
+        say "    create the account (lfs-helper init-accounts), then restore again"
+    fi
+    if [ "${#nodir[@]}" -gt 0 ]; then
+        say "waiting for their directory: ${#nodir[@]} file(s) of [system]"
+        printf '%s\n' "${nodir[@]}" | sort | uniq -c | while read -r c d; do
+            say "    $d/  ($c)"
+        done
+        say "    the package or the mount makes it; then restore again"
+    fi
     [ "$unselected" -gt 0 ] && say "not selected (--only/--skip): $unselected"
     [ "$planskip" -gt 0 ] && say "skip in the plan: $planskip"
     [ "$unplanned" -gt 0 ] && say "not in the plan: $unplanned  (left alone)"
@@ -529,6 +625,9 @@ do_sections() {
 #   n  take the backed-up file   -> its CONTENT replaces the live file's;
 #                                   the live owner and mode stay (they are
 #                                   this system's), then the .new is removed
+#   a  take the backup for this one and every one after it (1.3.4) --
+#      except the account databases and /etc/fstab, which are still shown
+#      and asked one by one: an old fstab names the old disk's UUIDs
 #   e  edit: vimdiff live .new (MERGE_TOOL overrides), then ask again
 #   s  skip, decide later        q  stop here
 # The account databases (passwd, group, shadow, gshadow) cannot be taken
@@ -536,7 +635,7 @@ do_sections() {
 do_merge() {
     need_root merge
     local a="${1:-}" tmp new_main uhome rhome scope name mode owner group link label target
-    local kept=0 took=0 skipped=0 ans tool
+    local kept=0 took=0 skipped=0 ans tool all=0
     [ -r "$a" ] || die "no archive: ${a:-(none given)}"
     tmp="$(mktemp -d)" || die "no temporary directory"
     TMPD="$tmp"; chmod 700 "$tmp"
@@ -565,8 +664,27 @@ do_merge() {
     done < "$tmp/manifest"
     [ "${#list[@]}" -gt 0 ] || { note "no .new files from this archive -- nothing to merge"; return 0; }
     local i=0 total="${#list[@]}"
+    # TAKE: the backup's content into the live file (owner and mode stay)
+    _merge_take() {
+        if [ -e "$1" ]; then
+            cat "$1.new" > "$1" || { warn "could not write $1"; return 1; }
+        else
+            mv "$1.new" "$1" || { warn "could not move it into place"; return 1; }
+        fi
+        rm -f "$1.new"
+    }
     for target in "${list[@]}"; do
         i=$((i + 1))
+        local takeable=1 bulk=1 rel
+        rel="$(printf '%s' "$target" | sed "s#^$ROOT##")"
+        printf '%s' "$rel" | grep -qE "$ALWAYS_NEW" && { takeable=0; bulk=0; }
+        [ "$rel" = /etc/fstab ] && bulk=0
+        if [ "$all" = 1 ] && [ "$bulk" = 1 ]; then
+            if _merge_take "$target"; then
+                say "  [$i/$total] took the backup: $target"; took=$((took + 1))
+            fi
+            continue
+        fi
         while :; do
             say ""
             say "=== [$i/$total] $target"
@@ -578,24 +696,23 @@ do_merge() {
                 local nl; nl="$(diff "$target" "$target.new" | wc -l)"
                 [ "$nl" -gt "${MERGE_LINES:-60}" ] && say "    ... ($nl diff lines; e shows all)"
             fi
-            local takeable=1
-            printf '%s' "$target" | sed "s#^$ROOT##" | grep -qE "$ALWAYS_NEW" && takeable=0
             if [ "$takeable" = 1 ]; then
-                printf '  [k]eep live  [n] take backup  [e]dit  [s]kip  [q]uit: '
+                printf '  [k]eep live  [n] take backup  [a] take backup for all the rest  [e]dit  [s]kip  [q]uit: '
             else
                 printf '  [k]eep live  [e]dit  [s]kip  [q]uit   (account database: no whole take): '
             fi
             read -r ans <&3 || ans=q
             case "$ans" in
                 k)  rm -f "$target.new"; note "kept the live file; removed the .new"; kept=$((kept + 1)); break ;;
-                n)  if [ "$takeable" != 1 ]; then warn "not for an account database -- edit it"; continue; fi
-                    if [ -e "$target" ]; then
-                        cat "$target.new" > "$target" || { warn "could not write $target"; continue; }
-                    else
-                        mv "$target.new" "$target" || { warn "could not move it into place"; continue; }
+                n|a)
+                    if [ "$takeable" != 1 ]; then warn "not for an account database -- edit it"; continue; fi
+                    _merge_take "$target" || continue
+                    note "took the backup's content (the live owner and mode stay)"; took=$((took + 1))
+                    if [ "$ans" = a ]; then
+                        all=1
+                        note "taking the backup for the rest -- account databases and fstab are still asked"
                     fi
-                    rm -f "$target.new"
-                    note "took the backup's content (the live owner and mode stay)"; took=$((took + 1)); break ;;
+                    break ;;
                 e)  if [ -n "$tool" ] && [ -e "$target" ]; then
                         $tool "$target" "$target.new" <&3
                     else
@@ -671,6 +788,7 @@ while [ $# -gt 0 ]; do
         --run)    RUN=1 ;;
         --plan)   PLAN="${2:?--plan needs a file}"; shift ;;
         --plan=*) PLAN="${1#--plan=}" ;;
+        --missing-only) MISSING_ONLY=1 ;;
         --only)   ONLY="${2:?--only needs section names}"; shift ;;
         --only=*) ONLY="${1#--only=}" ;;
         --skip)   SKIP="${2:?--skip needs section names}"; shift ;;

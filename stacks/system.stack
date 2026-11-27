@@ -1,0 +1,48 @@
+# system.stack -- the whole machine in one run: desktop, network, services,
+# your accounts, applications and tools.
+# stack-version: 1.14.471
+# AI-modified: Claude Opus 5.5 (1.14.463)
+#
+#   packagemanager stack system --run --keep-going
+#
+# It holds nothing of its own: each stack below is included once, in the
+# order they have to be built.  A stack included twice (avoid is in every
+# one, wayland and media are in sway) is spliced in once.  Entries already
+# installed are skipped, so this is also the command to finish a machine
+# that is half done -- or to check one: without --run it is the plan.
+#
+# --keep-going builds everything that does not depend on a failure and
+# lists the failures at the end; run it again after fixing them.
+include avoid
+
+# 1. the desktop: wayland, graphics, media, audio, sway, the browser
+include sway
+
+# 2. wired and wireless networking (net-wifi.conf for the interface)
+include network
+
+# 3. boot services, mytools, PAM -- and the application accounts.
+#    `cfg app-users` comes after sway on purpose: the launchers it writes
+#    run browser-mini and mpv, which sway.stack has built by then.  It
+#    makes the accounts, the shared directories, the session groups
+#    (<prefix>xdg-runtime, -share-display, -share-audio) and joins you to
+#    what app-users.conf says.
+include services
+
+# 4. applications and everyday command-line tools
+include apps
+include tools
+
+# 5. hardware inspection, debugging
+include diag
+include dev
+
+# 6. computer vision.  Last: the heaviest build, and nothing above needs it.
+include vision
+
+# NOT A STACK ENTRY: the kernel.  It is its own tool, so the config can be
+# edited first (/etc/pkgusr/kernel.conf, `lfs-kernel --help`):
+#
+#   lfs-kernel --run
+#
+# A restored machine (lfs-backup restore) already has your kernel.conf.

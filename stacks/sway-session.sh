@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.456)
+# AI-modified: Claude Opus 5.5 (1.14.463)
 # sway-session.sh -- wire the session together (root step, idempotent).
 set -u
 # The desktop user: LFS_DESKTOP_USER, or what mytools.sh recorded in
@@ -162,6 +162,14 @@ case "$mode" in
               done; true ;;
     *)        echo "Usage: audio-start [alsa|pipewire|pulse|stop|status]"; exit 1 ;;
 esac
+rc=$?
+# the new sockets get their group (the accounts with audio access), the
+# same way the session's own start did it
+case "$mode" in pipewire|pulse)
+    command -v xdg-runtime-share >/dev/null \
+        && { setsid xdg-runtime-share 15 >/dev/null 2>&1 < /dev/null & } ;;
+esac
+exit $rc
 AS
 chmod 755 /usr/bin/audio-start
 # the old name, for sway configs that still say it

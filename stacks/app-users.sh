@@ -1,4 +1,5 @@
 #!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.463)
 # app-users.sh -- create the application accounts declared in app-users.conf.
 #
 # Everything here goes through `packagemanager user setup`, which is
@@ -69,7 +70,7 @@ echo
 #     account | name | app | share | dir | desktop | launcher | groups | icon
 # so browser-mini, browser-big, google and duckduckgo can all run as
 # u_browser.  `name` empty means the account's own name.  The account gets
-# the strongest `share` of its lines (full beats slim), a shared directory
+# the union of the `share` lists of its lines, a shared directory
 # if any line asks, and the union of the groups.  The older 7-column format
 # (name | app | share | dir | desktop | launcher | groups) still reads: the
 # account is the name.  Missing trailing fields take the defaults
@@ -118,14 +119,29 @@ while IFS= read -r raw || [ -n "$raw" ]; do
     [ -n "$lname" ] && [ "$lname" != - ] || lname="$acct"
     case "$lname" in *[!a-zA-Z0-9_.-]*) warn "$acct: launcher name '$lname' is not a plain name -- skipped"; continue ;; esac
     share="${share:-slim}"; dir="${dir:-yes}"; desktop="${desktop:-yes}"; launcher="${launcher:-yes}"
-    case "$share" in slim|full|no|-) ;; *) warn "$lname: share='$share' is not slim, full or no -- skipped"; continue ;; esac
-    # the account's settings: the strongest share, any dir, all groups
-    case "$share:${A_SHARE[$acct]:-}" in
-        full:*) A_SHARE[$acct]=full ;;
-        slim:full) ;;
-        slim:*) A_SHARE[$acct]=slim ;;
-        *) A_SHARE[$acct]="${A_SHARE[$acct]:-no}" ;;
+    # SHARE IS WHAT THE ACCOUNT MAY REACH OF YOUR SESSION (1.14.463):
+    #   display, audio, camera -- any of them, comma-separated
+    #   slim = display        full = display,audio,camera       no = nothing
+    # It used to be a level, and every shared account reached pipewire --
+    # the microphone too -- whatever it said.
+    case "$share" in
+        slim) share=display ;;
+        full) share=display,audio,camera ;;
+        no|-|none) share="" ;;
     esac
+    _bad=""
+    for _w in ${share//,/ }; do
+        case "$_w" in display|audio|camera) ;; *) _bad="$_w" ;; esac
+    done
+    if [ -n "$_bad" ]; then
+        warn "$lname: share='$share' -- '$_bad' is not display, audio or camera (or slim, full, no) -- skipped"
+        continue
+    fi
+    # the account's settings: the union of its lines, any dir, all groups
+    for _w in ${share//,/ }; do
+        case ",${A_SHARE[$acct]:-}," in *",$_w,"*) ;; *) A_SHARE[$acct]="${A_SHARE[$acct]:+${A_SHARE[$acct]},}$_w" ;; esac
+    done
+    A_SHARE[$acct]="${A_SHARE[$acct]:-}"
     [ "$dir" = yes ] && A_DIR[$acct]=yes
     case "$groups" in -|"") ;; *) A_GROUPS[$acct]="${A_GROUPS[$acct]:+${A_GROUPS[$acct]},}$groups" ;; esac
     case " $accounts " in *" $acct "*) ;; *) accounts="$accounts $acct" ;; esac
@@ -144,10 +160,7 @@ for name in $accounts; do
         note "$PREFIX$name does not exist yet -- creating it"
         set -- user create "$name"
     fi
-    case "${A_SHARE[$name]}" in
-        slim) set -- "$@" --shared-slim ;;
-        full) set -- "$@" --shared-full ;;
-    esac
+    set -- "$@" --access "${A_SHARE[$name]:-none}"
     [ "${A_DIR[$name]:-}" = yes ] && set -- "$@" --share-dir
     [ -n "${A_GROUPS[$name]:-}" ] && set -- "$@" --groups "${A_GROUPS[$name]}"
     note "$name: $PM $*"
@@ -522,31 +535,47 @@ if [ -z "$pfx" ]; then
     warn "no collector prefix -- the session group cannot be named"
 else
     XDG_GROUP="${pfx%_}_xdg-runtime"
+    SHARE_DISPLAY="${pfx%_}_share-display"
+    SHARE_AUDIO="${pfx%_}_share-audio"
     cat > /usr/bin/xdg-runtime-share <<SHARE
 #!/bin/bash
 $MARKER
-# xdg-runtime-share -- open THIS session to the shared application accounts.
-# Run it as $MAIN inside the session; in ~/.config/sway/config:
+# xdg-runtime-share -- open THIS session to the shared application accounts,
+# one socket at a time.  Run it as $MAIN inside the session; in
+# ~/.config/sway/config:
 #     exec xdg-runtime-share
-# Group $XDG_GROUP on \$XDG_RUNTIME_DIR (0750: enter, not list-and-write),
-# then group read/write on the sockets a shared program connects to.  The
-# session bus is NOT shared: dbus refuses other uids anyway.
-g=$XDG_GROUP
+#
+#   \$XDG_RUNTIME_DIR      group $XDG_GROUP, 0710: enter, NOT list
+#   wayland-N              group $SHARE_DISPLAY, g+rw   (access: display)
+#   pipewire-0             group $SHARE_AUDIO,   g+rw   (access: audio)
+#   pulse/ + pulse/native  group $SHARE_AUDIO           (access: audio)
+# pipewire-0-manager (the control socket), the sway IPC socket and the
+# session bus are NOT shared.  An account gets what its line in
+# app-users.conf names (share = display,audio,camera).
+gx=$XDG_GROUP; gd=$SHARE_DISPLAY; ga=$SHARE_AUDIO
 d="\${XDG_RUNTIME_DIR:-}"
 if [ -z "\$d" ] || [ ! -d "\$d" ] || [ ! -O "\$d" ]; then
     echo "xdg-runtime-share: XDG_RUNTIME_DIR is not a directory of yours" >&2; exit 1
 fi
-if ! id -Gn | tr ' ' '\n' | grep -qx "\$g"; then
-    echo "xdg-runtime-share: you are not in \$g yet -- log out and in again" >&2; exit 1
-fi
-chgrp "\$g" "\$d" && chmod 0750 "\$d" || exit 1
+for g in "\$gx" "\$gd" "\$ga"; do
+    if ! id -Gn | tr ' ' '\n' | grep -qx "\$g"; then
+        echo "xdg-runtime-share: you are not in \$g yet -- log out and in again" >&2; exit 1
+    fi
+done
+chgrp "\$gx" "\$d" && chmod 0710 "\$d" || exit 1
 # the sockets appear as the compositor and pipewire start: look for a while
 for _i in \$(seq 1 "\${1:-30}"); do
-    for s in "\$d"/wayland-[0-9]* "\$d"/pipewire-0 "\$d"/pipewire-0-manager; do
+    for s in "\$d"/wayland-[0-9]*; do
         case "\$s" in *.lock) continue ;; esac
-        [ -S "\$s" ] && [ -O "\$s" ] || continue
-        chgrp "\$g" "\$s" && chmod g+rw "\$s"
+        [ -S "\$s" ] && [ -O "\$s" ] && chgrp "\$gd" "\$s" && chmod g+rw,o-rwx "\$s"
     done
+    [ -S "\$d/pipewire-0" ] && [ -O "\$d/pipewire-0" ] \
+        && chgrp "\$ga" "\$d/pipewire-0" && chmod g+rw,o-rwx "\$d/pipewire-0"
+    if [ -d "\$d/pulse" ] && [ -O "\$d/pulse" ]; then
+        chgrp "\$ga" "\$d/pulse" && chmod 0710 "\$d/pulse"
+        [ -S "\$d/pulse/native" ] && chgrp "\$ga" "\$d/pulse/native" \
+            && chmod g+rw,o-rwx "\$d/pulse/native"
+    fi
     sleep 1
 done
 SHARE
@@ -554,11 +583,12 @@ SHARE
     chown root:root /usr/bin/xdg-runtime-share 2>/dev/null
     cat > "$PROFILE_D/xdg-runtime-share.sh" <<PROF
 $MARKER
-# The runtime directory of $MAIN is entered by the shared accounts through
-# group $XDG_GROUP.  Applied at every login shell; the sockets are done by
-# xdg-runtime-share inside the session.
+# The runtime directory of $MAIN is ENTERED (not listed: 0710) by the shared
+# accounts through group $XDG_GROUP.  Applied at every login shell; the
+# sockets, each with its own group, are done by xdg-runtime-share inside the
+# session.
 if [ "\$(id -un)" = "$MAIN" ] && [ -n "\${XDG_RUNTIME_DIR:-}" ] && [ -O "\$XDG_RUNTIME_DIR" ]; then
-    chgrp $XDG_GROUP "\$XDG_RUNTIME_DIR" 2>/dev/null && chmod 0750 "\$XDG_RUNTIME_DIR" 2>/dev/null
+    chgrp $XDG_GROUP "\$XDG_RUNTIME_DIR" 2>/dev/null && chmod 0710 "\$XDG_RUNTIME_DIR" 2>/dev/null
 fi
 PROF
     chmod 644 "$PROFILE_D/xdg-runtime-share.sh"

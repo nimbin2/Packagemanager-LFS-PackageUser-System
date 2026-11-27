@@ -223,6 +223,22 @@ packagemanager stack dev --run                # gdb -- nothing needs it, so it g
 packagemanager stack tools --run              # trans, jq -- same: nothing needs them
 ```
 
+Or all of it, in that order, accounts and groups last:
+
+```sh
+packagemanager stack system --run -k          # sway, network, services, apps, tools, diag, dev, vision
+```
+
+Or everything after the LFS build -- accounts, your backup, bootstrap,
+kernel and `stack system` -- in one resumable command:
+
+```sh
+lfs-helper setup-system --run
+```
+
+`-k` (keep going) builds what does not depend on a failure and lists the
+failures at the end.
+
 `sway` includes `check kernel-sway`, which reads the running kernel's config
 and fails naming the missing option. In the chroot that is the host kernel;
 section 6 builds the real one.
@@ -403,7 +419,7 @@ packagemanager install <pkg> --run           # a BLFS package, deps first
 packagemanager update <pkg> --run            # what the book has newer
 packagemanager which-package /usr/bin/foo
 packagemanager reclaim <pkg> --run           # give files back another package took
-packagemanager user create firefox --shared --share-dir --launcher   # an app account
+packagemanager user create firefox --access display,audio --share-dir --launcher   # an app account
 lfs-kernel latest --run                      # try a newer kernel beside this one
 ```
 

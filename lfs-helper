@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.461)
+# AI-modified: Claude Opus 5.5 (1.14.471)
 
 # --------------------------------------------------------------------------- #
 # Read ourselves ONCE, before doing anything.
@@ -50,7 +50,7 @@ set -u
 # Bump on every change that alters behaviour.  `lfs-helper --version` makes it
 # possible to tell at a glance whether the copy inside the chroot is the one
 # that was just fixed -- guessing at that has wasted a lot of time.
-LFS_HELPER_VERSION="1.14.461"
+LFS_HELPER_VERSION="1.14.471"
 
 # A fingerprint of this file's own contents.  A hand-maintained version number
 # goes stale the moment someone forgets to bump it -- and the reason for
@@ -1282,6 +1282,26 @@ show_build_errors() {
         say  "  Regenerate the script, and run the command yourself if you"
         say  "  actually want what it does:"
         say  "      packagemanager update <pkg> --reinstall --regenerate --run"
+    fi
+    # su ITSELF REFUSED (1.14.471).  Every build after it failed the same way
+    #     # building fcron ...
+    #     su: Authentication failure
+    # and the report said "no line matched": root could not become the
+    # package user at all.  That is su linked against PAM with no
+    # /etc/pam.d/su -- PAM falls back to /etc/pam.d/other, which denies.
+    # Nothing in the PACKAGE is wrong; one step repairs it for all of them.
+    if grep -qE "^su: (Authentication failure|pam_start|Authentication service cannot)" "$log" 2>/dev/null \
+       && ! grep -qE "^(make|ninja|cmake|meson|configure)" "$log" 2>/dev/null; then
+        fail "--- su refused: root could not become the package user ---"
+        if ldd /usr/bin/su 2>/dev/null | grep -q 'libpam\.so' && [ ! -f /etc/pam.d/su ]; then
+            say  "  su uses PAM, and /etc/pam.d/su is missing -- PAM falls back"
+            say  "  to /etc/pam.d/other, which denies everyone, root included."
+        else
+            say  "  su uses PAM and its configuration refuses root (pam_rootok?)."
+        fi
+        say  "  Not this package's fault: every build stops here until it is fixed."
+        say  "      packagemanager stack services --only shadow-pam --run"
+        say  "  then this build again."
     fi
     hits="$(grep -nE "(^|[^-])\\berror\\b:|\\*\\*\\* \\[|Error [0-9]+|No such file or directory|command not found|undefined reference" \
         "$log" 2>/dev/null | grep -vE "Error 1$|Error 2$" | head -12)"
@@ -12032,6 +12052,9 @@ _say_what_is_yours_to_finish() {
     # and the BLFS book are all BLFS, and `packagemanager bootstrap` is what
     # brings them in -- from tarballs get-sources already put in /sources.
     say ""
+    say "# ONE COMMAND does 1 and 2, your backup and every stack:"
+    say "#     lfs-helper setup-system --run"
+    say "#"
     say "# Three things are yours to finish, in this order:"
     say "#"
     say "#   1. THE PACKAGE MANAGER.  Not one download tool is installed yet:"
@@ -12571,6 +12594,181 @@ _install_dirs_are_sealed() {
 # --------------------------------------------------------------------------- #
 # reporting
 # --------------------------------------------------------------------------- #
+# ---- setup-system: from a built LFS to YOUR machine, one command  (1.14.466) #
+# "too complicated, i need one propper command."  After build-all the rest
+# was eight commands in four tools, in an order only the README knew, two of
+# them run twice.  This is that order, and nothing new: every step is an
+# existing command, and every step knows when it is done -- so a failure
+# stops here with what to fix, and the SAME command carries on after it.
+#
+#   1 the LFS build      lfs-helper build-all
+#   2 accounts           lfs-helper init-accounts   (passwords: asks)
+#   3 your files         lfs-backup restore ARCHIVE --run
+#   4 merge              lfs-backup merge ARCHIVE   (asks, file by file)
+#   5 download tools     packagemanager bootstrap --run
+#   6 kernel             lfs-kernel --run           (kernel.conf from 3-4)
+#   7 everything else    packagemanager stack system --run --yes -k
+#   8 your files again   restore + merge: what had no directory before 7
+#
+# The kernel comes BEFORE the stacks: it needs only 5, and a machine that
+# boots is worth more than one that has a desktop and no kernel.
+_ss_main_user() {
+    local m="${LFS_MAIN_USER:-}"
+    [ -n "$m" ] || m="$(sed -n 's/^main_user=\(.*\)$/\1/p' \
+            "$PKGUSR_ETC/packagemanager.conf" 2>/dev/null | head -n1)"
+    printf '%s' "$m"
+}
+_ss_lfs_done() {
+    local s n=0
+    while read -r s; do n=$((n + 1)); is_done "$s" || return 1; done < <(steps)
+    [ "$n" -gt 0 ]
+}
+_ss_accounts_done() {
+    local m; m="$(_ss_main_user)"
+    is_done init-accounts || return 1
+    grep -qE '^root:(\*|!|)?:' "$ETC/shadow" 2>/dev/null && return 1
+    [ -z "$m" ] || id "$m" >/dev/null 2>&1
+}
+_ss_tools_done() {
+    command -v packagemanager >/dev/null 2>&1 || return 1
+    # bootstrap's own table: six stages, each "ok" or "--".  Six oks, not
+    # "no --": a bootstrap that stops before its table has no -- either.
+    [ "$(packagemanager bootstrap 2>/dev/null | grep -c '^  ok  [1-6]\.')" -ge 6 ]
+}
+_ss_kernel_done() { command -v lfs-kernel >/dev/null 2>&1 && lfs-kernel verify >/dev/null 2>&1; }
+# RESTORE AND MERGE ONCE PER ARCHIVE (1.14.470).  They ran on every call, and
+# every file decided about since came back as a .new: kernel.conf -- which
+# lfs-kernel had just pointed at this system's own ESP directory -- was
+# offered back with the host's, and "take all" took it.  Done is recorded
+# with the archive's md5; step 8 only ADDS files (--missing-only).
+_ss_merged_mark() { printf '%s' "$STATE_PROGRESS/setup-system.merged"; }
+_ss_merged_done() {   # <archive>
+    [ -f "$(_ss_merged_mark)" ] && grep -qxF "$(md5sum < "$1" | cut -d' ' -f1)" "$(_ss_merged_mark)"
+}
+
+cmd_setup_system() {
+    local run=0 arch="" a
+    for a in "$@"; do
+        case "$a" in
+            --run) run=1 ;;
+            -*)    die "setup-system: unknown option $a (lfs-helper setup-system -h)" ;;
+            *)     arch="$a" ;;
+        esac
+    done
+    need_root
+    # the newest backup in /root, unless one is named: `lfs-backup create`
+    # writes them there, and that is where you copied it
+    [ -n "$arch" ] || arch="$(ls -1t /root/lfs-backup-*.tar.gz 2>/dev/null | head -n1)"
+    [ -z "$arch" ] || [ -r "$arch" ] || die "setup-system: cannot read $arch"
+    local tty=0; [ -t 0 ] && [ -t 1 ] && tty=1
+    local _m _mw=""; _m="$(_ss_main_user)"; [ -z "$_m" ] || _mw=", $_m"
+
+    local names=("the LFS build" "accounts" "your files" "merge" "download tools"
+                 "kernel" "desktop, apps, accounts" "your files again")
+    _ss_state() {   # _ss_state <n> -> done | todo | runs | skip
+        case "$1" in
+            1) _ss_lfs_done && echo done || echo todo ;;
+            2) _ss_accounts_done && echo done || echo todo ;;
+            3|4) if [ -z "$arch" ]; then echo skip
+                 elif _ss_merged_done "$arch"; then echo done
+                 else echo runs; fi ;;
+            8) [ -n "$arch" ] && echo runs || echo skip ;;
+            5) _ss_tools_done && echo done || echo todo ;;
+            6) _ss_kernel_done && echo done || echo todo ;;
+            7) echo runs ;;
+        esac
+    }
+    local what=("lfs-helper build-all"
+                "lfs-helper init-accounts  (the passwords: root$_mw)"
+                "lfs-backup restore --run  (missing files only)"
+                "lfs-backup merge  (each .new: keep / take / take all / edit)"
+                "packagemanager bootstrap --run"
+                "lfs-kernel --run  (/etc/pkgusr/kernel.conf)"
+                "packagemanager stack system --run --yes -k"
+                "lfs-backup restore --missing-only  (files whose directory now exists)")
+    say "lfs-helper setup-system -- from a built LFS to your machine"
+    say "  backup: ${arch:-none found in /root (lfs-backup-*.tar.gz) -- steps 3, 4, 8 skipped}"
+    say ""
+    local i st
+    for i in 1 2 3 4 5 6 7 8; do
+        st="$(_ss_state "$i")"
+        case "$st" in
+            done) printf "  %d. %-24s ${C_OK}done${C_OFF}\n" "$i" "${names[$((i-1))]}" ;;
+            skip) printf "  %d. %-24s ${C_DIM}no backup${C_OFF}\n" "$i" "${names[$((i-1))]}" ;;
+            *)    printf "  %d. %-24s %s\n" "$i" "${names[$((i-1))]}" "${what[$((i-1))]}" ;;
+        esac
+    done
+    if [ "$run" != 1 ]; then
+        say ""
+        say "Dry run.  Do it (run it again after any stop -- done steps are skipped):"
+        say "    lfs-helper setup-system${arch:+ $arch} --run"
+        return 0
+    fi
+
+    _ss_stop() {
+        say ""
+        warn "!! stopped at step $1 (${names[$(($1-1))]})${2:+: $2}"
+        warn "   fix that, then the same command carries on:"
+        warn "       lfs-helper setup-system${arch:+ $arch} --run"
+        return 1
+    }
+    _ss_head() { say ""; ok "==> $1. ${names[$(($1-1))]}"; }
+    _ss_merge() {
+        if [ "$tty" = 1 ]; then
+            lfs-backup merge "$arch" || return 1
+        else
+            note "  no terminal: merge later --  lfs-backup merge $arch"
+        fi
+    }
+
+    _ss_head 1
+    if _ss_lfs_done; then ok "  done"
+    else ( cmd_build_all ) || { _ss_stop 1; return 1; }; fi
+
+    _ss_head 2
+    if _ss_accounts_done; then ok "  done"
+    else
+        [ "$tty" = 1 ] || { _ss_stop 2 "passwords need a terminal"; return 1; }
+        ( cmd_init_accounts --force ) || { _ss_stop 2; return 1; }
+    fi
+
+    if [ -n "$arch" ] && _ss_merged_done "$arch"; then
+        _ss_head 3; ok "  done (this archive is restored and merged)"
+        _ss_head 4; ok "  done"
+    elif [ -n "$arch" ]; then
+        _ss_head 3; lfs-backup restore "$arch" --run || { _ss_stop 3; return 1; }
+        _ss_head 4; _ss_merge || { _ss_stop 4; return 1; }
+        # merged with a terminal = decided; without one it is still to do
+        if [ "$tty" = 1 ]; then
+            mkdir -p "$STATE_PROGRESS"
+            md5sum < "$arch" | cut -d' ' -f1 >> "$(_ss_merged_mark)"
+        fi
+    fi
+
+    _ss_head 5
+    if _ss_tools_done; then ok "  done"
+    else packagemanager bootstrap --run --yes || { _ss_stop 5; return 1; }; fi
+
+    _ss_head 6
+    if _ss_kernel_done; then ok "  done"
+    else lfs-kernel --run || { _ss_stop 6 "see lfs-kernel's message (ESP mounted in here? kernel.conf?)"; return 1; }; fi
+
+    _ss_head 7
+    packagemanager stack system --run --yes -k \
+        || { _ss_stop 7 "the failures are listed above"; return 1; }
+
+    if [ -n "$arch" ]; then
+        _ss_head 8
+        lfs-backup restore "$arch" --run --missing-only || { _ss_stop 8; return 1; }
+    fi
+
+    say ""
+    ok "Your system is set up."
+    say "  Left for you, on purpose -- it is a decision about the machine:"
+    say "    the bootloader entry   (lfs-helper setup-system -h)"
+    say "  then reboot, and log in as ${_m:-root}."
+}
+
 cmd_status() {
     local total done_n
     total=$(steps | wc -l)
@@ -12720,7 +12918,11 @@ cmd_next() {
         say "Final step: make the install directories sticky, so a package user"
         say "can no longer modify another package's files:"
         say "    lfs-helper seal-install-dirs --run"
+        return 0
     fi
+    say ""
+    say "Next: your machine -- accounts, your backup, kernel, every stack:"
+    say "    lfs-helper setup-system --run"
 }
 
 cmd_manifests() {
@@ -13027,6 +13229,38 @@ Builds one package as its own package user, tracking every file it installs.
                 package.  Off by default; PM_AUTO_MODULES=1 also works.
 EOF
         ;;
+      setup-system)
+        cat <<'EOF'
+lfs-helper setup-system [ARCHIVE] [--run]
+
+From a built LFS to your machine, in order.  Each step is skipped when it is
+already done, so after any stop the same command carries on.
+
+  1 the LFS build     lfs-helper build-all
+  2 accounts          lfs-helper init-accounts (asks for the passwords)
+  3 your files        lfs-backup restore ARCHIVE --run (missing files only)
+  4 merge             lfs-backup merge ARCHIVE (each .new: keep/take/edit)
+  5 download tools    packagemanager bootstrap --run
+  6 kernel            lfs-kernel --run (from /etc/pkgusr/kernel.conf)
+  7 everything else   packagemanager stack system --run --yes -k
+  8 your files again  restore --missing-only: files whose directory 7 made
+
+ARCHIVE defaults to the newest /root/lfs-backup-*.tar.gz; with none, 3, 4
+and 8 are skipped.  3 and 4 run once per archive: what you decided in the
+merge stays decided.  Without --run: the plan, with what is done.
+
+Merge tips: `a` takes the backup for all the rest (fstab and the account
+databases are still asked).  fstab -- keep the live one (new UUIDs).  ssh
+host keys -- take the backup to keep this machine's SSH identity.
+kernel.conf -- take yours (lfs-kernel then asks for this system's ESP
+directory, as the backup's is the host's).
+
+The bootloader is yours on purpose.  For a rEFInd entry beside the one that
+boots you now (on the host, then in here):
+    lfs config bootloader refind && lfs config esp /boot/efi
+    lfs-helper build refind --force
+EOF
+        ;;
       strip)
         cat <<'EOF'
 lfs-helper strip [--run] [--keep-la]
@@ -13071,6 +13305,8 @@ Follow the build:
     lfs-helper list                   every step and its state
                                       ('next --all' does the same)
     lfs-helper check-toolchain        can this compiler build anything?
+    lfs-helper setup-system [--run]   AFTER the build: accounts, your backup,
+                                      kernel, every stack -- the one command
 
 Build:
     lfs-helper build <name>           build one step as its package user
@@ -13200,6 +13436,7 @@ case "${1:-}" in
     establish-ownership) shift; cmd_establish_ownership "$@" ;;
     check-login)     shift; _warn_if_no_login ;;
     init-accounts)   shift; cmd_init_accounts "$@" ;;
+    setup-system)    shift; cmd_setup_system "$@" ;;
     # The repair commands people were told to run for years.  verify is the
     # ONE implementation; these are aliases, not second copies -- a command
     # that has been deleted is worse than one that is redundant.

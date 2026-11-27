@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.461)
+# AI-modified: Claude Opus 5.5 (1.14.471)
 # -*- coding: utf-8 -*-
 #
 # lfs -- Linux From Scratch book tool (follow one cached book)
@@ -61,7 +61,7 @@ except ImportError:
         "      packagemanager pip install beautifulsoup4\n")
     sys.exit(2)
 
-LFS_VERSION = "1.14.461"
+LFS_VERSION = "1.14.471"
 
 
 def _build_id():
@@ -4034,6 +4034,16 @@ def _find_helper_source(name="lfs-helper"):
 # sixth was the one just written.  The Makefile's TOOLS line is the source of
 # truth; the literal tuple below is the fallback for a tree with no Makefile
 # beside the tools.
+#
+# THE INSTALLED TOOL HAS NO MAKEFILE BESIDE IT (1.14.464).  /usr/bin/lfs fell
+# through to the literal tuple, the tuple had no lfs-backup, and the chroot
+# never got it -- the same miss as lfs-kernel, one level down.  `make install`
+# now writes the TOOLS line to <prefix>/share/lfs-pkgusr/tools, read next;
+# the tuple is the last resort, and the suite holds it equal to TOOLS.
+_TOOLS_FALLBACK = ("lfs", "lfs-helper", "packagemanager", "blfs",
+                   "lfs-sysvbook", "lfs-phases", "lfs-kernel", "lfs-backup")
+
+
 def _toolchain_scripts():
     # runs at import: a loader without __file__ (the suite's exec) must not
     # turn that into a NameError for the whole module
@@ -4048,8 +4058,15 @@ def _toolchain_scripts():
                         return tuple(names)
     except OSError:
         pass
-    return ("lfs-helper", "packagemanager", "blfs", "lfs", "lfs-phases",
-            "lfs-kernel", "lfs-sysvbook")
+    lst = os.path.join(here, "..", "share", "lfs-pkgusr", "tools")
+    try:
+        with open(lst) as fh:
+            names = [w for w in fh.read().split() if not w.startswith("#")]
+        if names:
+            return tuple(names)
+    except OSError:
+        pass
+    return _TOOLS_FALLBACK
 
 
 TOOLCHAIN_SCRIPTS = _toolchain_scripts()
@@ -5462,7 +5479,10 @@ def cmd_bs_run(args):
         print("| %-62s |" % "everything outside the chroot is done")
         print("| %-62s |" % "")
         print("| %-62s |" % "NOW:  entering the chroot")
-        print("| %-62s |" % "NEXT: lfs-helper next   (inside, to build the system)")
+        if _lfs_build_complete(lfs):
+            print("| %-62s |" % "NEXT: lfs-helper setup-system --run   (your machine)")
+        else:
+            print("| %-62s |" % "NEXT: lfs-helper next   (inside, to build the system)")
         print("+" + "-" * 64 + "+")
         print()
         fake = argparse.Namespace(action="enter", run=False)
@@ -6819,9 +6839,34 @@ def cmd_bs_chroot(args):
         scripts_dir = pkgusr_state(lfs, "scripts")
         print(f"# entering chroot at {lfs}  (type 'exit' to leave)")
         print("#")
-        print("# There's no Python in here yet -- use 'lfs-helper' (bash) to")
-        print("# drive the build.  Start with:")
-        if not os.path.isdir(scripts_dir):
+        # SAY WHAT IS TRUE OF THIS TREE.  "There's no Python in here yet"
+        # was printed on every entry -- also into a finished system where
+        # packagemanager, a Python program, was the very thing being run.
+        _py = any(os.access(os.path.join(lfs, d, "python3"), os.X_OK)
+                  for d in ("usr/bin", "bin"))
+        _pm = os.access(os.path.join(lfs, "usr/bin/packagemanager"), os.X_OK)
+        if _py and _pm:
+            if _lfs_build_complete(lfs):
+                print("# The LFS build is done.  The rest of your machine --")
+                print("# accounts, backup, kernel, every stack -- is one command:")
+                print("#     lfs-helper setup-system          # the plan")
+                print("#     lfs-helper setup-system --run    # do it (resumes)")
+                print("#")
+            print("# Python and packagemanager are in here.  The desktop and")
+            print("# the rest are stacks:")
+            print("#     packagemanager stack <name>          # what it would do")
+            print("#     packagemanager stack <name> --run -k # build it, past failures")
+            print("#     lfs-helper status                    # the LFS steps")
+        elif _py:
+            print("# Python is in here; packagemanager is not yet -- it comes with")
+            print("#     lfs build-system install-tools --run   (on the host)")
+            print("#     lfs-helper next                        # meanwhile")
+        else:
+            print("# There's no Python in here yet -- use 'lfs-helper' (bash) to")
+            print("# drive the build.  Start with:")
+        if _py:
+            pass
+        elif not os.path.isdir(scripts_dir):
             print("#     (no build scripts yet -- leave the chroot and run:")
             print(f"#      {sudo_prefix()}lfs build-system gen-chroot-scripts --run)")
         else:
@@ -7084,6 +7129,20 @@ def pkgusr_state(lfs, *parts):
     """A path inside the state directory: pkgusr_state(lfs, "progress",
     "steporder")."""
     return os.path.join(lfs, PKGUSR_DIR, *parts)
+
+
+def _lfs_build_complete(lfs):
+    """Every step in the step order is built (1.14.468).  The chroot banner
+    said "NEXT: lfs-helper next (to build the system)" into a finished build
+    too -- where the next thing is `lfs-helper setup-system`."""
+    try:
+        with open(pkgusr_state(lfs, "progress", "steporder")) as fh:
+            order = [l.strip() for l in fh if l.strip()]
+        with open(pkgusr_state(lfs, "progress", "steps-built")) as fh:
+            built = {l.strip() for l in fh if l.strip()}
+    except OSError:
+        return False
+    return bool(order) and all(x in built for x in order)
 
 
 def _pkgusr_dir(lfs):

@@ -71,7 +71,7 @@ lfs run                       # everything up to the chroot, then enter it
 lfs-helper build-all          # inside: chapters 7-9
 packagemanager bootstrap --run   # wget, Python modules, BLFS book, certificates
 packagemanager stack            # list the stacks
-packagemanager stack sway --run  # then network, services; apps and tools when wanted
+packagemanager stack system --run -k  # everything: sway, network, services, apps, tools, diag, dev, vision
 lfs-kernel --run              # the kernel, from /etc/pkgusr/kernel.conf
 ```
 
@@ -116,6 +116,17 @@ lfs build-system run
 ```
 
 `restart` refuses while anything is mounted inside `$LFS`.
+
+Your own machine again, from a backup of the old one:
+
+```sh
+lfs-backup create --run              # old system: configs + collector-group export
+# copy the archive to /mnt/lfs/root, then in the chroot:
+lfs-helper setup-system --run        # accounts, restore, merge, tools, kernel, every stack
+```
+
+It stops at a failure; run the same command again after fixing it. Done steps
+are skipped. `lfs-helper setup-system -h` lists the steps and the bootloader.
 
 Swap: `lfs_swap` is a partition (`/dev/nvme0n1p3`), `lfs_swapfile` a size
 (`16G`). No swap partition? `lfs config lfs_swapfile 16G` (or answer the
@@ -266,17 +277,28 @@ Separate from package users. An account a program **runs as**, so a browser
 cannot read your files:
 
 ```sh
-packagemanager user create firefox --shared --share-dir --launcher
+packagemanager user create firefox --access display,audio --share-dir --launcher
 ```
 
 | Flag | Does |
 |---|---|
-| `--shared` | Joins the group on your XDG runtime dir, and links `/etc/pkgusr/skel-u_xdg/.bash_profile` — display, session bus, audio |
+| `--access display,audio,camera` | What the account may reach of your session, any of the three. `slim` = display, `full` = all |
+| `--shared` | Same as `--access display` |
 | `--share-dir` | A directory both accounts can write, linked into your home |
 | `--launcher` | A wrapper in `~/bin` that runs the program as that account |
 
-The session group is read from the runtime directory, not assumed. Set it up
-once for your own account; every shared user then joins whatever is there.
+Your runtime dir is `0710`: an account can enter it, not list it. Each socket
+has its own group: `<prefix>share-display` on `wayland-N`,
+`<prefix>share-audio` on `pipewire-0` and `pulse/native`; camera is the
+`video` group. The account gets only what its list names. Its own
+`XDG_RUNTIME_DIR` is `/tmp/runtime-<account>`. The sway IPC socket and your
+session bus are never shared. `exec xdg-runtime-share` in your sway config
+applies the groups at each login. Log out and in once after the first setup.
+
+A file you pass to a launcher is copied to `/tmp/open-<account>/` (yours,
+read-only for the account) and the copy is opened:
+`browser-mini Documents/page.html` works. Relative images of a page are not
+copied; put such a page in `~/Shared`. Copies are removed after a day.
 
 Many accounts at once come from `/etc/pkgusr/stacks/app-users.conf`, one line
 per launcher, applied by `packagemanager stack services --only app-users

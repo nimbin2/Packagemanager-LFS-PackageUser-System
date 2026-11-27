@@ -1,5 +1,5 @@
 # lfs-pkgusr -- install the package-user toolchain.
-# AI-modified: Claude Opus 5.5 (1.14.452)
+# AI-modified: Claude Opus 5.5 (1.14.464)
 #
 #   make install                    -> /usr
 #   make install PREFIX=/usr/local  -> /usr/local
@@ -212,6 +212,9 @@ install:
 	fi
 	@echo "==> tests -> $(SHAREDIR)"
 	$(MKDIR) $(SHAREDIR)
+	@# the tool list, for an installed `lfs` (no Makefile beside it) to
+	@# know what to refresh into the chroot
+	@printf '%s\n' $(TOOLS) > $(SHAREDIR)/tools && echo "    tools (the list lfs refreshes into the chroot)"
 # The tests are optional -- say so when they are absent, rather than hiding a
 # real failure.  `2>/dev/null || true` hid both cases alike.
 	@if [ -f "$(TESTS)" ]; then \

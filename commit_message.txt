@@ -1,41 +1,16 @@
-1.14.461: the suite is green again (812 PASS, 0 FAIL), keep-going, preflight, bot walls
+1.14.471: su refused root -- repair /etc/pam.d/su, name it in the report
 
-Safety
-- test suite: 115 failing checks had gone red unseen.  Fixed: stale text
-  slices (functions split or moved, windows too short, a heredoc brace
-  ending a slice), outdated expectations (deliberate changes the tests
-  never learnt), test isolation (variables set by later blocks, a path that
-  exists on some machines, $T/pylog file vs dir), and real regressions:
-  * lfs-kernel/lfs-phases --help printed the AI-modified marker first
-  * lfs could not be imported without __file__ (_toolchain_scripts)
-  * packagemanager: a machine.conf `book =` naming a missing file silently
-    read the svn book instead
-  * fix-home: a quoting slip in the skeleton branch of _merge_dir_into
-  * 12 commands missing from `packagemanager --help`
-  * the chroot kept an unrecorded stack file from an older release for
-    ever (now updated, old one kept as .bak)
-  * wayland.stack: libdisplay-info sat in the clones-only block
-- new blocks 441-447 for this week's fixes (bot-wall downloads, -Werror,
-  --disable-systemd, preflight, keep-going, BLFS book copy, kernel.conf
-  merge and groups, swap file)
-- SUITE_BLOCKS=1 names each block in a selection's output
-- HANDOFF: release rule -- make stamp, make check, result line in every
-  release message
-- every stack file stamped 1.14.461 (`make stamp`)
+Every build after the services stack failed "su: Authentication
+failure": su links PAM and /etc/pam.d/su was missing, so PAM fell back
+to /etc/pam.d/other, which denies root too.
 
-Fixes
-- lfs-phases: a download that is a web page (Anubis bot wall on
-  linuxtv.org: v4l-utils) is detected, removed and fetched from the next
-  source; an HTML file already saved under the tarball's name is replaced
-  at the md5 check; with no source left, the URL to fetch by hand is named
-- packagemanager stack --keep-going/-k: a failed entry is noted and the run
-  goes on; a package that failed is not built again by a later entry; the
-  end lists every failure; entries are numbered by position
-- packagemanager preflight: on SysV with the systemd book as default, a
-  systemd switch the svn (SysV) page has and ours lacks (blfs diff-init)
-  is added to the script before the build; a book entry falling back to git
-  while the svn book has the page says so
-- net-wifi.sh: the header says writes are opt-in (they are)
+- services.stack: shadow-pam's expect= checks /etc/pam.d/su when su
+  links libpam, so the cached step runs again.
+- shadow-pam.sh: when the configure phase cannot run through su, the
+  script's configure_pkg (the book's commands) runs as root; shadow is
+  never rebuilt against PAM while su or system-auth is missing.
+- lfs-helper: a build that fails on su itself says so, with the fix,
+  instead of "no line matched the usual error patterns".
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011fX6Wu4ytSyonAjwWr4mSA

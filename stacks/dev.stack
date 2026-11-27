@@ -1,5 +1,5 @@
 # dev.stack -- the tools for looking at a program that has gone wrong.
-# stack-version: 1.14.461
+# stack-version: 1.14.471
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.

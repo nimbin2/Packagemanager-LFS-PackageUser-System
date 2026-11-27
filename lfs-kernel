@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.461)
+# AI-modified: Claude Opus 5.5 (1.14.468)
 # lfs-kernel -- build and install a kernel.
 #
 #   lfs-kernel                 what a build would do (nothing is built)
@@ -547,6 +547,44 @@ _conf_set_var() {   # <KEY> <value>
     fi
     [ -n "${_CONF_BAK_SAID:-}" ] || { echo "# $CONF (backup: $(basename "$bak"))"; _CONF_BAK_SAID=1; }
     echo "#   $key=\"$(set -f; echo $val)\""
+}
+
+# A NAME FOR THIS SYSTEM'S DIRECTORY ON THE ESP: one plain word, and not a
+# directory that already holds a kernel.  The ESP is vfat -- case-blind --
+# so "nimgnu" IS "NimGnu"; the filesystem answers that, not a string compare.
+_esp_name_bad() {   # <base> <name> -> prints why and returns 0 when it is bad
+    case "$2" in
+        *[!A-Za-z0-9._-]*|.*|"") echo "one word: letters, digits, . _ -"; return 0 ;;
+    esac
+    if ls "$1/$2"/vmlinuz* >/dev/null 2>&1; then
+        echo "$1/$2 already holds a kernel -- another system boots from it"; return 0
+    fi
+    return 1
+}
+
+# THE BOOT ENTRY FOR A NEW DIRECTORY (1.14.468).  rEFInd lists every vmlinuz*
+# it finds on the ESP and reads the kernel's options from refind_linux.conf
+# beside it -- so one file, in this system's own directory, is the whole
+# entry, and nothing of the host's (refind.conf included) is touched.  The
+# root comes from THIS tree's fstab: the line lfs wrote for the partition
+# this system lives on.
+_root_options() {   # <fstab> -> "root=... ro [rootfstype=..] [rootflags=subvol=..]"
+    awk '$1 !~ /^#/ && $2 == "/" {
+            o = "root=" $1 " ro"
+            if ($3 != "" && $3 != "auto") o = o " rootfstype=" $3
+            n = split($4, f, ",")
+            for (i = 1; i <= n; i++) if (f[i] ~ /^subvol=/) o = o " rootflags=" f[i]
+            print o; exit }' "$1" 2>/dev/null
+}
+_write_refind_linux_conf() {   # <esp-dir> <fstab> -> 0 written, 1 nothing to go on
+    local dir="$1" opts
+    [ -e "$dir/refind_linux.conf" ] && return 0
+    opts="$(_root_options "$2")"
+    [ -n "$opts" ] || return 1
+    printf '"Boot this system"   "%s"\n"Single user"        "%s single"\n' "$opts" "$opts" \
+        > "$dir/refind_linux.conf" || return 1
+    echo "# boot entry: $dir/refind_linux.conf"
+    echo "#     $opts"
 }
 
 _conf_del_var() {   # <KEY> -- the assignment goes, multi-line value and all
@@ -1592,10 +1630,35 @@ if [ "${_VERIFY:-0}" != 1 ] \
             echo "!! $ESP is the directory the HOST boots from, and"
             echo "   $ESP/${KERNEL_NAME:-vmlinuz} is the host's kernel."
             echo "   Installing would replace it with this tree's kernel."
-            echo "   Give this system its own directory on the ESP, in $CONF:"
-            echo "       ESP=${ESP%/*}/<name-for-this-system>"
-            echo "   and add a boot entry for it.  (Meant it?  LFS_KERNEL_SHARED_ESP_OK=1)"
-            exit 1
+            # ASK FOR THE NAME, DO NOT JUST STOP (1.14.468).  "not sure what
+            # to do here so we can continue" -- the message said what to
+            # edit, and then the boot entry was a second puzzle.  With a
+            # terminal: one question, written to kernel.conf, and the entry
+            # is written after the install (refind_linux.conf).
+            _base="${ESP%/*}"
+            if [ -t 0 ] && [ -t 1 ]; then
+                _def=LFS; [ -e "$_base/$_def" ] && _def=""
+                echo ""
+                echo "   This system needs its own directory on the ESP.  In use:"
+                ls -1 "$_base" 2>/dev/null | sed 's/^/       /'
+                while :; do
+                    printf '   Name for this system%s: ' "${_def:+ [$_def]}"
+                    read -r _nm || exit 1
+                    _nm="${_nm:-$_def}"
+                    [ -n "$_nm" ] || { echo "   stopped -- nothing changed."; exit 1; }
+                    _why="$(_esp_name_bad "$_base" "$_nm")" || break
+                    echo "   $_why"
+                done
+                ESP="$_base/$_nm"
+                mkdir -p "$ESP" || { echo "!! could not create $ESP"; exit 1; }
+                _conf_set_var ESP "$ESP"
+                echo "# this system's kernel goes to $ESP"
+            else
+                echo "   Give this system its own directory on the ESP, in $CONF:"
+                echo "       ESP=$_base/<name-for-this-system>"
+                echo "   (run it in a terminal and it asks.  Meant it?  LFS_KERNEL_SHARED_ESP_OK=1)"
+                exit 1
+            fi
         fi
     fi
 fi
@@ -2912,6 +2975,25 @@ cp -v "$tree/arch/x86/boot/bzImage" "$ESP/$KERNEL_NAME"
 cp -v "$tree/arch/x86/boot/bzImage" "$ESP/$KERNEL_NAME-$VERSION"
 cp -v "$tree/System.map"            "$ESP/System.map-$VERSION"
 cp -v "$tree/.config"               "$ESP/config-$VERSION"
+# A NEW SYSTEM IN A CHROOT GETS ITS BOOT ENTRY HERE, beside its kernel.  The
+# host's directory is never given one: it boots already, by whatever means.
+if [ -n "${_realroot:-}" ] && [ -n "${_thisroot:-}" ] && [ "$_realroot" != "$_thisroot" ]; then
+    if _write_refind_linux_conf "$ESP" /etc/fstab; then
+        _mnt="$(findmnt -no TARGET --target "$ESP" 2>/dev/null)"
+        echo "#   rEFInd lists ${ESP#${_mnt:-/boot/efi}}/$KERNEL_NAME with those options."
+        echo "#   A refind.conf with 'scanfor manual' needs the entry by hand:"
+        echo "#       menuentry \"${ESP##*/}\" { loader ${ESP#${_mnt:-/boot/efi}}/$KERNEL_NAME"
+        echo "#                   options \"$(_root_options /etc/fstab)\" }"
+    else
+        echo "!! no / line in /etc/fstab -- no boot entry written for $ESP"
+    fi
+    # a command line built into the kernel wins over the boot entry's
+    if grep -q '^CONFIG_CMDLINE=".*root=' "$tree/.config" 2>/dev/null; then
+        echo "!! the config builds in a command line with root=:"
+        echo "     $(grep '^CONFIG_CMDLINE=' "$tree/.config")"
+        echo "   that is the host's root, not this system's ($(_root_options /etc/fstab | cut -d' ' -f1))."
+    fi
+fi
 # SAY IT BEFORE IT TAKES A WHILE, NOT AFTER.
 #
 # Documentation is about ten thousand small files and the copy runs for a

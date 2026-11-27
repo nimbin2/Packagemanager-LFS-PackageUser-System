@@ -2,7 +2,7 @@
 #
 # blfs -- offline BLFS book parser / install-script generator.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.429)
+# AI-modified: Claude Opus 5.5 (1.14.471)
 #
 # This program is free software; you can redistribute it and/or modify it under
 # the terms of the GNU General Public License as published by the Free Software
@@ -131,7 +131,7 @@ CACHE_VERSION = 56   # v56: a skipped build variant does not keep its install st
 # tool + generated-script format versions.  Bump SCRIPT_VERSION when the shape
 # of generated install scripts changes (phases, dispatcher, ...), and
 # CACHE_VERSION when the parsed/cached data structure changes.
-BLFS_VERSION = "1.14.461"
+BLFS_VERSION = "1.14.471"
 
 
 def _build_id():
@@ -149,7 +149,7 @@ def _build_id():
     except OSError:
         return "unknown"
 
-SCRIPT_VERSION = 22   # v22: Xwayland's test-framework setup block is a test block
+SCRIPT_VERSION = 23   # v23: no User Notes (wiki) link among the downloads; v22: Xwayland test block
 #   v21: a failing step inside an && chain fails the phase (docbook)
 #   v20: a heredoc ending a block keeps no dangling && (elogind)
 #   v19: a test line chained into the build block is dropped
@@ -594,7 +594,11 @@ def resolve_book(selector):
         avail = load_available()
         avail[selector] = rec
         save_available(avail)
-        filename = os.path.basename(urlsplit(url).path)
+        # OFFLINE, THE SVN BOOK IS THE CACHED FILE (1.14.470): discover_dir
+        # falls back to it with url None, and urlsplit(None) is BYTES --
+        # `blfs path svn` died on "Can't mix strings and bytes", so every
+        # caller saw "no svn book on disk" with the book right there.
+        filename = rec.get("filename") or os.path.basename(urlsplit(url or "").path)
         return url, os.path.join(books_dir(), filename), True, version
 
     avail = load_available()
@@ -836,7 +840,8 @@ def ensure_book(selector, quiet=False):
 
     have = os.path.exists(local) and os.path.getsize(local) > 0
 
-    if have and not is_svn:
+    # no url = the cached file IS the answer (offline svn): nothing to fetch
+    if have and (not is_svn or not url):
         return local
     if have and is_svn:
         meta = _load_meta(local)
@@ -1344,6 +1349,21 @@ def extract_md5(sec):
     return ""
 
 
+def _is_download_href(href):
+    """A link that can be a download: not the page's User Notes.
+
+    cdparanoia has no Dependencies heading, so the walk from "Additional
+    Downloads" ran to the end of the package box and took the User Notes
+    link, https://wiki.linuxfromscratch.org/blfs/wiki/cdparanoia, for a
+    download -- and its last part, "cdparanoia", is named by an install
+    command, so it was fetched: a wiki page saved as ./cdparanoia, which the
+    bot-wall check then rightly refused, failing the unpack."""
+    h = href.lower()
+    if "wiki.linuxfromscratch.org" in h or "/blfs/wiki/" in h:
+        return False
+    return not h.rstrip().endswith("/")
+
+
 def extract_additional_downloads(sec):
     """EVERY additional download the page lists.  Which ones are actually
     fetched is decided later, by whether an ACTIVE command mentions the file
@@ -1378,7 +1398,7 @@ def extract_additional_downloads(sec):
         for blk in blocks:
             for u in blk.find_all("a", class_="ulink"):
                 href = u.get("href")
-                if href:
+                if href and _is_download_href(href):
                     out.append(href)
         cur = cur.find_next_sibling()
     # blocks may nest (li holding p): keep order, drop duplicates
@@ -3460,8 +3480,12 @@ def _needed_additional_links(data, emitted_lines):
                                   data.get("install_root_cmds", ""))
     keep = []
     for href in links:
+        if not _is_download_href(href):      # a cached page from before the filter
+            continue
         base = href.rstrip("/").split("/")[-1]
-        if href.endswith(".patch") or (base and base in active):
+        # a FILE name is what a command mentions: "cdparanoia" (no dot) is
+        # the program, named by every install line, not a download
+        if href.endswith(".patch") or (base and "." in base and base in active):
             keep.append(href)
     return keep
 

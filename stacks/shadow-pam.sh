@@ -1,4 +1,5 @@
 #!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.471)
 # shadow-pam.sh -- make `su` actually use PAM, and put the setuid bits back.
 #
 # TWO THINGS THAT ONLY MAKE SENSE TOGETHER.
@@ -88,6 +89,18 @@ _fetch_script() {       # $1 = package, $2 = optional --regenerate -> path
         | sed -n 's/^script: //p; s/^already there: //p' | tail -1
 }
 
+# configure_pkg of a generated install script, run by root: the script's
+# variables and functions, without the last line that hands over to the
+# package-user runner.  A subshell in /tmp, so nothing leaks back.
+_run_configure_as_root() {   # $1 = install script
+    ( cd /tmp && eval "$(grep -v '^\. "\${PKGUSR_LIB' "$1")" \
+        && declare -F configure_pkg >/dev/null && configure_pkg ) >/dev/null 2>&1
+    # configure_pkg ends in `[ -f /etc/limits ] && mv ...` -- false when the
+    # file is not there.  Whether it WORKED is what the caller checks next:
+    # every file by name.
+    return 0
+}
+
 _missing_pam=""
 _want_pam=""
 _scripts=""
@@ -139,6 +152,19 @@ if _pam_installed && [ -n "$_want_pam" ]; then
             case "$_scripts" in *" $_cfgpkg="*) ;; *) continue ;; esac
             if $PM script configure "$_cfgpkg" >/dev/null 2>&1; then
                 note "   configured $_cfgpkg"
+                continue
+            fi
+            # AS ROOT WHEN su ITSELF IS THE BROKEN PART (1.14.471).  `script
+            # configure` runs the phase as the package user -- through su.
+            # With su linked to PAM and /etc/pam.d/su gone, that su is
+            # refused ("su: Authentication failure"), so the one phase that
+            # writes the file could never run, and every build after it
+            # failed the same way.  The book runs these commands as root;
+            # this runs exactly them -- the script's configure_pkg, nothing
+            # else -- as root.
+            _sp="$(printf '%s' "$_scripts" | tr ' ' '\n' | sed -n "s|^$_cfgpkg=||p" | head -1)"
+            if [ -f "$_sp" ] && _run_configure_as_root "$_sp"; then
+                note "   configured $_cfgpkg as root (su could not reach its package user)"
             else
                 warn "could not run $_cfgpkg's configure phase"
                 note "     by hand:  packagemanager script configure $_cfgpkg"
@@ -174,6 +200,12 @@ if ! _pam_installed; then
     note "   passwordless su needs it:  packagemanager stack services --only linux-pam --run"
 elif _su_has_pam; then
     note "$SU already links libpam -- no rebuild needed"
+elif [ ! -f "$PAM_DIR/su" ] || [ ! -f "$PAM_DIR/system-auth" ]; then
+    # NO PAM su WITHOUT ITS FILE (1.14.471).  The comment above says the
+    # config comes first; this is where it is enforced.  A su linked to PAM
+    # with no $PAM_DIR/su refuses root, and every build is a `su`.
+    warn "not rebuilding shadow against PAM: $PAM_DIR/su or system-auth is missing"
+    note "   su keeps working as it is; the missing files are listed above"
 else
     note "$SU does not link libpam: shadow was built before PAM existed."
     note "   rebuilding it now (this is the step the book's Linux-PAM page asks for)"

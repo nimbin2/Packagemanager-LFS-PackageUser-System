@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.461)
+# AI-modified: Claude Opus 5.5 (1.14.471)
 # End-to-end test for lfs crosschain script generation.
 #
 # Builds a REAL (tiny) package through a REAL generated script: unpack from a
@@ -9120,16 +9120,18 @@ PY
         # does not exist".  A stub first in PATH tests whatever shape the
         # launcher has, including both of these.
         #
-        # su's own arguments are `- <user> -c <command> --`, five of them,
-        # and what follows is the argument list the launcher built.
+        # su gets `- <user> -c <one string>` (1.14.463: the socket exports,
+        # then `exec <the quoted words>`).  The stub runs that string; a
+        # browser-mini stub prints the words it was given.
         mkdir -p "$_lt/fake"
-        printf '#!/bin/bash\nshift 5\nprintf "<%%s>" "$@"\n' > "$_lt/fake/su"
-        chmod 755 "$_lt/fake/su"
+        printf '#!/bin/bash\nshift 3\nexec bash -c "$1"\n' > "$_lt/fake/su"
+        printf '#!/bin/bash\nprintf "<%%s>" "$@"\n' > "$_lt/fake/browser-mini"
+        chmod 755 "$_lt/fake/su" "$_lt/fake/browser-mini"
         # a pty turns \n into \r\n; the stub prints none, but strip it anyway
         _runl() { PATH="$_lt/fake:$PATH" bash "$_lt/bin/$1" "${@:2}" 2>/dev/null | tr -d '\r'; }
-        [ "$(_runl srch a b)" = "<browser-mini><--app-id><srch><https://s.example/r?q=a+b>" ] \
-            && [ "$(_runl srch)" = "<browser-mini><--app-id><srch><https://s.example/r>" ] \
-            && [ "$(_runl fixed extra)" = "<browser-mini><--app-id><fixed><https://fixed.example/>" ] \
+        [ "$(_runl srch a b)" = "<--app-id><srch><https://s.example/r?q=a+b>" ] \
+            && [ "$(_runl srch)" = "<--app-id><srch><https://s.example/r>" ] \
+            && [ "$(_runl fixed extra)" = "<--app-id><fixed><https://fixed.example/>" ] \
             && ok "the launcher passes {} as arguments or a search term, and nothing without {}" \
             || bad "the launcher's argument handling is wrong: $(_runl srch a b) / $(_runl srch) / $(_runl fixed extra)"
         # A MENU ENTRY HAS NO TERMINAL (1.14.295).  su fails without one and
@@ -9153,8 +9155,8 @@ PY
 )"
         _lt2="$(printf '%s\n' "$_lt2" | tail -1)"
         _rund() { PATH="$_lt/fake:$PATH" bash "$_lt2/bin/dflt" "$@" 2>/dev/null | tr -d '\r'; }
-        [ "$(_rund)" = "<browser-mini><--app-id><dflt><https://s.example/>" ] \
-            && [ "$(_rund x)" = "<browser-mini><--app-id><dflt><https://s.example/r?q=x>" ] \
+        [ "$(_rund)" = "<--app-id><dflt><https://s.example/>" ] \
+            && [ "$(_rund x)" = "<--app-id><dflt><https://s.example/r?q=x>" ] \
             && ok "with nothing typed, a {url} default page wins over cutting at the ?" \
             || bad "the {url} default page is wrong: $(_rund) / $(_rund x)"
         rm -rf "$_lt" "$_lt2"
@@ -22724,7 +22726,8 @@ PYEX
 import sys, re
 src = open(sys.argv[1]).read()
 i = src.index('_expect = e["opts"].get("expect")')
-j = src.index("_stack_mark_done(path, e[\"_key\"])", i)
+# (the call may carry a cfg checksum after the key, 1.14.462)
+j = src.index("_stack_mark_done(path, e[\"_key\"]", i)
 blk = src[i:j]
 sys.exit(0 if "_expect_ok" in blk and "not _expect_ok" in blk else 1)
 PYRC
@@ -25252,9 +25255,16 @@ RELJSON
         || _p="$_p;the kernel step refuses to run in a chroot"
     _kg="$(sed -n '/BUILDING IN A CHROOT IS FINE/,/^fi$/p' "$_k")"
     # the one stop allowed: installing over the HOST's own kernel (a shared
-    # ESP, 1.14.3xx) -- any other exit in the chroot case is the old bug
-    [ "$(printf '%s\n' "$_kg" | grep -c 'exit 1')" -le \
-      "$(printf '%s\n' "$_kg" | grep -B8 'exit 1' | grep -c 'the HOST boots from')" ] \
+    # ESP, 1.14.3xx) -- any other exit in the chroot case is the old bug.
+    # That branch asks for a name since 1.14.468 and has several exits of
+    # its own, so it is cut out whole and the REST must have none.
+    _kg_rest="$(printf '%s\n' "$_kg" | awk '
+        /THE HOST.S BOOT DIRECTORY IS NOT THIS TREE/ { skip = 1 }
+        skip && /^    fi$/ { skip = 0; next }
+        !skip')"
+    printf '%s\n' "$_kg" | grep -q 'the HOST boots from' \
+        || _p="$_p;the shared-ESP stop is gone"
+    [ "$(printf '%s\n' "$_kg_rest" | grep -c 'exit 1')" = 0 ] \
         || _p="$_p;the chroot case is still fatal"
     printf '%s' "$_kg" | grep -q 'lib/modules' \
         || _p="$_p;it does not say which paths to verify"
@@ -25437,15 +25447,28 @@ assert want, "no TOOLS line in the Makefile"
 assert got == want, ("refreshed", sorted(got), "installed", sorted(want))
 assert "lfs-kernel" in got, sorted(got)
 PYTOOLS
-# a tool with no Makefile beside it still gets a usable fallback
-python3 - "$_lfsT" "$T/nomk" <<'PYFALL' || _p="$_p;there is no fallback without a Makefile"
-import sys, os, shutil, importlib.machinery as m
-d = sys.argv[2]; os.makedirs(d, exist_ok=True)
-shutil.copy2(sys.argv[1], os.path.join(d, "lfs"))
-l = m.SourceFileLoader('lfs', os.path.join(d, "lfs")).load_module()
-assert "lfs-kernel" in l.TOOLCHAIN_SCRIPTS, l.TOOLCHAIN_SCRIPTS
-assert "packagemanager" in l.TOOLCHAIN_SCRIPTS, l.TOOLCHAIN_SCRIPTS
+# THE INSTALLED TOOL (1.14.464): /usr/bin/lfs has no Makefile beside it.  It
+# reads <prefix>/share/lfs-pkgusr/tools, which make install writes; with no
+# list either, the literal fallback -- held equal to TOOLS here, because it
+# lacked lfs-backup and `lfs run` never put lfs-backup in the chroot.
+python3 - "$_lfsT" "$T/nomk" "$_mkT" <<'PYFALL' || _p="$_p;an installed lfs does not refresh every tool make install places"
+import sys, os, re, shutil, importlib.machinery as m
+d = sys.argv[2]; shutil.rmtree(d, ignore_errors=True)
+want = None
+for line in open(sys.argv[3]):
+    if re.match(r"^TOOLS\s*:?=", line):
+        want = tuple(line.split("=", 1)[1].split()); break
+os.makedirs(os.path.join(d, "bin")); os.makedirs(os.path.join(d, "share", "lfs-pkgusr"))
+shutil.copy2(sys.argv[1], os.path.join(d, "bin", "lfs"))
+l = m.SourceFileLoader('lfs', os.path.join(d, "bin", "lfs")).load_module()
+assert set(l.TOOLCHAIN_SCRIPTS) == set(want), ("fallback", l.TOOLCHAIN_SCRIPTS, "TOOLS", want)
+with open(os.path.join(d, "share", "lfs-pkgusr", "tools"), "w") as f:
+    f.write("lfs\nlfs-only-in-the-list\n")
+l = m.SourceFileLoader('lfs2', os.path.join(d, "bin", "lfs")).load_module()
+assert "lfs-only-in-the-list" in l.TOOLCHAIN_SCRIPTS, ("list not read", l.TOOLCHAIN_SCRIPTS)
 PYFALL
+grep -qF '$(TOOLS) > $(SHAREDIR)/tools' "$_mkT" \
+    || _p="$_p;make install does not write the tool list"
 # kernel.conf must travel too: lfs-kernel refuses to run without it, so
 # refreshing the tool alone puts a command in the chroot that cannot start
 grep -q 'kernel.conf lives beside the stacks' "$_lfsT" \
@@ -26640,6 +26663,563 @@ if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
     ok "a swap file is a size, lives in its own btrfs subvolume, and comes on after mountfs"
+fi
+
+# ---- a User Notes link is not a download  (1.14.462) ------------------------ #
+# cdparanoia has no Dependencies heading, so the walk over "Additional
+# Downloads" took the wiki's User Notes link; "cdparanoia", its last part, is
+# named by an install command, so the page was fetched as ./cdparanoia --
+# and the bot-wall check refused it, failing a build that never needed it.
+_p=""
+_un="$(python3 - "$(dirname "$LFS_TOOL")/blfs" 2>&1 <<'PYUN'
+import sys, types
+m = types.ModuleType("b"); m.__file__ = sys.argv[1]
+src = open(sys.argv[1]).read().split('\nif __name__ ==')[0]
+exec(compile(src, sys.argv[1], "exec"), m.__dict__)
+print("HREF", m._is_download_href("https://wiki.linuxfromscratch.org/blfs/wiki/cdparanoia"),
+      m._is_download_href("https://www.linuxfromscratch.org/patches/blfs/13.1/x-1.patch"))
+data = {"additional_links": ["https://wiki.linuxfromscratch.org/blfs/wiki/cdparanoia",
+                             "https://example.org/cdparanoia",
+                             "https://example.org/extra-1.0.tar.xz"],
+        "build_cmds": "install -m755 cdparanoia /usr/bin\ntar xf ../extra-1.0.tar.xz",
+        "install_root_cmds": ""}
+print("KEEP", m._needed_additional_links(data, []))
+PYUN
+)"
+case "$_un" in *"HREF False True"*) ;; *) _p="$_p;the User Notes link is taken for a download: $_un" ;; esac
+case "$_un" in *"KEEP ['https://example.org/extra-1.0.tar.xz']"*) ;; *) _p="$_p;a program name in a command fetches a link of that name: $_un" ;; esac
+_bk62=""
+for _c in "${BLFS_STORE:-/usr/share/blfs}"/books/BLFS-BOOK-*nochunks.html; do [ -f "$_c" ] && _bk62="$_c" && break; done
+if [ -n "$_bk62" ]; then
+    python3 "$(dirname "$LFS_TOOL")/blfs" --book-file "$_bk62" sources cdparanoia 2>/dev/null \
+        | grep -q 'wiki.linuxfromscratch' && _p="$_p;the book's cdparanoia still lists the wiki page as a source"
+fi
+# and the web-page check is for what cannot be a web page
+_hh="$T/htmlname"; rm -rf "$_hh"; mkdir -p "$_hh"
+printf '<!DOCTYPE html><html>' > "$_hh/cdparanoia"
+printf '<!DOCTYPE html><html>' > "$_hh/x-1.0.tar.gz"
+_hn="$( eval "$(sed -n '/^_pp_is_html()/,/^}/p' "$PHASES_LIB")"
+        _pp_is_html "$_hh/cdparanoia" && echo PAGE-REFUSED
+        _pp_is_html "$_hh/x-1.0.tar.gz" && echo TARBALL-CAUGHT )"
+case "$_hn" in *PAGE-REFUSED*) _p="$_p;a file with no archive name is refused for being HTML" ;; esac
+case "$_hn" in *TARBALL-CAUGHT*) ;; *) _p="$_p;an HTML tarball is no longer caught" ;; esac
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "User Notes links are not downloads; only an archive or patch is refused for being HTML"
+fi
+
+# ---- a cfg step is done for the script that ran  (1.14.462) ----------------- #
+# `cfg mytools  done (stack cache)` for ever: a new microphone script never
+# reached /usr/sbin.  The cache keeps the md5 of the step's files now.
+_p=""
+_cs="$T/cfgsum"; rm -rf "$_cs"; mkdir -p "$_cs/st" "$_cs/cstep"
+printf '#!/bin/bash\necho v1 >> %s/log\n' "$_cs" > "$_cs/cstep.sh"; chmod +x "$_cs/cstep.sh"
+echo one > "$_cs/cstep/payload"
+printf 'cfg    cstep\n' > "$_cs/cs.stack"
+_kgt2="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_csrun() { ( cd "$_cs" && LFS_PKGUSR_DIR="$_cs/st" PATH="$_kgt2:$PATH" timeout 120 \
+             python3 "$_kgt2/packagemanager" stack "$_cs/cs.stack" --run --yes >/dev/null 2>&1 ); }
+if [ "$(id -u)" = 0 ]; then
+    _csrun; _csrun
+    [ "$(grep -c . "$_cs/log" 2>/dev/null)" = 1 ] || _p="$_p;an unchanged cfg step runs again"
+    echo two > "$_cs/cstep/payload"; _csrun
+    [ "$(grep -c . "$_cs/log" 2>/dev/null)" = 2 ] || _p="$_p;a cfg step whose directory changed is not run again"
+    _csrun
+    [ "$(grep -c . "$_cs/log" 2>/dev/null)" = 2 ] || _p="$_p;the re-run is not recorded"
+fi
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a cfg step runs again when its script or its directory changed, and only then"
+fi
+
+# ---- the chroot banner says what is in the tree  (1.14.462) ----------------- #
+_p=""
+_cb="$(sed -n '/print(f"# entering chroot at {lfs}/,/SAY that this is the chroot/p' "$LFS_TOOL")"
+printf '%s' "$_cb" | grep -q 'Python and packagemanager are in here' \
+    || _p="$_p;a tree with packagemanager is still told there is no Python"
+printf '%s' "$_cb" | grep -q '_py = any(os.access' \
+    || _p="$_p;the banner does not look for python3 in the tree"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "the chroot banner says what the tree has"
+fi
+
+# ---- an app account gets the sockets its list names  (1.14.463) ------------ #
+# Every shared account was in the one runtime group: a "slim" browser reached
+# pipewire -- playback, the microphone -- like a "full" one.  Each socket has
+# its own group now, and the account joins the ones its list names.
+_p=""
+_ac="$(PKGUSR_CONFIG=/dev/null python3 - "$(dirname "$LFS_TOOL")/packagemanager" 2>&1 <<'PYAC'
+import sys, types, argparse
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+log = []
+m._run = lambda c, *a, **k: log.append(" ".join(c)) or True
+m._create_collector_group = lambda g: True
+m.collector_prefix = lambda: "x_"
+m._xdg_runtime_dir_of = lambda u: None
+m.printInfo = m.printWarning = m.printError = lambda *a, **k: None
+class G:
+    def __init__(s, n, mem): s.gr_name, s.gr_mem = n, mem
+fake = types.ModuleType("grp")
+fake.getgrall = lambda: [G("x_share-audio", ["u_a"]), G("audio", ["u_a"]), G("video", ["u_a"])]
+sys.modules["grp"] = fake
+P = m._parse_access
+print("PARSE", P("slim") == ["display"], P("full") == ["display", "audio", "camera"],
+      P("none") == [], P("display, audio") == ["display", "audio"], P("bogus") is None)
+m._join_xdg_runtime_group("me", "u_a", ["display"], keep=["video"])
+print("SLIM", "usermod -a -G x_share-display u_a" in log,
+      "usermod -a -G x_share-audio me" in log,
+      "gpasswd -d u_a x_share-audio" in log, "gpasswd -d u_a audio" in log,
+      "gpasswd -d u_a video" not in log,
+      not any(c.startswith("usermod -a -G x_share-audio u_a") for c in log))
+del log[:]
+m._join_xdg_runtime_group("me", "u_b", ["display", "audio"])
+print("AUDIO", "usermod -a -G x_share-audio u_b" in log, "usermod -a -G audio u_b" in log,
+      "usermod -a -G video u_b" not in log)
+del log[:]
+m._leave_session_groups("u_a")
+print("NONE", sorted(c.split()[-1] for c in log) == ["audio", "video", "x_share-audio"])
+a = argparse.Namespace(access=None, shared_slim=False, shared_full=True, shared=False, groups="")
+m._resolve_shared_level(a)
+print("FULL", a.access_list == ["display", "audio", "camera"], a.shared, a.groups == "")
+a = argparse.Namespace(access="none", shared_slim=False, shared_full=False, shared=False, groups="")
+m._resolve_shared_level(a)
+print("NOACC", a.access_list == [], a.shared is False)
+PYAC
+)"
+case "$_ac" in *"PARSE True True True True True"*) ;; *) _p="$_p;--access is not parsed into display/audio/camera: $_ac" ;; esac
+case "$_ac" in *"SLIM True True True True True True"*) ;; *) _p="$_p;a display-only account keeps audio or loses a --groups group: $_ac" ;; esac
+case "$_ac" in *"AUDIO True True True"*) ;; *) _p="$_p;audio access does not give the audio socket group: $_ac" ;; esac
+case "$_ac" in *"NONE True"*) ;; *) _p="$_p;share = no does not take an account out of the session: $_ac" ;; esac
+case "$_ac" in *"FULL True True True"*) ;; *) _p="$_p;--shared-full is not display,audio,camera: $_ac" ;; esac
+case "$_ac" in *"NOACC True True"*) ;; *) _p="$_p;--access none still shares: $_ac" ;; esac
+_aus="$(dirname "$LFS_TOOL")/stacks/app-users.sh"
+for _w in 'chmod 0710 "\$d"' 'chgrp "\$gd" "\$s"' 'chgrp "\$ga" "\$d/pipewire-0"' 'chgrp "\$ga" "\$d/pulse"'; do
+    grep -qF -- "$_w" "$_aus" || _p="$_p;xdg-runtime-share lacks: $_w"
+done
+grep -q 'pipewire-0-manager' "$_aus" && grep -qF 'chgrp "$ga" "$d/pipewire-0-manager"' "$_aus" \
+    && _p="$_p;pipewire's manager socket is shared"
+grep -q -- '--access "${A_SHARE\[$name\]:-none}"' "$_aus" || _p="$_p;app-users.sh does not pass the access list"
+_skl="$(dirname "$LFS_TOOL")/skel-u_xdg/.bash_profile"
+grep -qF 'XDG_RUNTIME_DIR="/tmp/runtime-$(id -un)"' "$_skl" || _p="$_p;an app account still uses the main user's runtime dir"
+bash -n "$_skl" 2>/dev/null || _p="$_p;the app-account profile does not parse"
+grep -q 'sess_groups' "$(dirname "$LFS_TOOL")/packagemanager" || _p="$_p;user purge leaves the socket groups"
+grep -q 'setsid xdg-runtime-share' "$(dirname "$LFS_TOOL")/stacks/sway-session.sh" \
+    || _p="$_p;audio-start does not give its new sockets their group"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "an app account reaches the display, audio or camera its list names, and nothing else"
+fi
+
+# ---- a file you name is handed over, not pointed at  (1.14.463) ------------ #
+# `browser-mini Documents/page.html` failed: the account cannot read your
+# home.  The launcher copies the file to /tmp/open-<account>/ and passes it.
+_p=""
+_fh="$T/fhand"; rm -rf "$_fh"; mkdir -p "$_fh/fake" "$_fh/rt" "$_fh/docs"
+_fhl="$(PKGUSR_CONFIG=/dev/null python3 - "$(dirname "$LFS_TOOL")/packagemanager" "$_fh" <<'PY' 2>/dev/null
+import types, sys
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+h = sys.argv[2]; m._run = lambda c: True; m._home_of = lambda u: h; m._app_home = lambda u: "/home/x/" + u
+m.printInfo = m.printWarning = lambda *a, **k: None
+m._write_launcher("me", "u_t463", "browser-mini {}", "bm")
+m._write_launcher("me", "u_t463s", "browser-mini https://s.example/r?q={}", "sr")
+PY
+)"
+printf '#!/bin/bash\nshift 3\nexec bash -c "$1"\n' > "$_fh/fake/su"
+printf '#!/bin/bash\nprintf "%%s|%%s|%%s\\n" "$WAYLAND_DISPLAY" "${PIPEWIRE_REMOTE:-none}" "${PULSE_SERVER:-none}"\nprintf "<%%s>" "$@"\n' > "$_fh/fake/browser-mini"
+printf '#!/bin/bash\nexit 0\n' > "$_fh/fake/chgrp"
+chmod 755 "$_fh/fake/"*
+echo '<p>mine</p>' > "$_fh/docs/page.html"
+python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])" "$_fh/rt/pipewire-0" 2>/dev/null
+rm -rf /tmp/open-u_t463 /tmp/open-u_t463s
+if [ -f "$_fh/bin/bm" ]; then
+    _fo="$(cd "$_fh" && PATH="$_fh/fake:$PATH" XDG_RUNTIME_DIR="$_fh/rt" WAYLAND_DISPLAY=wayland-1 \
+           bash "$_fh/bin/bm" docs/page.html 2>/dev/null | tr -d '\r')"
+    _fc="$(printf '%s' "$_fo" | sed -n 's/.*<\(\/tmp\/open-u_t463\/[^>]*\/page\.html\)>.*/\1/p')"
+    [ -n "$_fc" ] && cmp -s "$_fc" "$_fh/docs/page.html" || _p="$_p;the file is not handed over as a copy: $_fo"
+    [ -n "$_fc" ] && [ "$(stat -c %a "$(dirname "$_fc")")" = 2750 ] || _p="$_p;the hand-over directory is not 2750"
+    [ -n "$_fc" ] && [ "$(( $(stat -c %a "$_fc") % 10 ))" = 0 ] || _p="$_p;the copy is readable by others"
+    case "$_fo" in "$_fh/rt/wayland-1|$_fh/rt/pipewire-0|none"*) ;;
+        *) _p="$_p;the sockets are not passed by absolute path (or a missing one is): $_fo" ;; esac
+    _so="$(cd "$_fh" && PATH="$_fh/fake:$PATH" XDG_RUNTIME_DIR="$_fh/rt" bash "$_fh/bin/sr" docs/page.html 2>/dev/null | tr -d '\r')"
+    case "$_so" in *"q=docs%2Fpage.html"*) ;; *) _p="$_p;a search launcher's word is not the search term: $_so" ;; esac
+    [ -e /tmp/open-u_t463s ] && _p="$_p;a search launcher copies files it was never meant to open"
+else
+    _p="$_p;the launchers could not be generated"
+fi
+rm -rf /tmp/open-u_t463 /tmp/open-u_t463s "$_fh"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a file given to a {} launcher is opened from a copy the account can read"
+fi
+
+# ---- system.stack: the whole machine in one run  (1.14.463) ---------------- #
+_p=""
+_ss="$(PKGUSR_CONFIG=/dev/null python3 - "$(dirname "$LFS_TOOL")" 2>&1 <<'PYSS'
+import sys, types, collections, os
+d = sys.argv[1]
+m = types.ModuleType("pm"); exec(compile(open(d + "/packagemanager").read(), "pm", "exec"), m.__dict__)
+m.STACK_DIR = d + "/stacks"
+e = m._parse_stack_file(d + "/stacks/system.stack")
+tg = [x["kind"] + ":" + x["target"] for x in e if x["kind"] != "avoid"]
+dup = [k for k, v in collections.Counter(tg).items() if v > 1]
+cfg = [x["target"] for x in e if x["kind"] == "cfg"]
+pos = {k: i for i, k in enumerate(tg)}
+inc = [l.split()[1] for l in open(d + "/stacks/system.stack") if l.startswith("include ")]
+want = {os.path.basename(f)[:-6] for f in os.listdir(d + "/stacks") if f.endswith(".stack")}
+want -= {"system", "wayland", "media"}           # wayland and media come with sway
+print("DUP", dup)
+print("MISS", sorted(want - set(inc)))
+print("ORDER", pos.get("git:browser", 1e9) < pos.get("cfg:app-users", -1),
+      pos.get("cfg:sway-session", 1e9) < pos.get("cfg:app-users", -1))
+PYSS
+)"
+case "$_ss" in *"DUP []"*) ;; *) _p="$_p;system.stack builds an entry twice: $_ss" ;; esac
+case "$_ss" in *"MISS []"*) ;; *) _p="$_p;system.stack leaves out a stack: $_ss" ;; esac
+case "$_ss" in *"ORDER True True"*) ;; *) _p="$_p;the app accounts come before the programs they launch: $_ss" ;; esac
+grep -q '^# stack-version:' "$(dirname "$LFS_TOOL")/stacks/system.stack" || _p="$_p;system.stack has no stack-version line"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "system.stack includes every stack once, accounts after the programs"
+fi
+
+# ---- the backup carries what a new machine needs  (1.14.463) --------------- #
+_p=""
+_bc="$(dirname "$LFS_TOOL")/backup.conf"
+for _w in /etc/sysconfig/audio '/etc/sysconfig/ifconfig.*' '/etc/pkgusr/stacks/*.conf' \
+          /etc/pkgusr/kernel-configs /usr/src/lfs-pkgusr/groups/collector-groups.export /etc/acpi/lid.sh; do
+    grep -qxF -- "$_w" "$_bc" || _p="$_p;backup.conf does not carry $_w"
+done
+_bl="$(dirname "$LFS_TOOL")/lfs-backup"
+sed -n '/^do_create()/,/^}/p' "$_bl" | grep -q 'lfs-helper export-groups' \
+    || _p="$_p;lfs-backup create does not refresh the collector-group export"
+_br="$T/bkroot"; rm -rf "$_br"; mkdir -p "$_br/etc/sysconfig" "$_br/etc/pkgusr/stacks"
+echo x > "$_br/etc/sysconfig/ifconfig.eth0"; echo y > "$_br/etc/pkgusr/stacks/net-wifi.conf"
+_bo="$(LFS_BACKUP_CONF="$_bc" LFS_BACKUP_ROOT="$_br" PKGUSR_SYS_MAIN_USER=root bash "$_bl" list 2>/dev/null)"
+case "$_bo" in *ifconfig.eth0*) ;; *) _p="$_p;any interface's ifconfig is not found: $(printf '%s' "$_bo" | grep ifconfig)" ;; esac
+case "$_bo" in *net-wifi.conf*) ;; *) _p="$_p;the stack .conf files are not found" ;; esac
+rm -rf "$_br"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "lfs-backup carries the build answers, every stack .conf and a fresh group export"
+fi
+
+# ---- a restore that waits, and never hands a config to a package  (1.14.465) #
+# The first real restore in a chroot: rc.iptables came back as p_dbus's (the
+# old system had it so), /usr/share/vim/vim92 would have been created before
+# vim was built, and 948 lines said "no main user here" one file at a time.
+_p=""
+_bk="$(dirname "$LFS_TOOL")/lfs-backup"
+if [ -f "$_bk" ] && [ "$(id -u)" = 0 ]; then
+    _B="$T/bk465"; rm -rf "$_B"
+    mkdir -p "$_B/old/etc/rc.d" "$_B/old/usr/share/vim/vim92/colors" "$_B/old/home/u1/.vim/x" \
+             "$_B/new/etc/rc.d" "$_B/new/etc/pkgusr" "$_B/new/root"
+    printf 'root:x:0:0::/root:/bin/bash\nu1:x:1500:1500::/home/u1:/bin/bash\np_dbus:x:2001:2001:package dbus:/usr/src/dbus:/bin/bash\n' > "$_B/old/etc/passwd"
+    printf 'root:x:0:\nu1:x:1500:\np_dbus:x:2001:\n' > "$_B/old/etc/group"
+    printf 'root:x:0:0::/root:/bin/bash\np_dbus:x:3001:3001:package dbus:/usr/src/dbus:/bin/bash\n' > "$_B/new/etc/passwd"
+    printf 'root:x:0:\ninstall:x:9:p_dbus\np_dbus:x:3001:\n' > "$_B/new/etc/group"
+    echo 'iptables -F' > "$_B/old/etc/rc.d/rc.iptables"; chown 2001:2001 "$_B/old/etc/rc.d/rc.iptables"; chmod 700 "$_B/old/etc/rc.d/rc.iptables"
+    echo 'hi Normal' > "$_B/old/usr/share/vim/vim92/colors/restored.vim"
+    for _i in 1 2 3; do echo "$_i" > "$_B/old/home/u1/.vim/x/f$_i.vim"; done
+    chown -R 1500:1500 "$_B/old/home/u1"
+    mkdir -p "$_B/old/etc/pkgusr/kernel-configs"; echo 'CONFIG_X=y' > "$_B/old/etc/pkgusr/kernel-configs/p14s"
+    printf '[user]\n~/.vim\n[system]\n/etc/rc.d/rc.iptables\n/usr/share/vim/vim92/colors/restored.vim\n/etc/pkgusr/kernel-configs\n' > "$_B/conf"
+    PKGUSR_SYS_MAIN_USER=u1 LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/old" \
+        bash "$_bk" create --run "$_B/a.tgz" >/dev/null 2>&1 || _p="$_p;create failed"
+    _out="$(env -u PKGUSR_SYS_MAIN_USER LFS_BACKUP_ROOT="$_B/new" bash "$_bk" restore "$_B/a.tgz" --run 2>&1)"
+    [ "$(stat -c %U:%G "$_B/new/etc/rc.d/rc.iptables" 2>/dev/null)" = root:root ] \
+        || _p="$_p;a config file was restored as a package account's: $(stat -c %U:%G "$_B/new/etc/rc.d/rc.iptables" 2>&1)"
+    [ ! -e "$_B/new/usr/share/vim" ] || _p="$_p;restore created a directory a package makes"
+    [ -f "$_B/new/etc/pkgusr/kernel-configs/p14s" ] \
+        || _p="$_p;restore waits for /etc/pkgusr/kernel-configs, which no package makes (1.14.468)"
+    printf '%s' "$_out" | grep -q 'waiting for their directory: 1' \
+        && printf '%s' "$_out" | grep -q '/usr/share/vim/vim92/colors/' \
+        || _p="$_p;a file without its directory is not reported by directory"
+    printf '%s' "$_out" | grep -q 'waiting for the main user: 3 file' \
+        || _p="$_p;the files waiting for the main user are not counted in one line"
+    [ "$(printf '%s' "$_out" | grep -c 'no main user here')" = 0 ] \
+        || _p="$_p;each file waiting for the main user still gets its own line"
+    # the interview's main_user, before pkgusr-system.sh exists
+    printf 'bob:x:1700:1700::/home/bob:/bin/bash\n' >> "$_B/new/etc/passwd"
+    printf 'bob:x:1700:\n' >> "$_B/new/etc/group"; mkdir -p "$_B/new/home/bob"; chown 1700:1700 "$_B/new/home/bob"
+    printf 'pkgusr_prefix=p_\nmain_user=bob\n' > "$_B/new/etc/pkgusr/packagemanager.conf"
+    _o2="$(env -u PKGUSR_SYS_MAIN_USER LFS_BACKUP_ROOT="$_B/new" bash "$_bk" restore "$_B/a.tgz" --run 2>&1)"
+    [ -f "$_B/new/home/bob/.vim/x/f2.vim" ] \
+        || _p="$_p;the main user from packagemanager.conf is not used: $(printf '%s' "$_o2" | head -1)"
+    printf '%s' "$_o2" | grep -q 'identical, left alone: 2' || _p="$_p;a second restore does not leave the first run's files alone"
+    rm -rf "$_B"
+fi
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "restore gives config files to root, waits for directories and the main user, and says so once"
+fi
+
+# ---- setup-system: one command after the build, and it resumes  (1.14.466) #
+# "too complicated, i need one propper command."  The order is the test: the
+# kernel before the stacks, restore before and after them, and a stop at a
+# failing step that the same command carries on from, skipping what is done.
+_p=""
+if [ "$(id -u)" = 0 ]; then
+    _S="$T/ss466"; rm -rf "$_S"; mkdir -p "$_S/state/progress" "$_S/state/scripts" "$_S/etc/pkgusr" "$_S/bin"
+    printf 'a\nb\n' > "$_S/state/progress/steporder"
+    printf 'a\nb\ninit-accounts\n' > "$_S/state/progress/steps-built"
+    printf 'root:$6$x:1::::::\n' > "$_S/etc/shadow"
+    printf 'main_user=root\n' > "$_S/etc/pkgusr/packagemanager.conf"
+    : > "$_S/a.tgz"
+    cat > "$_S/bin/packagemanager" <<'STUB'
+#!/bin/bash
+d="$(dirname "$0")/.."
+case "$*" in
+    bootstrap)  if [ -e "$d/boot-done" ]; then for i in 1 2 3 4 5 6; do echo "  ok  $i. x"; done
+                else echo "  --  1. x"; fi ;;
+    "bootstrap --run --yes") echo "pm bootstrap" >> "$d/log"; touch "$d/boot-done" ;;
+    "stack system --run --yes -k") echo "pm stack" >> "$d/log"; exit "$(cat "$d/stack-rc" 2>/dev/null || echo 0)" ;;
+    *) echo "pm ?? $*" >> "$d/log" ;;
+esac
+STUB
+    cat > "$_S/bin/lfs-kernel" <<'STUB'
+#!/bin/bash
+d="$(dirname "$0")/.."
+case "$1" in verify) [ -e "$d/k-done" ] ;; --run) echo "kernel" >> "$d/log"; touch "$d/k-done" ;; esac
+STUB
+    printf '#!/bin/bash\nm=""; case "$*" in *--missing-only*) m=" missing-only" ;; esac\necho "backup $1$m" >> "$(dirname "$0")/../log"\n' > "$_S/bin/lfs-backup"
+    chmod +x "$_S/bin/"*
+    _ssr() { PATH="$_S/bin:$PATH" LFS_PKGUSR_DIR="$_S/state" LFS_ETC="$_S/etc" LFS_PKGUSR_ETC="$_S/etc/pkgusr" \
+             bash "$(dirname "$LFS_TOOL")/lfs-helper" setup-system "$_S/a.tgz" "$@" < /dev/null 2>&1; }
+    _o0="$(_ssr)"
+    [ ! -e "$_S/log" ] || _p="$_p;the dry run ran something: $(tr '\n' ' ' < "$_S/log")"
+    printf '%s' "$_o0" | grep -q 'lfs-helper setup-system .*--run' || _p="$_p;the dry run does not say how to run it"
+    echo 1 > "$_S/stack-rc"
+    _o1="$(_ssr --run)"; _r1=$?
+    [ "$(tr '\n' ' ' < "$_S/log")" = "backup restore pm bootstrap kernel pm stack " ] \
+        || _p="$_p;the steps do not run in order (restore, bootstrap, kernel, stacks): $(tr '\n' ' ' < "$_S/log")"
+    [ "$_r1" != 0 ] && printf '%s' "$_o1" | grep -q 'stopped at step 7' \
+        || _p="$_p;a failing stack does not stop with the step named (rc $_r1)"
+    printf '%s' "$_o1" | grep -q 'no terminal: merge later' || _p="$_p;merge without a terminal is not deferred"
+    : > "$_S/log"; echo 0 > "$_S/stack-rc"
+    _o2="$(_ssr --run)"; _r2=$?
+    [ "$(tr '\n' ' ' < "$_S/log")" = "backup restore pm stack backup restore missing-only " ] \
+        || _p="$_p;the second run redoes finished steps or skips the second restore: $(tr '\n' ' ' < "$_S/log")"
+    [ "$_r2" = 0 ] && printf '%s' "$_o2" | grep -q 'Your system is set up' || _p="$_p;a complete run does not end cleanly (rc $_r2)"
+    # merged once (with a terminal) = decided: the next run does not offer
+    # every .new again (1.14.470: kernel.conf's ESP came back as the host's)
+    md5sum < "$_S/a.tgz" | cut -d' ' -f1 > "$_S/state/progress/setup-system.merged"
+    : > "$_S/log"; _ssr --run >/dev/null
+    [ "$(tr '\n' ' ' < "$_S/log")" = "pm stack backup restore missing-only " ] \
+        || _p="$_p;a merged archive is restored and merged again: $(tr '\n' ' ' < "$_S/log")"
+    bash "$(dirname "$LFS_TOOL")/lfs-helper" --help 2>&1 | grep -q 'setup-system' || _p="$_p;setup-system is not in the help"
+    bash "$(dirname "$LFS_TOOL")/lfs-helper" setup-system -h 2>&1 | grep -q 'fstab -- keep the live one' \
+        || _p="$_p;setup-system -h does not explain the merge"
+    rm -rf "$_S"
+fi
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "setup-system runs the steps in order, stops at a failure and resumes past what is done"
+fi
+
+# ---- merge: "a" takes the backup for all the rest  (1.14.467) -------------- #
+# Three dotfiles asked one by one is fine; thirty is not.  `a` takes this
+# one and every later one -- but fstab and the account databases are still
+# shown and asked: an old fstab names the old disk.
+_p=""
+_bk="$(dirname "$LFS_TOOL")/lfs-backup"
+if [ -f "$_bk" ] && [ "$(id -u)" = 0 ]; then
+    _B="$T/bk467"; rm -rf "$_B"
+    for _t in old new; do
+        mkdir -p "$_B/$_t/etc/pkgusr" "$_B/$_t/home/bob" "$_B/$_t/root"
+        printf 'root:x:0:0::/root:/bin/bash\nbob:x:1700:1700::/home/bob:/bin/bash\n' > "$_B/$_t/etc/passwd"
+        printf 'root:x:0:\nbob:x:1700:\n' > "$_B/$_t/etc/group"
+        printf 'main_user=bob\n' > "$_B/$_t/etc/pkgusr/packagemanager.conf"
+        for _f in .a .b .c; do echo "$_t $_f" > "$_B/$_t/home/bob/$_f"; done
+        echo "$_t fstab" > "$_B/$_t/etc/fstab"
+    done
+    echo "bob:x:1700:extra" >> "$_B/old/etc/group"
+    chown -R 1700:1700 "$_B/old/home/bob" "$_B/new/home/bob"
+    printf '[user]\n~/.a\n[system]\n/etc/fstab\n[user:more]\n~/.b\n[system:accounts]\n/etc/group\n[user:last]\n~/.c\n' > "$_B/conf"
+    LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/old" bash "$_bk" create --run "$_B/m.tgz" >/dev/null 2>&1 \
+        || _p="$_p;create failed"
+    LFS_BACKUP_ROOT="$_B/new" bash "$_bk" restore "$_B/m.tgz" --run >/dev/null 2>&1
+    _mo="$(printf 'a\ns\ns\n' | LFS_BACKUP_ROOT="$_B/new" setsid bash "$_bk" merge "$_B/m.tgz" 2>&1)"
+    for _f in .a .b .c; do
+        grep -qx "old $_f" "$_B/new/home/bob/$_f" && [ ! -e "$_B/new/home/bob/$_f.new" ] \
+            || _p="$_p;a did not take the backup for ~/$_f"
+    done
+    grep -qx "new fstab" "$_B/new/etc/fstab" && [ -e "$_B/new/etc/fstab.new" ] \
+        || _p="$_p;a took an old fstab without asking"
+    [ -e "$_B/new/etc/group.new" ] && ! grep -q extra "$_B/new/etc/group" \
+        || _p="$_p;a took an account database whole"
+    printf '%s' "$_mo" | grep -q 'took backup: 3' || _p="$_p;the merge summary does not count the bulk takes: $(printf '%s' "$_mo" | tail -1)"
+    # a second pass only adds (1.14.470): a file changed after the merge,
+    # and the ones still waiting as .new, do not come back
+    echo "changed after the merge" > "$_B/new/home/bob/.a"; rm -f "$_B/new/home/bob/.c"
+    _m2="$(LFS_BACKUP_ROOT="$_B/new" bash "$_bk" restore "$_B/m.tgz" --run --missing-only 2>&1)"
+    [ ! -e "$_B/new/home/bob/.a.new" ] && grep -qx "changed after the merge" "$_B/new/home/bob/.a" \
+        || _p="$_p;--missing-only offers a merged file again"
+    grep -qx "old .c" "$_B/new/home/bob/.c" || _p="$_p;--missing-only does not create a missing file"
+    printf '%s' "$_m2" | grep -q 'differ, left alone (--missing-only: merged before): 3' \
+        || _p="$_p;--missing-only does not count what it left: $(printf '%s' "$_m2" | grep -i differ)"
+    rm -rf "$_B"
+fi
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "merge a takes the backup for all the rest, and still asks for fstab and the account databases"
+fi
+
+# ---- the kernel of a new system: its own ESP directory and boot entry  (1.14.468)
+# The chroot stopped at "ESP=/boot/efi/EFI/NimGnu is the HOST's directory"
+# with an edit to make and a boot entry to invent.  Now it asks for a name,
+# and writes refind_linux.conf beside the new kernel from THIS tree's fstab.
+_p=""
+_lk="$(dirname "$LFS_TOOL")/lfs-kernel"
+_K="$T/k468"; rm -rf "$_K"; mkdir -p "$_K/esp/EFI/NimGnu" "$_K/esp/EFI/refind" "$_K/esp/EFI/LFS"
+: > "$_K/esp/EFI/NimGnu/vmlinuz"
+eval "$(_slice_fn "$_lk" _esp_name_bad)"
+eval "$(_slice_fn "$_lk" _root_options)"
+eval "$(_slice_fn "$_lk" _write_refind_linux_conf)"
+if type _esp_name_bad >/dev/null 2>&1 && type _write_refind_linux_conf >/dev/null 2>&1; then
+    _esp_name_bad "$_K/esp/EFI" NimGnu >/dev/null || _p="$_p;the host's kernel directory is accepted as a name"
+    _esp_name_bad "$_K/esp/EFI" "my lfs" >/dev/null || _p="$_p;a name with a space is accepted"
+    _esp_name_bad "$_K/esp/EFI" LFS >/dev/null && _p="$_p;an empty directory is refused"
+    _esp_name_bad "$_K/esp/EFI" NewOne >/dev/null && _p="$_p;a fresh name is refused"
+    printf '# fstab\nUUID=aaaa-1  /  btrfs  rw,noatime,subvol=@lfs  0 1\nUUID=bbbb  /boot/efi  vfat  noauto  0 2\n' > "$_K/fstab"
+    [ "$(_root_options "$_K/fstab")" = "root=UUID=aaaa-1 ro rootfstype=btrfs rootflags=subvol=@lfs" ] \
+        || _p="$_p;btrfs root options: $(_root_options "$_K/fstab")"
+    printf '/dev/nvme0n1p5 / ext4 defaults 1 1\n' > "$_K/fstab2"
+    [ "$(_root_options "$_K/fstab2")" = "root=/dev/nvme0n1p5 ro rootfstype=ext4" ] \
+        || _p="$_p;ext4 root options: $(_root_options "$_K/fstab2")"
+    _write_refind_linux_conf "$_K/esp/EFI/LFS" "$_K/fstab" >/dev/null \
+        && grep -q '^"Boot this system" *"root=UUID=aaaa-1 ro rootfstype=btrfs rootflags=subvol=@lfs"$' "$_K/esp/EFI/LFS/refind_linux.conf" \
+        || _p="$_p;refind_linux.conf is not written from the fstab"
+    echo keep > "$_K/esp/EFI/LFS/refind_linux.conf"
+    _write_refind_linux_conf "$_K/esp/EFI/LFS" "$_K/fstab" >/dev/null
+    grep -qx keep "$_K/esp/EFI/LFS/refind_linux.conf" || _p="$_p;an existing refind_linux.conf is overwritten"
+    printf '# none\n' > "$_K/fstab3"
+    _write_refind_linux_conf "$_K/esp/EFI/NimGnu" "$_K/fstab3" >/dev/null && _p="$_p;an entry is written with no root to name"
+else
+    _p="$_p;the ESP name and boot entry helpers are missing"
+fi
+grep -q 'Name for this system' "$_lk" || _p="$_p;the shared-ESP stop does not ask for a name"
+rm -rf "$_K"
+# the banner after a finished build points at setup-system
+_lfsb="$(dirname "$LFS_TOOL")/lfs"
+grep -q 'NEXT: lfs-helper setup-system --run' "$_lfsb" && grep -q '_lfs_build_complete(lfs)' "$_lfsb" \
+    || _p="$_p;the chroot banner does not name setup-system after the build"
+# restore makes directories in /etc/pkgusr (ours), waits for a package's
+grep -q 'own_tree "\${target#\$ROOT}"' "$(dirname "$LFS_TOOL")/lfs-backup" \
+    || _p="$_p;restore still waits for /etc/pkgusr/kernel-configs"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a new system's kernel gets its own ESP directory and a refind_linux.conf from its fstab"
+fi
+
+# ---- a SysV-only page comes from the SysV book  (1.14.469) ----------------- #
+# `stack system` refused the whole plan: dhcpcd is NOT IN BOOK -- the build
+# book is the systemd one, which has no dhcpcd (networkd does DHCP).  This
+# system is SysV; where the svn book has the page, the entry reads svn.
+_p=""
+_as="$T/autosvn"; rm -rf "$_as"; mkdir -p "$_as"
+printf 'book   dbus\nbook   dhcpcd\nbook   nosuchpage\n' > "$_as/t.stack"
+_aso="$(PKGUSR_CONFIG=/dev/null LFS_PKGUSR_DIR="$_as/state" python3 - "$pm_src" "$_as/t.stack" 2>&1 <<'PYAS'
+import sys, types, os
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+m.book_version = lambda a: {"dbus": "1.16.2"}.get(a)
+# BY FILE, as the real lookup is (1.14.470): a stub keyed "svn" passed
+# while the code asked the default book twice
+svn = os.path.join(os.path.dirname(sys.argv[2]), "svn-combined-nochunks.html")
+open(svn, "w").close()
+m._book_path_for = lambda sel, refresh=False: svn if sel == "svn" else None
+m._versions_for = lambda b: {"dhcpcd": "dhcpcd-10.5.2"} if b == svn else {}
+m.installed_version = lambda *a, **k: None
+sys.argv = ["packagemanager", "stack", sys.argv[2]]
+try:
+    m.main()
+except SystemExit as x:
+    print("EXIT", x.code)
+print("ENV", os.environ.get("PM_STACK_BOOKS"))
+print("MAP", m._stack_book_map().get("dhcpcd"))
+PYAS
+)"
+case "$_aso" in *"ENV dhcpcd=svn"*) ;; *) _p="$_p;the installs the run starts are not told to read svn for dhcpcd" ;; esac
+case "$_aso" in *"MAP svn"*) ;; *) _p="$_p;dhcpcd does not read the svn book in this run" ;; esac
+case "$_aso" in *"from the svn (SysV) book"*"no page for: dhcpcd-10.5.2"*) ;; *) _p="$_p;the switch to the svn book is not said" ;; esac
+# offline, `blfs path svn` is the cached book -- it died on bytes vs str,
+# and every caller read that as "no svn book on disk" (1.14.470)
+_bst="$_as/store"; mkdir -p "$_bst/books"; echo '<html></html>' > "$_bst/books/svn-combined-nochunks.html"
+_bpo="$(BLFS_STORE="$_bst" python3 - "$(dirname "$LFS_TOOL")/blfs" 2>&1 <<'PYBP'
+import sys, types
+m = types.ModuleType("blfs"); m.__file__ = sys.argv[1]
+src = open(sys.argv[1]).read().replace("\nif __name__ == \"__main__\":", "\nif False:")
+exec(compile(src, sys.argv[1], "exec"), m.__dict__)
+m.discover_dir = lambda sel, listing=False: {"selector": sel, "url": None,
+    "filename": "svn-combined-nochunks.html", "version": "svn", "init": "sysv", "archive": False}
+print("PATH", m.ensure_book("svn", quiet=True))
+PYBP
+)"
+case "$_bpo" in *"PATH $_bst/books/svn-combined-nochunks.html"*) ;; *) _p="$_p;offline, blfs does not find the cached svn book: $(printf '%s' "$_bpo" | tail -1)" ;; esac
+case "$_aso" in *"not in the book: nosuchpage"*) ;; *) _p="$_p;a page neither book has is no longer reported" ;; esac
+printf '%s' "$_aso" | grep -q 'not in the book: .*dhcpcd' && _p="$_p;dhcpcd is still NOT IN BOOK"
+rm -rf "$_as"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a page only the SysV book has is read from the svn book, the rest still reported"
+fi
+
+# ---- su refused root: the pam file, not the packages  (1.14.471) ----------- #
+# After the services stack, every build failed "su: Authentication failure"
+# (fcron, blfs-bootscripts, poppler): su linked to PAM, /etc/pam.d/su gone,
+# PAM fell back to `other` and denied root.  shadow-pam stayed "done" because
+# its expect= did not name su, and its repair ran the configure phase
+# through the very su that was broken.
+_p=""
+_sp="$(dirname "$LFS_TOOL")/stacks/shadow-pam.sh"
+_sv="$(dirname "$LFS_TOOL")/stacks/services.stack"
+grep -q "ldd /usr/bin/su 2>/dev/null | grep -q libpam || test -f /etc/pam.d/su" "$_sv" \
+    || _p="$_p;shadow-pam's expect does not notice a missing /etc/pam.d/su"
+grep -q 'not rebuilding shadow against PAM' "$_sp" || _p="$_p;shadow is rebuilt against PAM without /etc/pam.d/su"
+eval "$(_slice_fn "$_sp" _run_configure_as_root)"
+if type _run_configure_as_root >/dev/null 2>&1; then
+    _R="$T/rcr471"; rm -rf "$_R"; mkdir -p "$_R"
+    printf '#!/bin/bash\n: > "%s/runner-ran"\n' "$_R" > "$_R/lib"
+    {
+        printf '#!/bin/bash\nPKG_VERSION=1\nconfigure_pkg() {\n'
+        printf 'cat > %s/su << "PAMEND"\nauth sufficient pam_rootok.so\nPAMEND\n' "$_R"
+        printf '[ -f %s/limits ] && mv -v %s/limits{,.NOUSE}\n}\n' "$_R" "$_R"
+        printf '. "${PKGUSR_LIB:-lfs-phases}" && pkgusr_run "$@"\n'
+    } > "$_R/install_Shadow-1"
+    PKGUSR_LIB="$_R/lib" _run_configure_as_root "$_R/install_Shadow-1"
+    grep -q pam_rootok "$_R/su" 2>/dev/null || _p="$_p;configure_pkg is not run as root"
+    [ ! -e "$_R/runner-ran" ] || _p="$_p;the package-user runner ran too (the hand-over line was not cut)"
+    rm -rf "$_R"
+else
+    _p="$_p;_run_configure_as_root is missing"
+fi
+# the build report names it
+eval "$(_slice_fn "$(dirname "$LFS_TOOL")/lfs-helper" show_build_errors)"
+if type show_build_errors >/dev/null 2>&1; then
+    printf '# building fcron ...\nsu: Authentication failure\n' > "$T/su471.log"
+    _so="$(fail() { echo "$*"; }; say() { echo "$*"; }; show_build_errors "$T/su471.log")"
+    case "$_so" in *"su refused: root could not become the package user"*"--only shadow-pam --run"*) ;;
+        *) _p="$_p;a refused su is reported as an unknown failure: $(printf '%s' "$_so" | head -3)" ;; esac
+else
+    _p="$_p;show_build_errors could not be sliced"
+fi
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a refused su is named, shadow-pam re-runs and writes the pam files as root"
 fi
 
 #@@ SUMMARY @@ -- everything below runs whichever blocks were selected

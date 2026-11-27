@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.461)
+# AI-modified: Claude Opus 5.5 (1.14.471)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -189,7 +189,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.461"
+TOOL_VERSION = "1.14.471"
 
 
 def _build_id():
@@ -980,6 +980,24 @@ def _versions_for(book):
         except Exception:
             _VERSION_MAPS[book] = {}
     return _VERSION_MAPS[book]
+
+
+def _svn_page_version(anchor):
+    """<anchor>'s name-version in the svn (SysV) book, or None.
+
+    BY ITS FILE (1.14.470).  `_versions_for("svn")` reads like the svn book
+    and is the DEFAULT one: book_versions_all takes a file, and "svn" is not
+    one, so it quietly fell back.  1.14.469 looked dhcpcd up in the systemd
+    book a second time and called that the SysV answer -- and the 1.14.461
+    preflight warning never fired for the same reason.
+    """
+    try:
+        bp = _book_path_for("svn")
+    except Exception:
+        return None
+    if not bp or not os.path.isfile(bp):
+        return None
+    return _map_lookup(_versions_for(bp), [anchor])
 
 
 def _map_lookup(vmap, names):
@@ -11431,7 +11449,7 @@ def xdg_runtime_group():
     return collector_prefix() + "xdg-runtime"
 
 
-def _join_xdg_runtime_group(main, u):
+def _join_xdg_runtime_group(main, u, access=None, keep=()):
     """Put an application user -- and the main user -- in the session group.
 
     A "shared user" is one that may reach the main user's XDG runtime
@@ -11454,7 +11472,45 @@ def _join_xdg_runtime_group(main, u):
         return
     for who in (main, u):
         _run(["usermod", "-a", "-G", g, who])
-    printInfo(f"  {main} and {u} are in '{g}' (the session group)")
+    printInfo(f"  {main} and {u} are in '{g}' (enter the runtime directory;"
+              f" not list it)")
+    # ONE GROUP PER SOCKET.  g only lets an account ENTER the directory
+    # (0710); what it may connect to is decided socket by socket:
+    #   display  <prefix>share-display  on wayland-N
+    #   audio    <prefix>share-audio    on pipewire-0 and pulse/native, and
+    #            the system group audio (with AUDIO=alsa there is no server:
+    #            the sound devices are the way in)
+    #   camera   the system group video (/dev/video*)
+    # The main user is in every socket group (only a member may chgrp to
+    # it); an account leaves the ones its list no longer names.
+    access = ["display"] if access is None else list(access)
+    want, drop = [], []
+    for kind in ("display", "audio"):
+        sg = share_group(kind)
+        if not _create_collector_group(sg):
+            printWarning(f"  could not create {sg}")
+            continue
+        _run(["usermod", "-a", "-G", sg, main])
+        (want if kind in access else drop).append(sg)
+    (want if "audio" in access else drop).append("audio")
+    (want if "camera" in access else drop).append("video")
+    for sg in want:
+        _run(["usermod", "-a", "-G", sg, u])
+    try:
+        import grp
+        _have = {x.gr_name for x in grp.getgrall() if u in x.gr_mem}
+    except ImportError:
+        _have = set()
+    # a group --groups names stays: `groups = audio` in app-users.conf is
+    # asked for in so many words, whatever the access list says
+    drop = [x for x in drop if x not in set(keep)]
+    for sg in drop:
+        if sg in _have:
+            _run(["gpasswd", "-d", u, sg])
+    printInfo(f"  {u}: {', '.join(access) or 'nothing'} -- groups "
+              f"{', '.join(want) or '(none)'}"
+              + (f"; left {', '.join(x for x in drop if x in _have)}"
+                 if any(x in _have for x in drop) else ""))
     rt = _xdg_runtime_dir_of(main)
     if not rt:
         printInfo(f"    no runtime directory for {main} right now -- the session "
@@ -11465,11 +11521,26 @@ def _join_xdg_runtime_group(main, u):
         cur = grp.getgrgid(os.stat(rt).st_gid).gr_name
     except (KeyError, ImportError, OSError):
         cur = ""
-    if cur != g:
-        # root may do it now; the session does it on every later login
+    if cur != g or (os.stat(rt).st_mode & 0o777) != 0o710:
         _run(["chgrp", g, rt])
-        _run(["chmod", "0750", rt])
-        printInfo(f"    {rt}: group {g}, 0750 (was {cur or '?'})")
+        _run(["chmod", "0710", rt])     # enter, not list (was 0750)
+        printInfo(f"    {rt}: group {g}, 0710 (was {cur or '?'})")
+
+
+def _leave_session_groups(u, keep=()):
+    """Take an account out of every group that opened the session to it."""
+    try:
+        import grp
+        _have = {x.gr_name for x in grp.getgrall() if u in x.gr_mem}
+    except ImportError:
+        return
+    gone = [g for g in (xdg_runtime_group(), share_group("display"),
+                        share_group("audio"), "audio", "video")
+            if g in _have and g not in set(keep)]
+    for g in gone:
+        _run(["gpasswd", "-d", u, g])
+    if gone:
+        printInfo(f"  {u}: no session access -- left {', '.join(gone)}")
 
 
 XDG_SKEL = "/etc/pkgusr/skel-u_xdg/.bash_profile"
@@ -11574,9 +11645,15 @@ def _setup_application_user(u, args):
     #    XDG runtime directory (the display, the session bus, the audio
     #    socket).  The group is whatever that directory carries -- reading it
     #    rather than assuming a name, since the prefix is configurable.
+    _keep = [g for g in re.split(r"[,\s]+", getattr(args, "groups", "") or "") if g]
     if getattr(args, "shared", False):
-        _join_xdg_runtime_group(main, u)
+        _join_xdg_runtime_group(main, u, getattr(args, "access_list", None),
+                                keep=_keep)
         _link_xdg_profile(main, u)
+    elif getattr(args, "access_list", None) == []:
+        # `--access none` (share = no): an account that WAS shared leaves
+        # the session -- every group the old line gave it
+        _leave_session_groups(u, keep=_keep)
 
     # 5. a shared directory, when asked for
     #
@@ -11737,21 +11814,64 @@ def _resolve_shared_level(args):
     """
     slim = getattr(args, "shared_slim", False)
     full = getattr(args, "shared_full", False)
+    acc = getattr(args, "access", None)
     if slim and full:
         printError("--shared-slim and --shared-full are opposites; pick one")
         return None
-    if slim or full:
+    # WHAT THE ACCOUNT GETS IS A LIST NOW, not a level (1.14.463).  Every
+    # shared account was in the one runtime group, so a "slim" account
+    # reached pipewire -- playback, the microphone and, through pipewire,
+    # the camera -- exactly like a "full" one.  Each socket has its own group
+    # now; the account joins the ones its list names.
+    if acc is not None:
+        want = _parse_access(acc)
+        if want is None:
+            return None
+    elif full:
+        want = ["display", "audio", "camera"]
+    elif slim or getattr(args, "shared", False):
+        want = ["display"]
+    else:
+        want = []
+    if want:
         args.shared = True
-    if full:
-        have = [g for g in (getattr(args, "groups", "") or "").split(",") if g]
-        for g in ("audio", "video"):
-            if g not in have:
-                have.append(g)
-        args.groups = ",".join(have)
-        printInfo("  --shared-full: desktop + groups %s" % ", ".join(have))
-    elif slim:
-        printInfo("  --shared-slim: desktop only (no audio, no video)")
+    args.access_list = want
+    if want:
+        printInfo("  access: %s" % ", ".join(want))
     return args
+
+
+_ACCESS_KINDS = ("display", "audio", "camera")
+
+
+def _parse_access(text):
+    """'display,audio' / 'slim' / 'full' / 'none' -> the list, or None (error)."""
+    t = (text or "").strip().lower()
+    if t in ("slim",):
+        return ["display"]
+    if t in ("full",):
+        return ["display", "audio", "camera"]
+    if t in ("", "none", "-"):
+        return []
+    out = []
+    for w in re.split(r"[,\s]+", t):
+        if not w:
+            continue
+        if w not in _ACCESS_KINDS:
+            printError("--access: '%s' is not one of %s (or slim/full/none)"
+                       % (w, ", ".join(_ACCESS_KINDS)))
+            return None
+        if w not in out:
+            out.append(w)
+    if out and "display" not in out:
+        # audio without a window is a real case (mpv --no-video); say it
+        printInfo("  access without display: the account cannot draw")
+    return out
+
+
+def share_group(kind):
+    """The group on one shared socket: <prefix>share-display, -audio."""
+    return collector_prefix() + "share-" + kind
 
 
 def cmd_user_setup(args):
@@ -11974,10 +12094,38 @@ enc() {   # URL-encode, byte by byte; a space becomes +
     done
     printf "%s" "$o"
 }
+# A FILE YOU NAME IS HANDED OVER, NOT POINTED AT.
+#
+# `browser-mini Documents/page.html` failed: the account cannot read your
+# home, and must not.  A file argument is COPIED into /tmp/open-<account>
+# (yours, group <account>, 2750: it may read, not write) and the copy is
+# what it opens.  Only for a bare {} (an argument passed as itself); copies
+# older than a day are removed on the next start.  A page's relative
+# images do not come along -- open a whole directory from ~/Shared instead.
+OPEN_DIR=/tmp/open-@USER@
+bare=no; for w in "${T[@]}"; do [ "$w" = "{}" ] && bare=yes; done
+args=()
+for a in "$@"; do
+    [ "$bare" = yes ] || { args+=("$a"); continue; }
+    f="$a"; case "$f" in file://*) f="${f#file://}" ;; esac
+    if [ -f "$f" ] && [ -r "$f" ]; then
+        [ -d "$OPEN_DIR" ] || { mkdir -m 2750 "$OPEN_DIR" && chgrp @QUSER@ "$OPEN_DIR"; } 2>/dev/null
+        if [ -O "$OPEN_DIR" ] && d="$(mktemp -d "$OPEN_DIR/XXXXXX")"; then
+            b="${f##*/}"
+            if chmod 2750 "$d" && chgrp @QUSER@ "$d" && cp -p -- "$f" "$d/$b" \
+               && chgrp @QUSER@ "$d/$b" && chmod g+r,o-rwx "$d/$b"; then
+                args+=("$d/$b"); continue
+            fi
+        fi
+        echo "@WHO@: could not hand $f over to @USER@ -- passing the path as it is" >&2
+    fi
+    args+=("$a")
+done
+[ -O "$OPEN_DIR" ] && find "$OPEN_DIR" -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} + 2>/dev/null
 cmd=()
 for w in "${T[@]}"; do
     if [ "$w" = "{}" ]; then
-        cmd+=("$@")                       # the arguments, one by one
+        cmd+=("${args[@]}")               # the arguments, one by one
     elif [[ "$w" == *"{"*"}"* ]]; then
         pre="${w%%\{*}"; rest="${w#*\{}"  # ...{ inner }...
         inner="${rest%%\}*}"; post="${rest#*\}}"
@@ -12001,10 +12149,25 @@ done
 # goes to a stderr nobody is reading, and the entry looks like it "does
 # nothing".  script(1) gives it a pty and nothing else; the typescript goes
 # to /dev/null and -e returns the program's own exit status.
+#
+# YOUR SOCKETS, BY ABSOLUTE PATH.  The account has a runtime directory of
+# its own (its profile makes /tmp/runtime-<account>); what it reaches of
+# yours is named here, from this session: the wayland socket, pipewire,
+# pulse.  Whether it may CONNECT is up to the socket's group (display,
+# audio -- `packagemanager user setup <name> --access ...`).
+# Only sockets that exist are named (AUDIO=alsa has no sound server).  The
+# whole line is ONE quoted string for su -c: shadow's su and util-linux's
+# do not agree on what happens to arguments after the user name.
+_rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+_wl="${WAYLAND_DISPLAY:-wayland-1}"; case "$_wl" in /*) ;; *) _wl="$_rt/$_wl" ;; esac
+_env="WAYLAND_DISPLAY=$(printf %q "$_wl")"
+[ -S "$_rt/pipewire-0" ] && _env+=" PIPEWIRE_REMOTE=$(printf %q "$_rt/pipewire-0")"
+[ -S "$_rt/pulse/native" ] && _env+=" PULSE_SERVER=$(printf %q "unix:$_rt/pulse/native")"
+RUN="export $_env; exec $(printf '%q ' "${cmd[@]}")"
 if [ -t 0 ] && [ -t 1 ]; then
-    exec su - @QUSER@ -c 'exec "$0" "$@"' -- "${cmd[@]}"
+    exec su - @QUSER@ -c "$RUN"
 fi
-script -qec "$(printf '%q ' su - @QUSER@ -c 'exec "$0" "$@"' -- "${cmd[@]}")" /dev/null
+script -qec "$(printf '%q ' su - @QUSER@ -c "$RUN")" /dev/null
 rc=$?
 # ...and say so where it can be seen, since there is no terminal to print to
 if [ "$rc" != 0 ] && command -v notify-send >/dev/null 2>&1; then
@@ -12037,7 +12200,9 @@ def _write_launcher(main, u, app, name=None):
     THE ARGUMENTS GO THROUGH AS ARGUMENTS.  The old writer built
     su -c "app $(printf %q-each "$@")", which with no arguments produced one
     EMPTY argument ("a second address:").  Here the final list is built in
-    the launcher and handed to su after --: bash gets $0 and "$@" exactly.
+    the launcher and quoted word by word into ONE su -c string (1.14.463),
+    after the socket paths: no empty word, and no reliance on what su does
+    with arguments after the user name.
     """
     home = _home_of(main)
     if not home:
@@ -12580,8 +12745,10 @@ def cmd_user_purge(args):
     if pam_line:
         print(f"  edit     : {pam_su} (drop the pam_exec line; backup kept)")
     g = xdg_runtime_group()
-    if _group_exists(g):
-        print(f"  group    : {g} (removed; {main or 'you'} leaves it)")
+    sess_groups = [x for x in (g, share_group("display"), share_group("audio"))
+                   if _group_exists(x)]
+    for x in sess_groups:
+        print(f"  group    : {x} (removed; {main or 'you'} leaves it)")
     print("  kept     : /root/" + user_prefix() + "*-home-*.tar.gz (the archives)")
     print(f"  kept     : {conf} -- delete the lines you no longer want, or the")
     print("             next `cfg app-users` builds all of this again")
@@ -12662,10 +12829,10 @@ def cmd_user_purge(args):
         except OSError:
             pass
 
-    # 4. the session group -- last, when nothing is in it any more
-    if _group_exists(g):
-        _run(["groupdel", g])
-        printInfo(f"  removed group {g}")
+    # 4. the session groups -- last, when nothing is in them any more
+    for x in sess_groups:
+        _run(["groupdel", x])
+        printInfo(f"  removed group {x}")
 
     printSuccess(f"undone: {gone} account(s) and everything they shared.")
     _shared_vars_note(dead)
@@ -14922,15 +15089,71 @@ def _forget_in_stacks(name):
                 pass
 
 
-def _stack_mark_done(stack_path, key):
+def _stack_mark_done(stack_path, key, cfg_sum=None):
     f = _stack_state_file(stack_path)
     try:
         os.makedirs(os.path.dirname(f), exist_ok=True)
         with open(f, "a") as fh:
             fh.write(key + "\n")
+        if cfg_sum:
+            _cfg_sums_write(stack_path, key, cfg_sum)
     except OSError as e:
         printWarning("could not record stack progress (%s) -- the next run "
                      "re-judges this entry" % e)
+
+
+# A cfg ENTRY IS DONE FOR THE SCRIPT THAT RAN.
+#
+# The stack cache said `cfg mytools  done` for ever: mytools installs the
+# microphone, webcam and lid commands from stacks/mytools/, and a new
+# microphone script (1.14.448, .456) never reached /usr/sbin -- the entry
+# had no expect= to fail, so nothing re-ran it, and `microphone enable`
+# kept printing the old script's error.  The cache now remembers the md5 of
+# what ran (the step's .sh and the files of its same-named directory); a
+# step whose files changed runs again, and says why.
+def _cfg_sum(entry, stack_dir):
+    import hashlib
+    h = hashlib.md5()
+    paths = [_stack_root_script(entry, stack_dir)]
+    sub = os.path.join(stack_dir, entry["target"])
+    if os.path.isdir(sub):
+        paths += sorted(os.path.join(sub, n) for n in os.listdir(sub)
+                        if not n.startswith(".")
+                        and not n.endswith((".new", ".bak"))
+                        and os.path.isfile(os.path.join(sub, n)))
+    found = False
+    for fp in paths:
+        try:
+            with open(fp, "rb") as fh:
+                h.update(os.path.basename(fp).encode() + b"\0" + fh.read())
+            found = True
+        except OSError:
+            pass
+    return h.hexdigest() if found else None
+
+
+def _cfg_sums_file(stack_path):
+    return _stack_state_file(stack_path)[:-len(".done")] + ".cfgsum"
+
+
+def _cfg_sums(stack_path):
+    out = {}
+    try:
+        for l in open(_cfg_sums_file(stack_path)):
+            k, _, v = l.rstrip("\n").rpartition("\t")
+            if k:
+                out[k] = v
+    except OSError:
+        pass
+    return out
+
+
+def _cfg_sums_write(stack_path, key, sm):
+    d = _cfg_sums(stack_path)
+    d[key] = sm
+    with open(_cfg_sums_file(stack_path), "w") as fh:
+        for k in sorted(d):
+            fh.write("%s\t%s\n" % (k, d[k]))
 
 
 def _check_stack_refs(rows):
@@ -15597,6 +15820,7 @@ def cmd_stack(args):
         print()
 
     rows = []
+    _auto_svn = []      # book entries read from svn: the build book lacks them
     for e in entries:
         e["_key"] = "%s %s" % (e["kind"], e["target"])
         # (entries are already filtered to --only above; the old `only`
@@ -15619,6 +15843,18 @@ def cmd_stack(args):
             if not getattr(args, "status", False):
                 printWarning("  cfg %s is cached as done, but its check fails"
                              " now -- running it again" % e["target"])
+        if e["_key"] in donekeys and e["kind"] == "cfg":
+            _now = _cfg_sum(e, stack_dir)
+            _was = _cfg_sums(path).get(e["_key"])
+            if _now and _now != _was:
+                donekeys.discard(e["_key"])
+                if not getattr(args, "status", False):
+                    printWarning("  cfg %s is cached as done, but %s -- running it"
+                                 " again" % (e["target"],
+                                             "its files changed since"
+                                             if _was else
+                                             "the cache does not say which"
+                                             " version of it ran"))
         if e["_key"] in donekeys:
             rows.append((e, "done (stack cache)"))
             if not getattr(args, "status", False):
@@ -15660,10 +15896,33 @@ def cmd_stack(args):
             # PREFLIGHT: falling back to git where the SysV book has the
             # page.  elogind did exactly that for weeks (v255.17 from git,
             # 257.x in svn) because the systemd book has no elogind page.
+            # A SYSV-ONLY PAGE COMES FROM THE SYSV BOOK (1.14.469).  The build
+            # book is the newest systemd one, read for SysV; it has no page
+            # for what systemd does itself -- dhcpcd (networkd), elogind --
+            # and `stack system` refused the whole plan over dhcpcd.  This
+            # system IS SysV, so where the svn (SysV) book has the page and
+            # the entry names no book and no git fallback, that page is the
+            # one to build from: the entry reads svn, here and in every
+            # install the run starts.
+            if state == "NOT IN BOOK" and "url" not in e["opts"] \
+                    and not e["opts"].get("from-book"):
+                try:
+                    _svv = _svn_page_version(e["target"])
+                except Exception:
+                    _svv = None
+                if _svv:
+                    e["opts"]["from-book"] = "svn"
+                    _stack_book_map()[e["target"].lower()] = "svn"
+                    _BOOK_FOR_PKG.clear()
+                    _pe = os.environ.get("PM_STACK_BOOKS", "")
+                    os.environ["PM_STACK_BOOKS"] = ",".join(
+                        x for x in (_pe, "%s=svn" % e["target"]) if x)
+                    _auto_svn.append(_svv)
+                    state = "book %s" % _svv
             if state == "NOT IN BOOK" and "url" in e["opts"] \
                     and not e["opts"].get("from-book"):
                 try:
-                    _svv = _map_lookup(_versions_for("svn"), [e["target"]])
+                    _svv = _svn_page_version(e["target"])
                 except Exception:
                     _svv = None
                 if _svv:
@@ -15682,6 +15941,9 @@ def cmd_stack(args):
             print(_STACK_ROW_FMT % (e["kind"], e["target"], _i, _b, _f,
                                     _c + _v + colors.normal))
 
+    if _auto_svn and not getattr(args, "status", False):
+        printInfo("\n  from the svn (SysV) book -- the build book has no page"
+                  " for: " + ", ".join(_auto_svn))
     notinbook = [e["target"] for e, st in rows if st == "NOT IN BOOK"]
     if notinbook:
         printWarning("\nnot in the book: " + ", ".join(notinbook)
@@ -16173,7 +16435,8 @@ def cmd_stack(args):
                          " it as done, so the next run tries again."
                          % (target, _missing_what))
         else:
-            _stack_mark_done(path, e["_key"])
+            _stack_mark_done(path, e["_key"],
+                             _cfg_sum(e, stack_dir) if kind == "cfg" else None)
         done += 1
     if _kg_failed:
         _stack_keep_going_report(args, _kg_failed, len(rows))
@@ -17774,6 +18037,12 @@ def main():
                    help="the desktop AND audio and video: --shared-slim plus "
                         "the audio and video groups, for anything that plays "
                         "sound or uses a camera.")
+    q.add_argument("--access", default=None,
+                   help="exactly what the account may reach of your session, "
+                        "comma-separated: display (draw on the screen), audio "
+                        "(play and record: the pipewire/pulse sockets and the "
+                        "sound devices), camera (the video devices).  slim is "
+                        "display, full is display,audio,camera.")
     q.add_argument("--shared", action="store_true",
                    help="a SHARED user: joins the group on your XDG runtime "
                         "directory, so it can reach the display, the session "
@@ -17804,6 +18073,12 @@ def main():
                    help="the desktop AND audio and video: --shared-slim plus "
                         "the audio and video groups, for anything that plays "
                         "sound or uses a camera.")
+    q.add_argument("--access", default=None,
+                   help="exactly what the account may reach of your session, "
+                        "comma-separated: display (draw on the screen), audio "
+                        "(play and record: the pipewire/pulse sockets and the "
+                        "sound devices), camera (the video devices).  slim is "
+                        "display, full is display,audio,camera.")
     q.add_argument("--shared", action="store_true",
                    help="join the group on your XDG runtime directory")
     q.add_argument("--share-dir", action="store_true",

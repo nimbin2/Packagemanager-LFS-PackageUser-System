@@ -1,6 +1,6 @@
 # avoid.stack -- what no stack on this machine builds, and why.
 # AI-modified: Claude Opus 5.5 (1.14.429)
-# stack-version: 1.14.461
+# stack-version: 1.14.471
 #
 # An `avoid` entry does not build anything: it tells a dependency plan that
 # this machine will not have that package, so the plan stops walking into it

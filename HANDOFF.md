@@ -11,16 +11,16 @@ book, because BLFS published no SysV edition for 13.0.  CORRECTED
 reads it (`from-book svn`), which for this machine is the better match: its
 pages carry SysV commands, not systemctl.
 
-    all six tools at 1.14.461  (lfs-backup has its own: 1.3.0)
-    lfs               d199ff8
-    lfs-helper        5e0deea
-    packagemanager    6ffb2b4
-    blfs              fe7c98b
-    lfs-phases        b2fb01b
-    lfs-kernel        7eead43   (no version line of its own)
-    lfs-backup        c73acaa   (1.3.0; replaces lfs-config)
+    all six tools at 1.14.471  (lfs-backup has its own: 1.3.6)
+    lfs               45df4c7
+    lfs-helper        9ac85c4
+    packagemanager    26d7071
+    blfs              b62c147
+    lfs-phases        4480736
+    lfs-kernel        9eedd27   (no version line of its own)
+    lfs-backup        2dab19b   (1.3.6; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             812 PASS, 0 FAIL  (make check, with both books)
+    suite             825 PASS, 0 FAIL  (make check, with both books)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -246,6 +246,133 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.471 -- su refused root: /etc/pam.d/su missing
+
+In setup-system step 7 every build after the services stack failed
+"su: Authentication failure": su links PAM, /etc/pam.d/su was missing (what
+removed it is NOT known -- asked the user for `ls -la /etc/pam.d`), PAM fell
+back to `other` (deny).  shadow-pam stayed done: its expect= did not name su.
+- expect= adds `! ldd su | grep libpam || test -f /etc/pam.d/su`;
+- step 1: when `script configure` (through su) fails, `_run_configure_as_root`
+  runs the script's configure_pkg as root (the hand-over line cut);
+- step 2 refuses to rebuild shadow against PAM without su + system-auth;
+- lfs-helper show_build_errors names a refused su and the one fix.
+
+## 1.14.470 -- 469's svn lookup asked the default book; merge once
+
+1.14.469 shipped the svn fallback with `_versions_for("svn")`: that takes a
+FILE, so it read the default book again (the 1.14.461 preflight warning had
+the same bug, silently).  `_svn_page_version(anchor)` resolves the file via
+`_book_path_for("svn")`.  The test now stubs by file.  Reproduced against the
+real books with BLFS_BOOK_FILE=13.1-systemd -- which surfaced a blfs bug:
+offline, `blfs path svn` died (discover_dir's cached fallback has url None,
+urlsplit(None) is bytes); resolve_book uses rec["filename"], ensure_book
+returns a cached file when there is no url.
+
+setup-system ran restore+merge on every call; after lfs-kernel set this
+system's ESP, the re-run offered kernel.conf back with the host's ESP and
+"take all" took it.  Steps 3-4 now run once per archive (md5 in
+progress/setup-system.merged, written only after a merge with a tty);
+step 8 is `lfs-backup restore --missing-only` (1.3.6: differing files are
+counted, no .new).
+
+## 1.14.469 -- a SysV-only page comes from the svn book
+
+`stack system` refused its plan: dhcpcd NOT IN BOOK (the 13.1 systemd book
+has no dhcpcd).  cmd_stack: a book entry with no from-book and no url that
+the default book lacks and `_versions_for("svn")` has becomes from-book=svn
+for the run (`_stack_book_map`, PM_STACK_BOOKS) and is listed once.  Entries
+with url= keep the git fallback + preflight warning (1.14.461).
+
+## 1.14.468 -- a new system's kernel: own ESP dir + refind_linux.conf
+
+Shared-ESP stop in a chroot now asks (tty) for a name: `_esp_name_bad`
+(one word; refuses a dir that holds vmlinuz*; vfat decides case), writes
+ESP via `_conf_set_var`.  After install, in a chroot only:
+`_write_refind_linux_conf "$ESP" /etc/fstab` (never overwrites), options
+from `_root_options` (root=, ro, rootfstype, rootflags=subvol=); warns on
+CONFIG_CMDLINE with root=.  lfs-backup 1.3.5 `own_tree`: /etc/pkgusr/*
+creates its dirs.  lfs `_lfs_build_complete(lfs)` -> banner NEXT is
+setup-system.
+
+## 1.14.467 -- merge: take the backup for all the rest
+
+lfs-backup 1.3.4 `merge`: answer `a` = take this one and every later one
+(`_merge_take`, `all=1`).  Never in bulk: ALWAYS_NEW (account databases)
+and /etc/fstab -- those are still shown and asked.
+
+## 1.14.466 -- lfs-helper setup-system
+
+"too complicated, i need one propper command."  `lfs-helper setup-system
+[ARCHIVE] [--run]` runs the existing commands in order: build-all,
+init-accounts, restore, merge, bootstrap, lfs-kernel --run, stack system
+-k, restore + merge.  Done checks: every step built; init-accounts done +
+root password + main user exists; bootstrap's table has six `ok`; lfs-kernel
+verify.  Restore/merge/stack always run (idempotent).  Kernel before stacks
+on purpose.  Merge is deferred without a terminal; accounts stop without
+one.  lfs-backup 1.3.3: packagemanager.conf is key=value, not JSON.
+
+## 1.14.465 -- lfs-backup 1.3.2: the first real restore
+
+In the chroot, the dry run showed: [system] files recorded as package
+accounts (rc.iptables p_dbus, update-pki.sh p_bluez, /etc/vimrc
+p_bash-completion, refind.conf root:p_procps 770) restored BY NAME where
+this tree had that package -- a package user editing a script root runs.
+`is_pkg_account` (gecos `package *` or member of `install`) maps them to
+root.  Missing parent directories of [system] files were created (vim92
+before vim, /boot/efi unmounted): such files now wait (`nodir`, plan
+state no-dir).  "no main user here" is one count.  main_user() also reads
+packagemanager.conf and desktop-user.  THE OLD SYSTEM STILL HAS THOSE
+OWNERS -- the user was told to check it.
+
+## 1.14.464 -- the installed lfs did not know lfs-backup
+
+`lfs run` refreshed five tools; `lfs-backup` in the chroot: command not
+found.  /usr/bin/lfs has no Makefile beside it, so `_toolchain_scripts`
+fell back to the literal tuple, which lacked lfs-backup (the lfs-kernel
+miss again: the 1.14.122 test only checked two names in the fallback).
+make install now writes `<prefix>/share/lfs-pkgusr/tools`; lfs reads the
+Makefile, then that list, then `_TOOLS_FALLBACK`, which the suite holds
+equal to TOOLS.
+
+## 1.14.463 -- app accounts get sockets, not the session; system.stack
+
+The old model: every shared account in `<pfx>_xdg-runtime` on the main
+user's runtime dir (0750), wayland AND pipewire sockets g+rw for that
+group, and XDG_RUNTIME_DIR pointed at the main user's dir.  So "slim"
+reached pipewire (playback, microphone) like "full"; the dir was listable;
+and the account had no writable runtime dir of its own.
+
+Now:
+- runtime dir 0710 (`<pfx>_xdg-runtime`: enter, not list);
+- `<pfx>_share-display` on wayland-N; `<pfx>_share-audio` on pipewire-0,
+  pulse/ (0710) and pulse/native; audio also = system `audio`, camera =
+  system `video`;
+- `packagemanager user setup|create --access display,audio,camera`
+  (`slim`/`full`/`none` still read); app-users.conf `share` takes the list,
+  an account gets the union of its lines; `none` leaves every session group
+  (`_leave_session_groups`); a group named in `groups` is never dropped;
+- the app account's own XDG_RUNTIME_DIR is /tmp/runtime-<account> (skel);
+  the launcher passes WAYLAND_DISPLAY, PIPEWIRE_REMOTE, PULSE_SERVER as
+  absolute paths, only for sockets that exist, in ONE `su -c` string;
+- pipewire-0-manager, the sway IPC socket and the session bus: never shared;
+- audio-start reruns xdg-runtime-share after starting a server;
+- purge removes the socket groups too.
+
+File handover: a launcher whose app has a bare `{}` copies each file
+argument to /tmp/open-<account>/<random>/ (main user, group = account,
+2750; file o-rwx) and passes the copy.  Copies older than a day go on the
+next start.  Relative resources of a page are NOT copied.
+
+system.stack: includes every stack once (avoid, sway, network, services,
+apps, tools, diag, dev, vision); `cfg app-users` comes after the browser.
+The kernel stays `lfs-kernel --run`.
+
+backup.conf: + /etc/sysconfig/audio, ifconfig.*, /etc/acpi/lid.sh and
+events, kernel-configs, stacks/*.conf, [system:build] (config.json, the
+collector-group export), [system:app-homes] commented.  `lfs-backup create
+--run` runs `lfs-helper export-groups` first (lfs-backup 1.3.1).
 
 ## 1.14.239 -- shadow stops at configure: --disable-logind
 
