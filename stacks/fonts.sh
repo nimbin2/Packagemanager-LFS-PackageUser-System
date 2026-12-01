@@ -1,11 +1,19 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.440)
+# AI-modified: Claude Opus 5.5 (1.14.496)
 # fonts.sh -- icon, patched and Noto fonts, from release archives.
 #
 # None of these is a BLFS page, so the URLs and versions are OURS to keep
 # true -- the same deal as gst-plugins-rs.  Each line below is one font set:
 #
-#     <name>|<url>|<glob of font files inside the archive>
+#     <name>|<url>|<glob of font files inside the archive>|<release tags>
+#
+# NO PINNED RELEASES (1.14.496).  A url with {tag} in it takes the newest
+# stable release whose tag matches the last field (git ls-remote on the
+# GitHub repository; rc/beta/... are not releases).  What was installed is
+# recorded in <dir>/.release; when a newer release is out, running this
+# step again replaces that set's files with it.  Font Awesome stays in its
+# 6 series: 7 renamed the family ("Font Awesome 7 Free"), and a bar config
+# naming "Font Awesome 6 Free" would lose its icons without a word.
 #
 # WHAT WAS CHECKED, AND HOW.  Every URL here answered `wget --spider` from
 # the machine this was written on.  The Noto ones are individual faces from
@@ -36,9 +44,9 @@ warn() { echo "!! $*"; fail=1; }
 
 fonts() {
     cat <<'FONTS'
-fontawesome|https://github.com/FortAwesome/Font-Awesome/releases/download/6.7.2/fontawesome-free-6.7.2-desktop.zip|*otfs/*.otf
-nerd-symbols|https://github.com/ryanoasis/nerd-fonts/releases/download/v3.3.0/NerdFontsSymbolsOnly.zip|*.ttf
-nerd-jetbrains|https://github.com/ryanoasis/nerd-fonts/releases/download/v3.3.0/JetBrainsMono.zip|*.ttf
+fontawesome|https://github.com/FortAwesome/Font-Awesome/releases/download/{tag}/fontawesome-free-{tag}-desktop.zip|*otfs/*.otf|6.*
+nerd-symbols|https://github.com/ryanoasis/nerd-fonts/releases/download/{tag}/NerdFontsSymbolsOnly.zip|*.ttf|v*
+nerd-jetbrains|https://github.com/ryanoasis/nerd-fonts/releases/download/{tag}/JetBrainsMono.zip|*.ttf|v*
 noto-sans|https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoSans/NotoSans-Regular.ttf|NotoSans-Regular.ttf
 noto-sans|https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoSans/NotoSans-Bold.ttf|NotoSans-Bold.ttf
 noto-sans|https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoSans/NotoSans-Italic.ttf|NotoSans-Italic.ttf
@@ -70,19 +78,55 @@ else:
 PYUNPACK
 }
 
+# newest_tag <url> <tag glob>: the newest stable release tag of the GitHub
+# repository the url is on ('' when it cannot be asked)
+newest_tag() {
+    local repo
+    repo="$(printf '%s\n' "$1" | sed -n 's#^\(https://github\.com/[^/]*/[^/]*\)/.*#\1#p')"
+    [ -n "$repo" ] || return 0
+    git ls-remote --tags --refs "$repo" "${2:-*}" 2>/dev/null \
+        | sed 's#.*refs/tags/##' \
+        | grep -Eiv '(alpha|beta|rc|pre|preview|dev|snapshot|nightly)[0-9]*([._-]|$)' \
+        | grep '[0-9]' | sort -V | tail -n1
+}
+
 installed=0
-while IFS='|' read -r name url glob; do
+while IFS='|' read -r name url glob tagglob; do
     [ -n "$name" ] || continue
     dest="$FONTDIR/$name"
-    # ALREADY THERE IS DONE.  This step runs on every stack replay, and
-    # re-downloading a font nobody changed is time spent for nothing.
     # ...BY ITS FILES, NOT ITS DIRECTORY.  noto-sans has three lines (Regular,
     # Bold, Italic) into one directory: once Regular was there the other two
     # were "already installed" and never fetched.
-    if [ -d "$dest" ] && (cd "$dest" && compgen -G "$glob" >/dev/null 2>&1); then
-        note "$name: already installed ($(cd "$dest" && compgen -G "$glob" | wc -l) file(s) for '$glob')"
-        continue
-    fi
+    have_files=0
+    [ -d "$dest" ] && (cd "$dest" && compgen -G "${glob##*/}" >/dev/null 2>&1) && have_files=1
+    tag=""
+    case "$url" in
+        *'{tag}'*)
+            tag="$(newest_tag "$url" "$tagglob")"
+            had="$(cat "$dest/.release" 2>/dev/null)"
+            if [ -z "$tag" ]; then
+                if [ "$have_files" = 1 ]; then
+                    note "$name: installed (${had:-release not recorded}); could not ask for a newer one (offline?)"
+                else
+                    warn "$name: could not find its newest release ($url)"
+                fi
+                continue
+            fi
+            url="${url//'{tag}'/$tag}"
+            if [ "$have_files" = 1 ] && [ "$had" = "$tag" ]; then
+                note "$name: $tag, the newest release -- installed"
+                continue
+            fi
+            [ "$have_files" = 1 ] && note "$name: ${had:-an unrecorded release} -> $tag" ;;
+        *)
+            # ALREADY THERE IS DONE.  This step runs on every stack replay,
+            # and re-downloading a font nobody changed is time spent for
+            # nothing.
+            if [ "$have_files" = 1 ]; then
+                note "$name: already installed ($(cd "$dest" && compgen -G "${glob##*/}" | wc -l) file(s) for '${glob##*/}')"
+                continue
+            fi ;;
+    esac
     tmp="$(mktemp -d)"
     # SEVERAL URLS, FIRST THAT ANSWERS.  noto-emoji moved its fonts from
     # fonts/ to 2D/fonts/ and the old path stopped answering; the table may
@@ -122,11 +166,15 @@ while IFS='|' read -r name url glob; do
         rm -rf "$tmp"; continue
     fi
     install -v -d -m755 "$dest" >/dev/null
+    # A NEW RELEASE REPLACES THE OLD ONE'S FILES -- only now, with the new
+    # ones unpacked and found, so a failed download leaves the old set alone.
+    [ -n "$tag" ] && find "$dest" -maxdepth 1 -type f -name "${glob##*/}" -delete 2>/dev/null
     ( cd "$tmp/x" && printf '%s\n' "$files" | while IFS= read -r ff; do
           [ -n "$ff" ] && cp -f "$ff" "$dest/"
       done ) 2>/dev/null \
         || { warn "$name: could not copy into $dest"; rm -rf "$tmp"; continue; }
     chmod 644 "$dest"/* 2>/dev/null
+    [ -n "$tag" ] && printf '%s\n' "$tag" > "$dest/.release"
     note "$name: $(ls -1 "$dest" | wc -l) file(s) -> $dest"
     installed=$((installed + 1))
     rm -rf "$tmp"

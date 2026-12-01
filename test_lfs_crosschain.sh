@@ -20791,8 +20791,10 @@ if [ -f "$_nsY" ]; then
     _ip="$(grep -n '^book   iptables' "$_nsY" | cut -d: -f1)"
     [ -n "$_ln" ] && [ -n "$_ip" ] && [ "$_ln" -lt "$_ip" ] \
         || _p="$_p;libnftnl is not built before iptables"
-    grep -q 'sha256' "$_nsY" \
-        || _p="$_p;nothing tells the reader to check the tarball"
+    # 1.14.496: no written-in version to check by hand -- it follows the
+    # newest release in netfilter.org's download directory
+    grep -q 'libnftnl-{version}\.tar\.xz' "$_nsY" \
+        || _p="$_p;libnftnl is pinned to a version instead of following the newest"
 fi
 # ...and the flag it needs ships in machine.conf
 _mcY="$(dirname "$LFS_TOOL")/stacks/machine.conf"
@@ -22837,8 +22839,9 @@ if [ -f "$_sw" ]; then
     _i="$(printf '%s' "$_rsb" | grep -o 'install="[^"]*"' | grep -o -- '-p [a-z0-9-]*' | sort)"
     [ "$_b" = "$_i" ] \
         || _p="$_p;the build and install lines ask for different plugins"
-    grep -B20 '^git    gst-plugins-rs' "$_sw" | grep -q 'not a pin' \
-        || _p="$_p;an unpinned ref is not called out as unpinned"
+    # 1.14.496: main was 0.16-alpha; the 1.28 series' releases are 0.15.*
+    grep -B20 '^git    gst-plugins-rs' "$_sw" | grep -q '0.15.x the 1.28' \
+        || _p="$_p;the release series of gst-plugins-rs is not tied to GStreamer's"
     grep -B20 '^git    gst-plugins-rs' "$_sw" | grep -q 'downloads crates' \
         || _p="$_p;nothing says the rust build needs the network"
     grep -q 'gst-plugins-rs is not built (optional)' \
@@ -26194,7 +26197,10 @@ f = s[s.index("def _reapply_install("):]
 f = f[:f.index("\ndef ", 1)]
 print("DEVNULL" if "DEVNULL" in f else "LOGGED")
 print("CHECKED" if "return True" in f and "returncode" in f else "UNCHECKED")
-print("VERSIONED" if "_versioned_script_in" in f else "STALE-NAME")
+g = s[s.index("def _install_script_of("):]
+g = g[:g.index("\ndef ", 1)]
+print("VERSIONED" if "_versioned_script_in" in f
+      or ("_install_script_of(" in f and "_versioned_script_in" in g) else "STALE-NAME")
 PYRA
 )"
 case "$_ra" in *LOGGED*) ;; *) _p="$_p;the reapply still throws its output away" ;; esac
@@ -27657,6 +27663,327 @@ if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
     ok "bluetooth and sshd are installed without start links, Wi-Fi with ONBOOT=no"
+fi
+
+# ---- what an update leaves behind; parsing the stacks in threads  (1.14.493)
+# "if i update python i might have to upgrade other packages that where
+# build with it ... so we dont have packages that cannot work".  And: the
+# stack parser kept its include bookkeeping on the function -- eight threads
+# of `stack update` shared it, wayland.stack went missing from one map, and
+# wlroots lost its 0.19 series (0.19.2 -> 0.20.2).
+_p=""
+_ro="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$(realpath "$(dirname "$LFS_TOOL")")/stacks/system.stack" 2>&1 <<'PYRC'
+import sys, types, concurrent.futures as cf
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+def one(_):
+    try: return str(len(m._parse_stack_file(sys.argv[2])))
+    except Exception as e: return "ERR"
+with cf.ThreadPoolExecutor(8) as ex:
+    print("LENS", sorted(set(ex.map(one, range(120)))))
+PYRC
+)"
+printf '%s\n' "$_ro" | grep -qE "^LENS \['[0-9]+'\]$" || _p="$_p;parsing the stacks in threads gives different entries: $(printf '%s' "$_ro" | head -1)"
+grep -q '_stack_source_map()$' "$pm_src" && grep -B3 -A3 'built once, here, not by eight threads at once' "$pm_src" | grep -q '_stack_source_map()' \
+    || _p="$_p;stack update does not build the entry map before its threads"
+if command -v cc >/dev/null 2>&1 && [ "$(id -u)" = 0 ] && id nobody >/dev/null 2>&1; then
+    _R="$T/rb493"; rm -rf "$_R"; mkdir -p "$_R/usr/lib" "$_R/usr/bin" "$_R/usr/lib/python3.1/site-packages" "$_R/src"
+    echo 'int foo(void){return 1;}' > "$_R/src/foo.c"; echo 'int foo(void); int main(void){return foo();}' > "$_R/src/m.c"
+    cc -shared -fPIC -Wl,-soname,libfoo493.so.1 -o "$_R/usr/lib/libfoo493.so.1" "$_R/src/foo.c" 2>/dev/null
+    cc -o "$_R/usr/bin/usesfoo" "$_R/src/m.c" -L"$_R/usr/lib" -l:libfoo493.so.1 2>/dev/null
+    chown nobody "$_R/usr/bin/usesfoo"
+    echo x > "$_R/usr/lib/python3.1/site-packages/oldmod.py"; chown nobody "$_R/usr/lib/python3.1/site-packages/oldmod.py"
+    _sc() { PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$_R" 2>&1 <<'PYSC'
+import sys, types
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+d = m._elf_dynamic(sys.argv[2] + "/usr/bin/usesfoo")
+print("DYN", d and "libfoo493.so.1" in d[0])
+f = m._rebuild_needed_scan(root=sys.argv[2], dirs=["/usr/bin", "/usr/lib"])
+for k in sorted(f): print("PKG", k, "|", "; ".join(f[k]))
+PYSC
+    }
+    _a="$(_sc)"
+    printf '%s\n' "$_a" | grep -qx 'DYN True' || _p="$_p;the ELF reader does not see DT_NEEDED: $(printf '%s' "$_a" | head -2)"
+    printf '%s\n' "$_a" | grep -q 'links libfoo493' && _p="$_p;a library that is there was reported as gone"
+    printf '%s\n' "$_a" | grep -q '^PKG nobody | its Python modules are for python3.1' \
+        || _p="$_p;modules of an older python are not found: $(printf '%s' "$_a" | grep -m1 PKG)"
+    rm -f "$_R/usr/lib/libfoo493.so.1"
+    _b="$(_sc)"
+    printf '%s\n' "$_b" | grep -q '^PKG nobody | .*links libfoo493.so.1, which nothing here provides' \
+        || _p="$_p;a program linked to a library that is gone is not found: $(printf '%s' "$_b" | grep -m1 PKG)"
+    rm -rf "$_R"
+fi
+grep -q 'p.set_defaults(func=cmd_update_checked)' "$pm_src" || _p="$_p;update --run does not check what it left behind"
+grep -q 'set_defaults(func=cmd_rebuild_needed)' "$pm_src" || _p="$_p;there is no rebuild-needed command"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "an update's leftovers are found (gone sonames, old python/perl modules); stacks parse safely in threads"
+fi
+
+# ---- the clean of git updates; a tolerated python error  (1.14.495) ------- #
+# The first `stack update system --run`: every git package's clean said "no
+# install script in /usr/src/pkgusr/p_xxhash -- cannot reapply" (its script
+# is install_xxhash), opencv 5.1.0 installed every file and was failed for
+# an optional numpy import in the middle of its log, and "xxhash updateed".
+_p=""
+_ro="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$T" 2>&1 <<'PYRA'
+import sys, types, os
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+h = os.path.join(sys.argv[2], "ra495", "p_xxhash"); os.makedirs(h, exist_ok=True)
+open(os.path.join(h, "install_xxhash"), "w").write("#!/bin/bash\n")
+m.pkgusr_home = lambda u: h
+m._versioned_script_in = lambda home: None
+m._canonical_script_path = lambda n: None
+m.shutil.which = lambda n: None
+r = m._reapply_install("p_xxhash")
+print("VERBS", m._verb_ing("update"), m._verb_ed("update"), m._verb_ing("install"), m._verb_ed("install"))
+PYRA
+)"
+printf '%s' "$_ro" | grep -q 'no install script' && _p="$_p;a git package's install_<name> is not found by the clean"
+printf '%s\n' "$_ro" | grep -qx 'VERBS Updating updated Installing installed' || _p="$_p;the verbs are still 'Updateing'/'updateed'"
+rm -rf "$T/ra495"
+_g="$(sed -n '/A PYTHON ERROR ENDS A PYTHON BUILD/,/BackendUnavailable: Cannot import|^ModuleNotFoundError/p' "$(dirname "$LFS_TOOL")/lfs-helper")"
+printf '%s' "$_g" | grep -q 'tail -n 40' || _p="$_p;a python import error anywhere in the log still fails the phase"
+sed -n '/^        _swallowed="\$(grep -vFf/,/")"$/p' "$(dirname "$LFS_TOOL")/lfs-helper" | head -3 | grep -q 'ModuleNotFoundError' \
+    && _p="$_p;ModuleNotFoundError is still in the whole-log pattern"
+# the same two greps on two logs
+_tol="$T/tol495.log"; { echo "-- Installing: /usr/lib/a.so"; echo "ModuleNotFoundError: No module named 'numpy'"
+                         for _i in $(seq 1 60); do echo "-- Installing: /usr/include/x$_i.hpp"; done; } > "$_tol"
+_end="$T/end495.log"; { for _i in $(seq 1 60); do echo "Processing $_i"; done; echo "Traceback (most recent call last):"
+                         echo "ModuleNotFoundError: No module named 'hatchling'"; } > "$_end"
+for _l in "$_tol" "$_end"; do
+    tail -n 40 "$_l" | grep -m1 -qE "BackendUnavailable: Cannot import|^ModuleNotFoundError: No module named" && echo FAIL || echo OK
+done > "$T/res495"
+[ "$(tr '\n' ' ' < "$T/res495")" = "OK FAIL " ] || _p="$_p;a tolerated import error and a fatal one are not told apart: $(tr '\n' ' ' < "$T/res495")"
+rm -f "$_tol" "$_end" "$T/res495"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "git updates are cleaned; a python error mid-log does not fail an install; updated, not updateed"
+fi
+
+# ---- clean-old cleans, it does not update; pinned tarballs follow  (1.14.496)
+# `clean-old --stack system --run` was `update <117 names> --reinstall
+# --install-only`: it rebuilt gst-plugins-rs from a moved branch and
+# offered 67 book packages with regenerated scripts -- none of it a clean.
+# And "what about all thoose pinned versions? ... can we make them newest
+# stable if not from a book": dmidecode, libnftnl, blfs-bootscripts and
+# dejavu were written-in versions, the font releases too, gst-plugins-rs
+# followed main (0.16-alpha), vulkan-tools/libva-utils rebuilt at every
+# commit to a branch for the same tag.
+_p=""
+mkdir -p "$T/pc496"
+printf '%s\n' '#!/bin/sh' 'case "$2" in vulkan) echo 1.4.341 ;; libva) echo 1.24.0 ;; *) exit 1 ;; esac' > "$T/pc496/pkg-config"
+chmod +x "$T/pc496/pkg-config"
+_c6="$(PKGUSR_CONFIG=/dev/null PATH="$T/pc496:$PATH" python3 - "$(realpath "$pm_src")" "$T" 2>&1 <<'PYC6'
+import sys, types, os, io, urllib.request
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+base = os.path.join(sys.argv[2], "co496"); os.makedirs(base, exist_ok=True)
+m.pkgusr_home = lambda n: os.path.join(base, m.pkgusr_name(n))
+for n in ("aa", "bb", "cc", "gone"):
+    h = m.pkgusr_home(n); os.makedirs(os.path.join(h, "src", n + "-1"), exist_ok=True)
+    open(os.path.join(h, "install_" + n), "w").write('name_version="%s-git"\n' % n)
+    open(os.path.join(h, ".pkgusr-installed"), "w").write(n + "-git\n")
+    open(os.path.join(h, "pkg.lst"), "w").write("/usr/bin/%s\n" % n)
+os.rmdir(os.path.join(m.pkgusr_home("cc"), "src", "cc-1"))      # no build tree
+m.list_all_users = lambda: ["aa", "bb", "cc", "gone"]
+class U:
+    def __init__(s, n): s.state, s.version, s.meta = ("installed" if n != "gone" else "new"), n + "-git", {}
+m.gather_user = U
+m._stack_targets = lambda s: ["aa", "bb", "cc", "gone"]
+calls = []
+for f in ("cmd_update", "_update_tar_packages", "_install_git_packages", "_git_pkg_state"):
+    setattr(m, f, (lambda f: lambda *a, **k: calls.append(f))(f))
+class R:
+    def __init__(s, rc): s.returncode = rc
+ran = []
+m.run_pm_install = lambda n, path, env, **k: (ran.append((n, os.path.basename(path), env.get("PM_MODE"))), R(1 if n == "bb" else 0))[1]
+cleaned = []
+m._clean_after_install = lambda u, old, t0: cleaned.append((u, sorted(old))) or 1
+out = io.StringIO(); so = sys.stdout; sys.stdout = out
+rc = m.cmd_clean_old(m._build_parser().parse_args(["clean-old", "gone", "--stack", "system", "--run", "--yes"]))
+sys.stdout = so
+print("UPDATE-CALLS", calls)
+print("RAN", ran)
+print("CLEANED", cleaned)
+print("RC", rc)
+
+for ln in out.getvalue().splitlines():
+    if ln.strip().startswith(("cc ", "gone ", "aa ", "bb ")):
+        print("ROW", " ".join(ln.split()))
+# no names: the pending ones, and none pending is not an error
+print("NONE", m.cmd_clean_old(m._build_parser().parse_args(["clean-old"])))
+m._clean_pending_mark("aa", "test")
+ran.clear(); out = io.StringIO(); sys.stdout = out
+m.cmd_clean_old(m._build_parser().parse_args(["clean-old", "--run", "--yes"]))
+sys.stdout = so
+print("PENDING-RAN", [r[0] for r in ran])
+# the real clean: undone -> written down; done -> cleared
+m2 = types.ModuleType("pm2"); m2.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m2.__dict__)
+m2.pkgusr_home = m.pkgusr_home
+f = os.path.join(base, "victim"); open(f, "w").write("x")
+m2._orphan_sweep = lambda *a, **k: [f]
+m2._reapply_install = lambda u: False
+m2.write_pkg_list = lambda *a, **k: None
+m2._plans_dir = lambda: base
+m2.remove_paths_as_user = lambda u, ps: [os.unlink(x) for x in ps if os.path.lexists(x)]
+os.makedirs(m.pkgusr_home("dd"), exist_ok=True)
+out = io.StringIO(); sys.stdout = out
+m2._clean_after_install("dd", {f}, 0)
+sys.stdout = so
+print("UNDONE", os.path.exists(f), bool(m2._clean_pending_why("dd")), "clean-old dd --run" in out.getvalue())
+m2._reapply_install = lambda u: (open(f, "w").write("new"), True)[1]
+sys.stdout = io.StringIO(); m2._clean_after_install("dd", {f}, 0); sys.stdout = so
+print("DONE", bool(m2._clean_pending_why("dd")))
+# install_local: an update without the clean is written down
+m2.run_pm_install = lambda *a, **k: R(0)
+m2.ask_yes_no = lambda *a, **k: True
+m2._user_exists = lambda a: True
+s = os.path.join(base, "s.sh"); open(s, "w").write("x")
+os.makedirs(m.pkgusr_home("ee"), exist_ok=True)
+sys.stdout = io.StringIO(); m2.install_local("ee", s, True, True, "update", clean=False); sys.stdout = so
+print("NOCLEAN", m2._clean_pending_why("ee").endswith("updated with --no-clean"))
+# the installed build's script first (sdl3: the book's script beside the git one)
+h = m.pkgusr_home("sdl3"); os.makedirs(h, exist_ok=True)
+open(os.path.join(h, "install_SDL3-3.4.18"), "w").write('name_version="SDL3-3.4.18"\n')
+open(os.path.join(h, "install_sdl3"), "w").write('name_version="sdl3-git"\n')
+open(os.path.join(h, "install_last"), "w").write('name_version="SDL3-3.4.18"\n')
+open(os.path.join(h, ".pkgusr-installed"), "w").write("sdl3-git\n")
+print("SCRIPT", os.path.basename(m._install_script_of("sdl3")))
+# a release directory is a list of releases
+pages = {"https://dl.example.org/pub/libnftnl/": '<a href="libnftnl-1.2.9.tar.xz">x</a> <a href="libnftnl-1.3.2.tar.xz">'
+         '<a href="libnftnl-1.3.2.tar.xz.sig"> <a href="libnftnl-1.10.0-rc1.tar.xz"> <a href="/pub/libnftnl/libnftnl-1.3.10.tar.xz">',
+         "https://dl.example.org/bs/": '<a href="blfs-bootscripts-20240209.tar.xz"> <a href="blfs-bootscripts-20250225.tar.xz">'}
+class P(io.BytesIO):
+    def __enter__(s): return s
+    def __exit__(s, *a): return False
+def fake(req, timeout=None):
+    u = req.full_url
+    if u not in pages: raise OSError("no")
+    return P(pages[u].encode())
+urllib.request.urlopen = fake
+print("DIR", m._dir_latest("https://dl.example.org/pub/libnftnl/libnftnl-{version}.tar.xz"),
+      m._dir_latest("https://dl.example.org/bs/blfs-bootscripts-{version}.tar.xz"),
+      repr(m._dir_latest("https://dl.example.org/none/x-{version}.tar.xz")),
+      m._tar_latest({"url": "https://dl.example.org/bs/blfs-bootscripts-{version}.tar.xz"}))
+print("FILL", m._tar_fill("dejavu-fonts-ttf-{version}.tar.bz2 {tag}", "version_2_37"))
+# a glob may name the installed version
+print("PC", m._follow_spec("latest:vulkan-sdk-{pc:vulkan}.*")[1], m._follow_spec("latest:2.{pc:libva:2}.*")[1],
+      m._follow_spec("latest:x-{pc:nothere}.*")[1])
+# built from a branch, the entry follows releases now
+m = m2
+m._ls_remote = lambda link, pattern=None, timeout=90: [("h1", "refs/heads/main")] if pattern == "refs/heads/*" else \
+    [("t1", "refs/tags/0.14.3"), ("t2", "refs/tags/0.15.2"), ("t3", "refs/tags/0.15.1"), ("t4", "refs/tags/0.16.0-alpha.1")]
+m._LATEST_TAGS.clear()
+h = m.pkgusr_home("rs"); os.makedirs(h, exist_ok=True)
+open(os.path.join(h, "install_rs"), "w").write('is_git="1"\nlink="https://x/rs.git"\ngit_ref="main"\n')
+m._canonical_script_path = lambda n: os.path.join(m.pkgusr_home(n), "install_" + n)
+m._dev_source = lambda n: ""
+m._git_clone_dir = lambda n, l: "/clone"
+head = ["c-main"]
+m._git = lambda clone, *a, **k: head[0] if a[:1] == ("rev-parse",) and a[1:2] == ("HEAD",) else ("c-0152" if "0.15.2^{commit}" in a else "")
+m._stack_source_map = lambda: {"rs": {"kind": "git", "opts": {"ref": "latest:0.15.*"}}}
+st = m._git_pkg_state("rs")
+print("BRANCH", st["kind"], st["ref"], st["newer_tags"], st.get("was_branch"), m._git_view_from_state(st, "latest:0.15.*"))
+head[0] = "c-0152"; m._LATEST_TAGS.clear()
+st = m._git_pkg_state("rs")
+print("ATTAG", st["ref"], st["newer_tags"], m._git_view_from_state(st, "latest:0.15.*")[3])
+PYC6
+)"
+for _w in "UPDATE-CALLS []" "RAN [('aa', 'install_aa', 'install'), ('bb', 'install_bb', 'install')]" \
+          "CLEANED [('aa', ['/usr/bin/aa'])]" "RC 1" "ROW cc cc-git no build tree" "ROW gone - not installed" \
+          "NONE 0" "PENDING-RAN ['aa']" "UNDONE True True True" "DONE False" "NOCLEAN True" "SCRIPT install_sdl3" \
+          "DIR 1.3.10 20250225 '' 20250225" "FILL dejavu-fonts-ttf-2.37.tar.bz2 version_2_37" \
+          "PC vulkan-sdk-1.4.341.* 2.24.* x-*.*" \
+          "BRANCH tag main ['0.15.2'] main ('main', '0.15.2', 'git latest', 'update available')" \
+          "ATTAG 0.15.2 [] current"; do
+    printf '%s\n' "$_c6" | grep -qxF "$_w" || _p="$_p;expected '$_w': $(printf '%s' "$_c6" | grep -m1 -E "^${_w%% *}|Error")"
+done
+_st6="$(dirname "$LFS_TOOL")/stacks"
+# no tar entry carries a written-in version any more
+_tp="$(awk '/^tar[[:space:]]/ { e = 1 } e && /url=/ { if (match($0, /url=[^ \\]+/)) print FILENAME ": " substr($0, RSTART, RLENGTH) }
+            !/\\$/ { e = 0 }' "$_st6"/*.stack | grep -vE '\{(tag|version)\}')"
+[ -z "$_tp" ] || _p="$_p;tarballs still pinned: $(printf '%s' "$_tp" | tr '\n' ' ')"
+grep -q 'ref=latest:0\.15\.\*' "$_st6/media.stack" || _p="$_p;gst-plugins-rs does not follow the 1.28 series' releases"
+grep -q 'ref=latest:vulkan-sdk-{pc:vulkan}\.\*' "$_st6/diag.stack" || _p="$_p;vulkan-tools still follows main"
+grep -q 'ref=latest:2\.{pc:libva:2}\.\*' "$_st6/diag.stack" || _p="$_p;libva-utils still follows master"
+grep -E '/releases/download/v?[0-9]' "$_st6/fonts.sh" | grep -q . && _p="$_p;fonts.sh still pins a release"
+grep -q "find \"\$dest\" -maxdepth 1 -type f -name \"\${glob##\*/}\" -delete" "$_st6/fonts.sh" \
+    && grep -q 'printf .%s\\n. "\$tag" > "\$dest/.release"' "$_st6/fonts.sh" \
+    || _p="$_p;fonts.sh does not replace an older release and record the new one"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "clean-old cleans each package from its own build and never updates; pinned tarballs, fonts and branch builds follow releases"
+fi
+
+# ---- late-deps in the table every list uses  (1.14.494) ------------------- #
+# "is there a nice command for the late deps? like also circular
+# dependencies" -- there was, with a layout of its own.
+_p=""
+_lo="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" 2>&1 <<'PYLD'
+import sys, types, argparse, time
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+T0 = 1_700_000_000
+homes = {"ffmpeg": "f", "alsa-lib": "a", "cairo": "c", "glib2": "g"}
+when = {"f": T0, "a": T0 + 3 * 86400, "c": T0, "g": T0 + 2 * 3600 + 86400}
+deps = {"f": {"recommended": ["alsa-lib"]}, "c": {"optional": ["glib2"]}, "a": {}, "g": {"required": ["cairo"]}}
+m._pkg_dirs = lambda: homes
+m._built_when = lambda h: (when[h], "pkg.lst")
+m._script_deps = lambda h: deps[h]
+m._resolve_dep = lambda d, inst: d if d in inst else None
+m._required_graph = lambda inst, kinds=("required",): {"glib2": {"cairo"}}
+m.cmd_late_deps(argparse.Namespace(kind=None, verbose=False, include_docs=False, why=False,
+                                   rebuild=False, run=False, package=[]))
+PYLD
+)"
+printf '%s\n' "$_lo" | grep -qE '^  PACKAGE +BUILT +CAN USE +KIND +INSTALLED LATER BY$' \
+    || _p="$_p;late-deps has no table header: $(printf '%s' "$_lo" | grep -m1 -E 'Error|error')"
+printf '%s\n' "$_lo" | grep -qE '^  ffmpeg +[0-9-]+ +alsa-lib +recommended +3 day\(s\)$' || _p="$_p;a dependency built days later is not a row"
+printf '%s\n' "$_lo" | grep -q 'in the stack:  put alsa-lib before ffmpeg' || _p="$_p;the orderable case does not say what to change"
+printf '%s\n' "$_lo" | sed -n '/no order exists/,$p' | grep -qE '^  cairo +[0-9-]+ +glib2 +optional +1 day\(s\)$' \
+    || _p="$_p;a circular case is not under 'no order exists'"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "late-deps lists what was built too early in the shared table, orderable and circular apart"
+fi
+
+# ---- updates clean the old version's files by default  (1.14.493) -------- #
+# "make sure we either remove the old data or we tell about a command that
+# will cleanup afterwards ... not that we remove parts that did not got
+# updated but are still needed".  The careful clean (park, install again,
+# judge; configs, other packages' files and linked libraries kept -- tested
+# above) was opt-in, so every update left the old files.
+_p=""
+_co="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" 2>&1 <<'PYCO'
+import sys, types
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+P = m._build_parser()
+print("DEFAULT", P.parse_args(["update", "x"]).clean, P.parse_args(["update", "x", "--no-clean"]).clean)
+seen = []
+m.cmd_update = lambda a: seen.append("update") or 0
+m.list_all_users = lambda: []
+print("OLD", m._build_parser().parse_args(["clean-old", "foo", "bar", "--run", "--yes"]).func is m.cmd_clean_old)
+print("NONE", m.cmd_clean_old(m._build_parser().parse_args(["clean-old"])), seen)
+PYCO
+)"
+printf '%s\n' "$_co" | grep -qx 'DEFAULT True False' || _p="$_p;update does not clean by default, or --no-clean does not turn it off: $(printf '%s' "$_co" | head -1)"
+# (1.14.496: clean-old is no update any more -- tested with its own block)
+printf '%s\n' "$_co" | grep -qxF 'NONE 0 []' || _p="$_p;clean-old without names and nothing pending is not a quiet 0"
+grep -q '"" if getattr(args, "clean", False) else "--no-clean",' "$pm_src" \
+    || _p="$_p;the resume command loses --no-clean"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "update removes the old version's files by default; clean-old does it for earlier updates"
 fi
 
 # ---- odd tags are not releases; the stack before the verb  (1.14.492) ----- #

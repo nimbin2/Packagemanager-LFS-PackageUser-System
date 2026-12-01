@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.492)
+# AI-modified: Claude Opus 5.5 (1.14.496)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -189,7 +189,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.492"
+TOOL_VERSION = "1.14.496"
 
 
 def _build_id():
@@ -5305,6 +5305,15 @@ def find_local_script(name):
     return None
 
 
+def _verb_ing(v):
+    """install -> Installing, update -> Updating ("Updateing" before 1.14.495)"""
+    return (v[:-1] if v.endswith("e") else v).capitalize() + "ing"
+
+
+def _verb_ed(v):
+    return v + ("d" if v.endswith("e") else "ed")
+
+
 def install_local(name, path, run, yes, verb="install", test=False, clean=False):
     """Build/install a single package from a local install script (custom or
     git-based).  Used by both install --local and update --local."""
@@ -5330,7 +5339,7 @@ def install_local(name, path, run, yes, verb="install", test=False, clean=False)
     if not yes and not ask_yes_no(f"Build and {verb} {name} now?"):
         printWarning("Aborted.")
         return
-    printHeader(f"{verb.capitalize()}ing {name} (local)")
+    printHeader(f"{_verb_ing(verb)} {name} (local)")
     env = {**os.environ, "PM_YES": "1" if yes else "0",
            "PM_MODE": "update" if verb == "update" else "all"}
     if test:
@@ -5346,7 +5355,10 @@ def install_local(name, path, run, yes, verb="install", test=False, clean=False)
         sys.exit(result.returncode)
     if clean:
         _clean_after_install(name, old_paths, t0)
-    printSuccess(f"Done -- {name} {verb}ed.  logs: {_pkg_log_dir(name)}")
+    elif verb == "update":
+        _clean_pending_mark(name, "updated with --no-clean")
+        printInfo(f"  old-version files kept (--no-clean); later:  packagemanager clean-old {name} --run")
+    printSuccess(f"Done -- {name} {_verb_ed(verb)}.  logs: {_pkg_log_dir(name)}")
 
 
 def _stack_source_map():
@@ -6142,9 +6154,15 @@ def _reapply_install(user):
     """
     user = pkgusr_name(user)
     home = pkgusr_home(user)
-    script = (_versioned_script_in(home)
-              or os.path.join(home, f"install_{user}"))
-    if not os.path.isfile(script):
+    # A GIT OR TAR PACKAGE'S SCRIPT IS install_<package> (1.14.495).  Only
+    # install_<version> and install_<account> were looked for, so every git
+    # update said "no install script in /usr/src/pkgusr/p_xxhash -- cannot
+    # reapply" and put its old files back: the clean never ran for them.
+    # THE BUILD THAT IS INSTALLED FIRST (1.14.496): sdl3's home has the
+    # book's install_SDL3-3.4.18 beside the git install_sdl3, and the
+    # versioned one was taken for a git build.
+    script = _install_script_of(user)
+    if not script:
         printError(f"  --clean: no install script in {home} -- cannot reapply")
         return False
     helper = shutil.which("lfs-helper")
@@ -6393,8 +6411,41 @@ def _follow_spec(ref):
     if r == "latest":
         return True, None
     if r.startswith("latest:"):
-        return True, (r[len("latest:"):] or None)
+        return True, (_pc_glob(r[len("latest:"):]) or None)
     return False, None
+
+
+# THE SERIES THAT MATCHES WHAT IS INSTALLED (1.14.496).  vulkan-tools must
+# be the release of the INSTALLED Vulkan headers (vulkan-sdk-1.4.341.*),
+# libva-utils the 2.<minor> of the installed libva.  They followed main and
+# master and picked the tag inside their build line -- so every commit to
+# main read as "update available" and rebuilt the same tag.  A glob may
+# name an installed version instead:
+#     {pc:vulkan}     pkg-config --modversion vulkan       1.4.341
+#     {pc:libva:2}    ...its second number                 24
+# Not installed (or no pkg-config): the placeholder matches anything.
+_PC_VERSIONS = {}
+
+
+def _pc_glob(glob):
+    def _one(m):
+        mod, part = m.group(1), m.group(2)
+        if mod not in _PC_VERSIONS:
+            try:
+                r = subprocess.run(["pkg-config", "--modversion", mod],
+                                   capture_output=True, text=True, timeout=10)
+                _PC_VERSIONS[mod] = r.stdout.strip() if r.returncode == 0 else ""
+            except (OSError, subprocess.SubprocessError):
+                _PC_VERSIONS[mod] = ""
+        v = _PC_VERSIONS[mod]
+        if not v:
+            return "*"
+        if part:
+            bits = v.split(".")
+            i = int(part) - 1
+            return bits[i] if 0 <= i < len(bits) else "*"
+        return v
+    return re.sub(r"\{pc:([A-Za-z0-9_.+-]+)(?::(\d))?\}", _one, glob or "")
 
 
 _LATEST_TAGS = {}
@@ -6423,12 +6474,56 @@ def _tar_follows(opts):
 
 def _tar_fill(s, tag):
     """{tag}: the release tag; {version}: its number (v2.7.9 -> 2.7.9,
-    jq-1.8.2 -> 1.8.2)."""
-    return (s or "").replace("{tag}", tag).replace("{version}", re.sub(r"^\D*(?=\d)", "", tag))
+    jq-1.8.2 -> 1.8.2, version_2_37 -> 2.37)."""
+    v = re.sub(r"(?<=\d)_(?=\d)", ".", re.sub(r"^\D*(?=\d)", "", tag))
+    return (s or "").replace("{tag}", tag).replace("{version}", v)
+
+
+# A RELEASE DIRECTORY IS A LIST OF RELEASES TOO (1.14.496).  dmidecode,
+# libnftnl and the BLFS bootscripts publish into a plain download
+# directory, not GitHub or NuGet -- so they were written into the stack as
+# pins ("a tarball pinned to ... edit the version").  The directory's own
+# index names every release; the url template's file name says which
+# entries are this package.
+_DIR_LATEST = {}
+
+
+def _dir_latest(url):
+    """The newest stable {version} a plain download directory offers for a
+    url whose FILE NAME holds the template (.../libnftnl-{version}.tar.xz).
+    '' when unknown."""
+    import urllib.request
+    d, _, fn = (url or "").rpartition("/")
+    if not d or "{" in d or ("{version}" not in fn and "{tag}" not in fn):
+        return ""
+    if url in _DIR_LATEST:
+        return _DIR_LATEST[url]
+    pat = re.compile("^" + re.escape(fn).replace(re.escape("{version}"), r"(\d[\w.+~]*?)")
+                     .replace(re.escape("{tag}"), r"(\d[\w.+~]*?)") + "$")
+    try:
+        with urllib.request.urlopen(
+                urllib.request.Request(d + "/", headers={"User-Agent": "packagemanager"}),
+                timeout=30) as r:
+            page = r.read(4 << 20).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        _DIR_LATEST[url] = ""
+        return ""
+    found = set()
+    for h in re.findall(r'href\s*=\s*["\']([^"\'#?]+)', page, re.I):
+        m = pat.match(urllib.request.unquote(h.rstrip("/").rsplit("/", 1)[-1]))
+        if m and _is_stable_tag(m.group(1)):
+            found.add(m.group(1))
+    if any(_dotted(v) for v in found):
+        found = {v for v in found if _dotted(v)}
+    best = max(found, key=_release_key) if found else ""
+    _DIR_LATEST[url] = best
+    return best
 
 
 def _tar_latest(opts):
-    """The newest release a templated tar url can take ('' unknown)."""
+    """The newest release a templated tar url can take ('' unknown):
+    GitHub's latest release, NuGet's newest version, or the newest file in
+    a plain download directory."""
     url = opts.get("url") or ""
     m = re.match(r"^https://github\.com/([^/]+)/([^/]+)/", url)
     if m:
@@ -6436,7 +6531,7 @@ def _tar_latest(opts):
     n = _NUGET_RE.match(url)
     if n:
         return _nuget_latest_version(n.group(1))
-    return ""
+    return _dir_latest(url)
 
 
 def _installed_var(name, var):
@@ -6516,6 +6611,24 @@ def _git_pkg_state(name, remote=True):
     elif ref:
         st["kind"] = "commit or missing ref"
         st["note"] = "the remote has no branch or tag called %s" % ref
+    # BUILT FROM A BRANCH, AND THE ENTRY FOLLOWS RELEASES NOW (1.14.496).
+    # gst-plugins-rs was built from main (0.16.0-alpha); its entry says
+    # ref=latest:0.15.*.  As a branch it was "behind" at every commit and an
+    # update rebuilt main again -- the entry never took effect.  What counts
+    # is the newest release the entry allows; a clone whose HEAD already IS
+    # that release (vulkan-tools checked out its tag in the build line) is
+    # current.
+    if st["follow"] and st["kind"] in ("branch", "default branch"):
+        newest = _latest_tag(link, _follow_spec(st["follow"])[1], tags=tags)
+        if newest:
+            at = _git(clone, "rev-parse", "-q", "--verify",
+                      newest + "^{commit}") if clone else ""
+            st["was_branch"] = st["ref"] or "default branch"
+            st["kind"], st["remote"], st["behind"] = "tag", "", None
+            if at and st["local"] and at == st["local"]:
+                st["ref"], st["newer_tags"] = newest, []
+            else:
+                st["newer_tags"] = [newest]
     # how far behind, when the clone already has the objects
     if st["kind"].endswith("branch") and st["local"] and st["remote"] \
             and st["local"] != st["remote"] and clone:
@@ -6542,6 +6655,9 @@ def _git_pkg_line(st):
         if not st["newer_tags"]:
             return "  %-20s %-14s tag, nothing newer released" % (n, ref)
         nt = st["newer_tags"]
+        if st.get("was_branch"):
+            return "  %-20s %-14s built from a branch; the entry follows releases: %s" % (
+                n, ref, nt[-1])
         return "  %-20s %-14s tag -- %d newer: %s" % (
             n, ref, len(nt), ", ".join(nt[-4:]))
     return "  %-20s %-14s %s %s" % (n, ref, st["kind"], st["note"])
@@ -7305,6 +7421,404 @@ def _needed_by(soname, skip_uid=None, dirs=None):
     return out
 
 
+# =========================================================================== #
+# command: rebuild-needed -- what an update left behind           (1.14.493)
+# =========================================================================== #
+#
+# "if i update python i might have to upgrade other packages that where
+# build with it ... so we dont have packages that cannot work because they
+# got compiled with an older .so version".  Three things break that way, and
+# each can be SEEN on disk -- no dependency list has to be right for it:
+#
+#   * a program or library records a soname (DT_NEEDED: libicuuc.so.76)
+#     that no file on the system provides any more -- the library moved to
+#     .so.77.  It will not start.
+#   * Python modules sit in /usr/lib/python3.N while python is now 3.N+1:
+#     the new python does not look there.
+#   * Perl modules sit in /usr/lib/perl5/5.N for a perl that is now 5.N+2.
+#
+# This finds the packages that own such files.  `update --run` runs it at
+# the end, `rebuild-needed --run` rebuilds them (--reinstall, in the order
+# update plans).  An update that keeps every soname -- the usual point
+# release -- leaves nothing behind, and nothing is rebuilt for nothing.
+
+_RB_SKIP = ("/usr/lib/modules", "/usr/lib/firmware", "/usr/lib/debug",
+            "/lib/modules", "/lib/firmware")
+
+
+def _elf_dynamic(path):
+    """(needed, soname) of an ELF64 little-endian file, or None -- read from
+    PT_DYNAMIC directly: one mmap, no readelf per file."""
+    import mmap, struct
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"\x7fELF":
+                return None
+            mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    except (OSError, ValueError):
+        return None
+    try:
+        if len(mm) < 64 or mm[4] != 2 or mm[5] != 1:
+            return None
+        phoff = struct.unpack_from("<Q", mm, 0x20)[0]
+        phentsize, phnum = struct.unpack_from("<HH", mm, 0x36)
+        loads, dyn = [], None
+        for i in range(phnum):
+            o = phoff + i * phentsize
+            if o + 56 > len(mm):
+                return None
+            p_type, _fl, p_off, p_vaddr, _pa, p_filesz = struct.unpack_from("<IIQQQQ", mm, o)
+            if p_type == 1:
+                loads.append((p_vaddr, p_off, p_filesz))
+            elif p_type == 2:
+                dyn = (p_off, p_filesz)
+        if not dyn:
+            return None
+        tags = []
+        o, end = dyn[0], min(dyn[0] + dyn[1], len(mm))
+        while o + 16 <= end:
+            t, v = struct.unpack_from("<qQ", mm, o)
+            if t == 0:
+                break
+            tags.append((t, v))
+            o += 16
+        strtab = next((v for t, v in tags if t == 5), None)
+        if strtab is None:
+            return None
+        soff = next((strtab - va + off for va, off, sz in loads if va <= strtab < va + sz), None)
+        if soff is None:
+            return None
+
+        def _s(x):
+            a = soff + x
+            b = mm.find(b"\0", a)
+            return mm[a:b].decode("utf-8", "replace") if a < len(mm) and b > a else ""
+        return ([_s(v) for t, v in tags if t == 1],
+                next((_s(v) for t, v in tags if t == 14), ""))
+    except (struct.error, ValueError, IndexError):
+        return None
+    finally:
+        mm.close()
+
+
+def _owner_pkg(path):
+    try:
+        uid = os.lstat(path).st_uid
+        return unprefix_pkgusr(pwd.getpwuid(uid).pw_name) if pwd else str(uid)
+    except (OSError, KeyError):
+        return "?"
+
+
+def _rebuild_needed_scan(root="/", dirs=None, quiet=False):
+    """{package: [why, ...]} -- see the block comment above."""
+    import sys as _sys
+    out = {}
+    def _add(pkg, why):
+        if pkg in ("?", "root"):
+            pkg = "(root's files)"
+        out.setdefault(pkg, [])
+        if why not in out[pkg]:
+            out[pkg].append(why)
+    # 1. sonames nothing provides
+    dirs = [os.path.join(root, d.lstrip("/")) for d in (dirs or _ELF_SCAN_DIRS)]
+    seen_real, provided, elfs = set(), set(), []
+    for d in dirs:
+        if not os.path.isdir(d) or os.path.realpath(d) in seen_real:
+            continue
+        seen_real.add(os.path.realpath(d))
+        for dp, dns, fns in os.walk(d):
+            if any(dp == os.path.join(root, s.lstrip("/")) or
+                   dp.startswith(os.path.join(root, s.lstrip("/")) + "/") for s in _RB_SKIP):
+                dns[:] = []
+                continue
+            for fn in fns:
+                p = os.path.join(dp, fn)
+                provided.add(fn)
+                if os.path.islink(p):
+                    continue
+                if ".so" in fn or os.access(p, os.X_OK):
+                    elfs.append(p)
+    try:
+        r = subprocess.run(["ldconfig", "-p"], capture_output=True, text=True, timeout=60)
+        for ln in r.stdout.splitlines():
+            m = re.match(r"\s+(\S+)\s+\(", ln)
+            if m:
+                provided.add(m.group(1))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    missing = {}
+    for p in elfs:
+        dynamic = _elf_dynamic(p)
+        if not dynamic:
+            continue
+        needed, soname = dynamic
+        if soname:
+            provided.add(soname)
+        for n in needed:
+            if "/" in n:
+                # a path, not a soname: $ORIGIN/../lib/libpython3.14.so.1.0
+                q = n.replace("${ORIGIN}", os.path.dirname(p)).replace("$ORIGIN", os.path.dirname(p))
+                if not q.startswith("/"):
+                    q = os.path.join(os.path.dirname(p), q)
+                elif not q.startswith(root.rstrip("/") + "/"):
+                    q = os.path.join(root, q.lstrip("/"))
+                if not os.path.exists(os.path.normpath(q)):
+                    missing.setdefault(p, []).append(n)
+            elif n not in provided:
+                missing.setdefault(p, []).append(n)
+    for p, ns in missing.items():
+        ns = [n for n in ns if "/" in n or n not in provided]
+        for n in ns:
+            _add(_owner_pkg(p), "links %s, which nothing here provides" % n)
+    # 2./3. modules for a python or perl that is not the one installed
+    py = "python%d.%d" % _sys.version_info[:2]
+    for d in sorted(glob.glob(os.path.join(root, "usr/lib/python3.*"))):
+        if os.path.basename(d) == py:
+            continue
+        sp = os.path.join(d, "site-packages")
+        for dp, _dns, fns in os.walk(sp):
+            for fn in fns:
+                pkg = _owner_pkg(os.path.join(dp, fn))
+                if pkg.lower() not in ("python", "python3"):
+                    _add(pkg, "its Python modules are for %s, python is %s"
+                         % (os.path.basename(d), py))
+    try:
+        pv = subprocess.run(["perl", "-e", 'printf "%vd", $^V'], capture_output=True,
+                            text=True, timeout=30).stdout.strip()
+        pmm = ".".join(pv.split(".")[:2])
+    except (OSError, subprocess.SubprocessError):
+        pmm = ""
+    if pmm:
+        for d in sorted(glob.glob(os.path.join(root, "usr/lib/perl5/5.*"))):
+            if os.path.basename(d) == pmm:
+                continue
+            for dp, _dns, fns in os.walk(d):
+                for fn in fns:
+                    pkg = _owner_pkg(os.path.join(dp, fn))
+                    if pkg.lower() != "perl":
+                        _add(pkg, "its Perl modules are for perl %s, perl is %s"
+                             % (os.path.basename(d), pmm))
+    return out
+
+
+def _rebuild_needed_report(found):
+    if not found:
+        printSuccess("  nothing was left behind: every soname is provided, every "
+                     "module is for the python and perl installed")
+        return []
+    printHeader("what an update left behind -- rebuild these")
+    rows = []
+    for pkg in sorted(found):
+        whys = found[pkg]
+        rows.append([pkg, whys[0] + (" (+%d more)" % (len(whys) - 1) if len(whys) > 1 else "")])
+    _print_table(("PACKAGE", "WHY"), rows, state_col=-1)
+    print()
+    names = [r[0] for r in rows if not r[0].startswith("(")]
+    if names:
+        printInfo("  rebuild them:  packagemanager rebuild-needed --run")
+    if any(r[0].startswith("(") for r in rows):
+        printInfo("  (root's files are no package's: lfs install --reinstall <name> for LFS core)")
+    return names
+
+
+def cmd_rebuild_needed(args):
+    printInfo("  looking for what links against what is gone, and for modules "
+              "of an older python or perl ...")
+    names = _rebuild_needed_report(_rebuild_needed_scan())
+    if not names or not args.run:
+        return 0
+    argv = ["update"] + names + ["--reinstall", "--run"]
+    argv += ["--yes"] if args.yes else []
+    ns = _build_parser().parse_args(argv)
+    ns._no_after_check = True
+    rc = cmd_update(ns) or 0
+    left = _rebuild_needed_scan()
+    if left:
+        print()
+        printWarning("  still left after the rebuild:")
+        _rebuild_needed_report(left)
+        return 1
+    return rc
+
+
+# A CLEAN THAT DID NOT HAPPEN IS WRITTEN DOWN (1.14.496).  An update whose
+# clean was undone (the install step failed on the reapply) or skipped
+# (--no-clean) leaves the old version's files behind, and the only record
+# of it was a line in a scrolled-away log.  The package's home now says
+# so, and `clean-old` with no names does exactly those packages.
+_CLEAN_PENDING = ".pkgusr-clean-pending"
+
+
+def _clean_pending_mark(user, why):
+    try:
+        with open(os.path.join(pkgusr_home(pkgusr_name(user)), _CLEAN_PENDING), "w") as f:
+            f.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M"), why))
+    except OSError:
+        pass
+
+
+def _clean_pending_clear(user):
+    try:
+        os.unlink(os.path.join(pkgusr_home(pkgusr_name(user)), _CLEAN_PENDING))
+    except OSError:
+        pass
+
+
+def _clean_pending_why(user):
+    try:
+        return open(os.path.join(pkgusr_home(pkgusr_name(user)),
+                                 _CLEAN_PENDING)).read().strip()
+    except OSError:
+        return ""
+
+
+def _clean_pending_list():
+    return sorted(n for n in list_all_users() if _clean_pending_why(n))
+
+
+def _install_script_of(name):
+    """The install script of the build that is installed: the one
+    .pkgusr-installed names, else the versioned install_<name>-<version>,
+    the canonical one, install_<package> (git and tar packages) and
+    install_<account>.  None when there is none."""
+    user = pkgusr_name(name)
+    home = pkgusr_home(user)
+    pkg = unprefix_pkgusr(user)
+    for s in (_installed_script(pkg), _versioned_script_in(home),
+              _canonical_script_path(pkg),
+              os.path.join(home, "install_%s" % pkg),
+              os.path.join(home, "install_%s" % user)):
+        if s and os.path.isfile(s):
+            return s
+    return None
+
+
+def _has_build_tree(name):
+    """False when the package's src/ is there and empty (nothing an install
+    step could install from); True otherwise -- a layout without src/ is
+    the runner's to judge."""
+    d = os.path.join(pkgusr_home(pkgusr_name(name)), "src")
+    if not os.path.isdir(d):
+        return True
+    try:
+        return any(os.path.isdir(os.path.join(d, f)) for f in os.listdir(d))
+    except OSError:
+        return True
+
+
+def cmd_clean_old(args):
+    """`clean-old [<pkg>...]`: the old version's files of packages updated
+    WITHOUT the clean (before 1.14.493, with --no-clean, or a clean that
+    was undone).  No names: the packages whose clean is recorded as not
+    done.  The installed version's install step runs again -- no download,
+    no compile, no version change -- and the same careful clean follows:
+    what that install puts back stays, what it does not is the old
+    version's and goes; configs, other packages' files and libraries
+    something links against stay.
+
+    IT USED TO BE `update --reinstall --install-only` (1.14.493-495), and
+    `clean-old --stack system` was therefore an UPDATE of 117 packages:
+    gst-plugins-rs fetched and rebuilt from a moved branch, tarballs asked
+    for newer releases, and 67 book packages had their scripts regenerated
+    for a "reinstall" -- with nothing of it being a clean.  Now each package
+    is cleaned on its own, from the script it was built with, and one that
+    cannot be does not stop the rest."""
+    names = list(args.packages)
+    if getattr(args, "stack", None):
+        _t = _stack_targets(args.stack)
+        if _t is None:
+            return 2
+        names += [n for n in _t if gather_user(n).state == "installed"]
+    pending_only = not names
+    if pending_only:
+        names = _clean_pending_list()
+        if not names:
+            printSuccess("No package has a clean left to do.")
+            printInfo("  a package updated before 1.14.493 (no clean then):"
+                      "  packagemanager clean-old <pkg>...")
+            return 0
+    seen, rows, todo = set(), [], []
+    for n in names:
+        if n in seen:
+            continue
+        seen.add(n)
+        u = gather_user(n)
+        why = _clean_pending_why(n)
+        if u.state != "installed":
+            rows.append([n, "-", "not installed"])
+            continue
+        script = _install_script_of(n)
+        if not script:
+            rows.append([n, u.version or "?", "no install script"])
+        elif not _pkglist_paths(n):
+            rows.append([n, u.version or "?", "no file list"])
+        elif not _has_build_tree(n):
+            rows.append([n, u.version or "?", "no build tree"])
+        else:
+            rows.append([n, u.version or "?", "pending" if why else "to check"])
+            todo.append((n, script))
+    printHeader("Old-version files: %d package(s)" % len(todo))
+    print()
+    _print_table(["PACKAGE", "INSTALLED", "STATE"], rows)
+    print()
+    printInfo("  each one: its install step runs again from the build that is"
+              " installed (no download, no compile, no version change);")
+    printInfo("  what it does not put back is the old version's and goes."
+              "  Configs, other packages' files and libraries in use stay.")
+    if any(r[2] in ("no build tree", "no install script", "no file list") for r in rows):
+        printInfo("  no build tree / script / file list: nothing to judge against"
+                  " -- those are left as they are.")
+    if not todo:
+        return 0
+    if not args.run:
+        printInfo("Dry run -- to do it:  packagemanager clean-old %s--run"
+                  % ("" if pending_only else
+                     ("--stack %s " % args.stack if getattr(args, "stack", None)
+                      and not args.packages else " ".join(args.packages) + " ")))
+        return 0
+    if not args.yes and not ask_yes_no("Clean %d package(s) now?" % len(todo)):
+        printWarning("Aborted.")
+        return 0
+    env = {**os.environ, "PM_MODE": "install", "PM_NO_REFRESH": "1",
+           "PM_REINSTALL": "1", "PM_YES": "1" if args.yes else "0"}
+    failed, removed = [], 0
+    for i, (n, script) in enumerate(todo, 1):
+        printHeader("(%d/%d) Cleaning %s" % (i, len(todo), n))
+        printInfo("  script : %s" % script)
+        old = _pkglist_paths(n)
+        t0 = time.time()
+        r = run_pm_install(n, script, env)
+        if r.returncode != 0:
+            failed.append(n)
+            printError("  %s: the install step failed (exit %d) -- nothing removed."
+                       "  logs: %s" % (n, r.returncode, _pkg_log_dir(n)))
+            continue
+        got = _clean_after_install(n, old, t0)
+        removed += got or 0
+        if _clean_pending_why(n):
+            failed.append(n)
+    print()
+    printSuccess("clean-old: %d package(s), %d old file(s) removed%s"
+                 % (len(todo) - len(failed), removed,
+                    (", %d failed: %s" % (len(failed), " ".join(failed))) if failed else ""))
+    return 1 if failed else 0
+
+
+def cmd_update_checked(args):
+    """`update`, then -- after a run that installed something -- what it left
+    behind (1.14.493)."""
+    rc = cmd_update(args)
+    if getattr(args, "run", False) and not getattr(args, "_no_after_check", False):
+        print()
+        printInfo("  checking what the update may have left behind ...")
+        names = _rebuild_needed_report(_rebuild_needed_scan())
+        if names and getattr(args, "yes", False):
+            printInfo("  --yes: rebuilding them now")
+            ns = argparse.Namespace(run=True, yes=True)
+            return cmd_rebuild_needed(ns) or rc
+    return rc
+
+
 def cmd_used_by(args):
     """What still links against this library, or this package's libraries."""
     target = args.name
@@ -7388,6 +7902,7 @@ def _clean_after_install(user, old_paths, since):
         printInfo("  --clean: no leftover files from the old version.")
         printInfo("  --clean: regenerating the file manifest...")
         write_pkg_list(user, background=False)
+        _clean_pending_clear(user)
         return 0
 
     files = [p for p in victims if os.path.islink(p) or not os.path.isdir(p)]
@@ -7409,10 +7924,10 @@ def _clean_after_install(user, old_paths, since):
         n = _unpark_all(user)
         printError(f"  --clean: NOT DONE -- put {n} file(s) back as they were.")
         printInfo("    The upgrade itself is installed; only the clean-up was undone.")
-        _pre = pkgusr_prefix()
-        printInfo("    Fix the install step, then:  packagemanager update "
-                  f"{user[len(_pre):] if _pre and user.startswith(_pre) else user}"
-                  " --reinstall --clean --run")
+        _clean_pending_mark(user, "the clean was undone: the install step failed on the reapply")
+        printInfo("    Fix the install step, then (no rebuild):  packagemanager clean-old "
+                  f"{unprefix_pkgusr(user)} --run")
+        printInfo("    (`packagemanager clean-old` alone lists every package with a clean left to do)")
         write_pkg_list(user, background=False)
         return 0
 
@@ -7439,6 +7954,7 @@ def _clean_after_install(user, old_paths, since):
         printInfo("  --clean: nothing was an orphan after all")
     printInfo("  --clean: regenerating the file manifest...")
     write_pkg_list(user, background=False)
+    _clean_pending_clear(user)
     return len(gone)
 
 
@@ -8356,7 +8872,7 @@ def cmd_update(args):
                     "--recursive" if getattr(args, "recursive", False) else "",
                     "--reinstall" if args.reinstall else "",
                     "--regenerate" if getattr(args, "regenerate", False) else "",
-                    "--clean" if getattr(args, "clean", False) else "",
+                    "" if getattr(args, "clean", False) else "--no-clean",
                     "--test" if getattr(args, "test", False) else "",
                     "--keep-sources" if getattr(args, "keep_sources", False) else "",
                     "-e" if args.ignore_recommended else "",
@@ -8389,6 +8905,10 @@ def cmd_update(args):
             printInfo("Note: --reinstall reuses each package's edited "
                       "install_<ver> script if present; add --regenerate to "
                       "rebuild the scripts from the book instead.")
+        if getattr(args, "clean", False):
+            printInfo("Old files: each package's files from the previous version "
+                      "that the new one no longer installs are removed after it "
+                      "installs (--no-clean keeps them).")
         return
 
     print()
@@ -8485,6 +9005,8 @@ def cmd_update(args):
             sys.exit(result.returncode)
         if getattr(args, "clean", False):
             _clean_after_install(name, old_paths, t0)
+        elif iv != "(reinstall)" and not install_only:
+            _clean_pending_mark(name, "updated %s -> %s with --no-clean" % (iv, bv))
         _maybe_remove_old_sources(name, bv, getattr(args, "keep_sources", False))
         remaining = [p for p in remaining if p[0] != anchor]
         save_plan("update", plan_key, remaining)
@@ -8993,28 +9515,39 @@ def cmd_late_deps(args):
             cosmetic.append((name, when, src, d))
 
     def _show(rows, header, note):
+        # THE TABLE EVERY LIST USES (1.14.494): one row per dependency that
+        # came later, the package named once; the fix under it.
         if not rows:
             return
         print("")
         printHeader(header)
         printInfo("  " + note)
+        trows, fixes, same = [], [], False
         for name, when, src, late in sorted(rows, key=lambda r: -len(r[3])):
-            print("")
-            printWarning("%s  (built %s)"
-                         % (name, time.strftime("%Y-%m-%d", time.localtime(when))))
-            for kind, got, _dep, gap in late:
+            first = True
+            for kind, got, _dep, gap in sorted(late, key=lambda x: -x[3]):
                 when_s = ("%d day(s)" % (gap // 86400) if gap >= 86400
                           else "%d hour(s)" % (gap // 3600))
-                print("    %-12s %-22s installed %s later%s"
-                      % (kind, got, when_s,
-                         "  <- same session: only a probe can settle it"
-                         if gap < 21600 else ""))
+                if gap < 21600:
+                    when_s += " *"
+                    same = True
+                trows.append([name if first else "",
+                              time.strftime("%Y-%m-%d", time.localtime(when)) if first else "",
+                              got, kind, when_s])
+                first = False
             # SAY WHAT TO CHANGE, not just what is wrong.  The orderable ones
             # are a stack edit; without the line the reader has to work out
             # which file and which position.
             if rows is orderable:
-                print("    in the stack:  put %s before %s"
-                      % (", ".join(sorted({g for _k, g, _d, _x in late})), name))
+                fixes.append("    in the stack:  put %s before %s"
+                             % (", ".join(sorted({g for _k, g, _d, _x in late})), name))
+        _print_table(("PACKAGE", "BUILT", "CAN USE", "KIND", "INSTALLED LATER BY"),
+                     trows, state_col=-1)
+        if same:
+            printInfo("  * within hours of each other (one session): "
+                      "only a probe can settle it -- packagemanager probe")
+        for f in fixes:
+            print(f)
 
     if not problems:
         printSuccess("no package was built before something it can use.")
@@ -15072,6 +15605,17 @@ def _warn_shadowed_stack(found):
                  "to use the installed stack")
 
 
+# THE PARSE'S BOOKKEEPING IS PER THREAD (1.14.493).  The include-once set and
+# the include chain were attributes of the function itself -- one set for
+# the whole process.  `stack update` asks git remotes in eight threads, and
+# two of them parsing the stack files at once each saw the other's "already
+# spliced": wayland.stack's entries went missing from one map, and seatd and
+# wlroots lost their ref=latest (wlroots offered 0.20.2 across its 0.19
+# series).  Each thread now has its own.
+import threading as _threading
+_PARSE_TLS = _threading.local()
+
+
 def _parse_stack_file(path):
     """-> list of {kind, target, opts{}} in file order.  Raises ValueError
     with a line number on anything malformed -- a plan half-understood is
@@ -15089,9 +15633,9 @@ def _parse_stack_file(path):
     # and cleared it, so `include media` started fresh and media's own
     # `include avoid` spliced the 87 exclusions a second time -- and a third
     # for the nesting: 332 entries where there are 158.
-    _top_parse = getattr(_parse_stack_file, "_spliced", None) is None
+    _top_parse = getattr(_PARSE_TLS, "spliced", None) is None
     if _top_parse:
-        _parse_stack_file._spliced = {os.path.abspath(path)}
+        _PARSE_TLS.spliced = {os.path.abspath(path)}
     # A LINE MAY CONTINUE.
     #
     # Every entry had to be one line, so sway.stack's are 300 characters wide
@@ -15165,7 +15709,7 @@ def _parse_stack_file(path):
                                      % (path, n, _inc))
                 # A CYCLE WOULD RECURSE FOR EVER, and the error a reader gets
                 # from a RecursionError names none of the files involved.
-                _seen = getattr(_parse_stack_file, "_including", set())
+                _seen = getattr(_PARSE_TLS, "including", set())
                 if os.path.abspath(_p) in _seen:
                     raise ValueError("%s:%d: include %s: circular include"
                                      % (path, n, _inc))
@@ -15177,16 +15721,16 @@ def _parse_stack_file(path):
                 # avoided package listed three times in the plan.  A second
                 # include of the same file adds nothing by definition, so
                 # skip it.
-                _sp = _parse_stack_file._spliced
+                _sp = _PARSE_TLS.spliced
                 if os.path.abspath(_p) in _sp:
                     continue                     # already in this plan
                 _sp.add(os.path.abspath(_p))
                 _seen = _seen | {os.path.abspath(path)}
-                _parse_stack_file._including = _seen
+                _PARSE_TLS.including = _seen
                 try:
                     entries.extend(_parse_stack_file(_p))
                 finally:
-                    _parse_stack_file._including = \
+                    _PARSE_TLS.including = \
                         _seen - {os.path.abspath(path)}
                 continue
             if len(parts) < 2:
@@ -15219,7 +15763,7 @@ def _parse_stack_file(path):
         raise ValueError("%s: the stack file has no entries" % path)
     finally:
         if _top_parse:
-            _parse_stack_file._spliced = None
+            _PARSE_TLS.spliced = None
     return entries
 
 
@@ -15550,6 +16094,8 @@ _STATE_COLOR = {
     "update available": "cyan", "newer than book": "dim",
     "not installed": "yellow", "not in book": "yellow", "not run": "yellow",
     "failed": "red", "missing script": "red",
+    "pending": "cyan", "to check": "dim", "no build tree": "yellow",
+    "no install script": "yellow", "no file list": "yellow",
 }
 _QUIET_BOOK_NOTES = [False]      # a view prints its table, not "read from <book>"
 
@@ -15813,6 +16359,9 @@ def _stack_rows(path, remote):
             if i not in far:
                 rows[i] = _entry_view(e, done_all, vmaps, remote)
         if far:
+            # built once, here, not by eight threads at once
+            _stack_source_map()
+            _stack_book_map()
             if remote:
                 printInfo("  asking %d git remote(s) and release site(s) what is "
                           "newest  (--offline: do not)" % len(far))
@@ -17891,6 +18440,11 @@ commands, by what you are doing:
     late-deps --rebuild --run  rebuild those, in dependency order
     late-deps <pkg> --why      the edges it used, and which names resolved
     used-by <lib> (needed-by)  what still links against a library
+    rebuild-needed [--run]     what an update left behind (a gone .so, old
+                               python/perl modules); --run rebuilds them
+    clean-old [<pkg>] [--run]  old-version files of packages updated without
+                               the clean (update cleans by default); no
+                               name: those whose clean is recorded as not done
     provider <program>         which package provides a program
 
   git packages
@@ -18501,10 +19055,22 @@ def _build_parser():
     p.add_argument("--ignore-prereqs", action="store_true",
                    help="start even when a build tool or variable the plan's "
                         "scripts need is missing (it will fail there)")
-    p.add_argument("--clean", action="store_true",
-                   help="before installing each new version, remove the old "
-                        "files (except configs under /etc,/var,... and the source "
-                        "tree) so no stale files are left behind")
+    # ON BY DEFAULT (1.14.493): "make sure we either remove the old data or
+    # tell about a command ... we really dont remove anything else than the
+    # data that is not required anymore".  The clean was opt-in, so every
+    # update left the old version's files behind.  It is safe to run by
+    # default because it never deletes on a guess: candidates are parked,
+    # the install runs again, what it puts back is current, only what it
+    # does not is removed -- never a config (/etc, /var ...), never another
+    # package's file, never a library something still links against, and
+    # everything is put back if that install fails.
+    p.add_argument("--clean", action="store_true", default=True,
+                   help="after installing each new version, remove the old "
+                        "version's files it no longer installs (the default; "
+                        "configs, other packages' files and libraries something "
+                        "still links against are kept)")
+    p.add_argument("--no-clean", dest="clean", action="store_false",
+                   help="keep the old version's files")
     p.add_argument("--test", action="store_true",
                    help="also run the package's test suite (between build and install)")
     p.add_argument("--local", metavar="SCRIPT",
@@ -18530,7 +19096,7 @@ def _build_parser():
     p.add_argument("-o", "--outdir", metavar="DIR",
                    help="where to write generated scripts "
                         "(default: /tmp/packagemanager/install_files)")
-    p.set_defaults(func=cmd_update)
+    p.set_defaults(func=cmd_update_checked)
 
     p = sub.add_parser("remove", help="uninstall a package's files "
                        "(keep user+home; --purge to remove those too)")
@@ -18944,6 +19510,25 @@ def _build_parser():
     p.add_argument("--run", action="store_true",
                    help="actually change git_ref= (default dry-run)")
     p.set_defaults(func=cmd_git_ref)
+
+    p = sub.add_parser("clean-old",
+                       help="remove the old version's files that packages "
+                            "updated without the clean still have (runs the "
+                            "install step again, no rebuild); no name: the "
+                            "packages whose clean is recorded as not done")
+    p.add_argument("packages", nargs="*")
+    p.add_argument("--stack", metavar="NAME", help="every installed package of a stack")
+    p.add_argument("--run", action="store_true", help="do it (default: the plan)")
+    p.add_argument("--yes", action="store_true", help="no questions")
+    p.set_defaults(func=cmd_clean_old)
+
+    p = sub.add_parser("rebuild-needed",
+                       help="what an update left behind: programs linked to a "
+                            "library version that is gone, modules of an older "
+                            "python or perl -- and --run rebuilds them")
+    p.add_argument("--run", action="store_true", help="rebuild them (--reinstall)")
+    p.add_argument("--yes", action="store_true", help="no questions")
+    p.set_defaults(func=cmd_rebuild_needed)
 
     p = sub.add_parser("used-by", aliases=["needed-by"],
                        help="what still links against a library, or against "

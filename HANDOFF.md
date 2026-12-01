@@ -11,16 +11,16 @@ book, because BLFS published no SysV edition for 13.0.  CORRECTED
 reads it (`from-book svn`), which for this machine is the better match: its
 pages carry SysV commands, not systemctl.
 
-    all six tools at 1.14.492  (lfs-backup has its own: 1.3.8)
-    lfs               09f8175
-    lfs-helper        4827376
-    packagemanager    353647d
-    blfs              da8817b
-    lfs-phases        e25df0a
+    all six tools at 1.14.496  (lfs-backup has its own: 1.3.8)
+    lfs               771953e
+    lfs-helper        d1f7a53
+    packagemanager    f2e889b
+    blfs              506b326
+    lfs-phases        1a61b61
     lfs-kernel        38efa69   (no version line of its own)
     lfs-backup        7651268   (1.3.8; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             846 PASS, 0 FAIL  (make check, with both books)
+    suite             851 PASS, 0 FAIL  (make check, with both books)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -246,6 +246,80 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.496 -- clean-old cleans (it updated); no pinned tarballs
+
+`clean-old --stack system --run` was `update <117> --reinstall
+--install-only`: gst-plugins-rs rebuilt from a moved branch, then 67 book
+packages offered with regenerated scripts (the user was told to answer n).
+Now cmd_clean_old runs each package's install step from _install_script_of
+(the build .pkgusr-installed names first -- also used by _reapply_install)
+and the careful clean; no update code, a failure does not stop the rest.
+An undone clean and an update with --no-clean leave
+~p_<pkg>/.pkgusr-clean-pending; `clean-old` alone does those.
+
+Pins gone: tar url={version} in a plain download directory (_dir_latest:
+dmidecode, libnftnl, blfs-bootscripts); dejavu from GitHub (version_2_37 ->
+2.37 in _tar_fill); fonts.sh takes the newest Nerd Fonts and Font Awesome
+6.* (7 renamed the family) and records <dir>/.release.  Globs may hold
+{pc:mod[:N]} (_pc_glob): vulkan-tools latest:vulkan-sdk-{pc:vulkan}.*,
+libva-utils latest:2.{pc:libva:2}.*.  gst-plugins-rs latest:0.15.* (the
+1.28 series; main was 0.16-alpha).  _git_pkg_state: a branch build whose
+entry follows releases is judged by the newest allowed tag (HEAD already
+there = current).  light stays on main: the fork has no tags.
+
+## 1.14.495 -- git updates get their clean; no false opencv failure
+
+From an update run: "--clean: no install script in p_xxhash -- cannot
+reapply" for every git package (xxhash, fcft): _reapply_install looked
+for install_<version> and install_<account>, a git/tar package's script
+is install_<package>.  Their clean was undone, nothing lost; clean-old
+does it now.  "updateed" / "Updateing": _verb_ing/_verb_ed.  opencv
+5.1.0 failed on "ModuleNotFoundError: numpy" mid-log (an optional stub
+generator) though the build finished: lfs-helper now counts Python
+import errors only in the last 40 log lines.
+
+## 1.14.494 -- late-deps in the shared table
+
+"is there a nice command for the late deps? like also circular
+dependencies" -- late-deps existed (1.14.159+: orderable / circular /
+cosmetic, --why, --rebuild in dependency order with cycles as units).
+Its report was per-package warning blocks; now _print_table: PACKAGE
+BUILT CAN USE KIND "INSTALLED LATER BY" per section, the "in the stack:
+put X before Y" lines under the orderable table, a footnote for gaps
+under 6 h (one session: only a probe can settle it).  README section.
+
+## 1.14.493 -- rebuild-needed; the stack parser is thread-safe
+
+- After 492 the update table was right except seatd/wlroots/libsrtp said
+  "git tag" (not following) -- wlroots offered 0.20.2 across its 0.19
+  series.  Cause: _parse_stack_file kept _spliced/_including ON THE
+  FUNCTION; _stack_rows runs _entry_view in 8 threads, each building
+  _stack_source_map -> concurrent parses saw each other's "already
+  spliced" and dropped includes (reproduced: 200 parallel parses of
+  system.stack gave 11 different entry counts and "circular include").
+  Now threading.local (_PARSE_TLS), and _stack_rows builds
+  _stack_source_map/_stack_book_map before the pool.
+- "if i update python ... packages compiled with an older .so": already
+  there: update -R (book reverse deps), --clean keeps a library something
+  still NEEDs, used-by, late-deps.  Missing was the after-the-fact check.
+  `rebuild-needed`: _elf_dynamic (ELF64 LE, PT_DYNAMIC via mmap, no
+  readelf) over _ELF_SCAN_DIRS minus modules/firmware/debug; a NEEDED
+  soname no file basename / DT_SONAME / ldconfig -p provides (path-style
+  NEEDED resolved with $ORIGIN); site-packages of a python3.N that is not
+  the running python; /usr/lib/perl5/5.N not the installed perl.  Owner
+  uid -> package.  --run: update <them> --reinstall --run, then scans
+  again.  `update` is now cmd_update_checked: after --run it reports;
+  with --yes it rebuilds.  A real scan of this workspace: ~20 s.
+- "make sure we either remove the old data or we tell about a command":
+  update's --clean (park, install again, judge; configs, other packages'
+  files and still-NEEDed libraries kept; unpark all if the install fails
+  -- 1.14.311 and on) is now the DEFAULT; --no-clean opts out (and the
+  resume command keeps it).  `clean-old <pkg>... | --stack <name>` =
+  `update <pkgs> --reinstall --install-only` with the clean, for
+  packages updated before this (manifests are cumulative, so the old
+  files are still listed).  Needs the build tree; without it the install
+  fails and everything is unparked.
 
 ## 1.14.492 -- odd tags, verb order, the build book in the tree
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.492)
+# AI-modified: Claude Opus 5.5 (1.14.496)
 
 # --------------------------------------------------------------------------- #
 # Read ourselves ONCE, before doing anything.
@@ -50,7 +50,7 @@ set -u
 # Bump on every change that alters behaviour.  `lfs-helper --version` makes it
 # possible to tell at a glance whether the copy inside the chroot is the one
 # that was just fixed -- guessing at that has wasted a lot of time.
-LFS_HELPER_VERSION="1.14.492"
+LFS_HELPER_VERSION="1.14.496"
 
 # A fingerprint of this file's own contents.  A hand-maintained version number
 # goes stale the moment someone forgets to bump it -- and the reason for
@@ -6794,7 +6794,15 @@ run_phase_as() {
         _shared_hit="$(grep -Ff "$_ign" "$log" 2>/dev/null \
                        | grep -m1 -E ": Permission denied$|Operation not permitted")"
         _swallowed="$(grep -vFf "$_ign" "$log" 2>/dev/null \
-                      | grep -m1 -E "^(make(\[[0-9]+\])?|ninja): \*\*\* .*(Error [0-9]+|build stopped)|^ninja: build stopped|^install: cannot create|: Permission denied$|^CMake Error|^-- Configuring incomplete|^configure: error:|^meson\.build:[0-9]+:[0-9]+: ERROR:|^ERROR: Unhandled python|^error: could not compile|^fatal: could not read Username|^fatal: repository .* not found|^fatal: Authentication failed|BackendUnavailable: Cannot import|^ModuleNotFoundError: No module named")"
+                      | grep -m1 -E "^(make(\[[0-9]+\])?|ninja): \*\*\* .*(Error [0-9]+|build stopped)|^ninja: build stopped|^install: cannot create|: Permission denied$|^CMake Error|^-- Configuring incomplete|^configure: error:|^meson\.build:[0-9]+:[0-9]+: ERROR:|^ERROR: Unhandled python|^error: could not compile|^fatal: could not read Username|^fatal: repository .* not found|^fatal: Authentication failed")"
+        # A PYTHON ERROR ENDS A PYTHON BUILD (1.14.495).  A pip or build
+        # backend that cannot import what it needs stops there, and its
+        # traceback is the end of the log.  opencv's install runs an optional
+        # stub generator that wants numpy, prints the ModuleNotFoundError, and
+        # goes on installing 150 more files -- and that update was failed for
+        # it.  So these two count only near the end of the log.
+        [ -n "$_swallowed" ] || _swallowed="$(grep -vFf "$_ign" "$log" 2>/dev/null | tail -n 40 \
+                      | grep -m1 -E "BackendUnavailable: Cannot import|^ModuleNotFoundError: No module named")"
         rm -f "$_ign"
         if [ -z "$_swallowed" ] && [ -n "$_shared_hit" ]; then
             warn "a shared registry file could not be updated:"

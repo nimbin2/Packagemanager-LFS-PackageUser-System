@@ -1,5 +1,5 @@
 # network.stack -- wired and wireless networking, for a SysV system.
-# stack-version: 1.14.492
+# stack-version: 1.14.496
 # AI-modified: Claude Opus 5.5 (1.14.490)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
@@ -35,11 +35,9 @@ book   wireless_tools           # iwconfig/iwlist, if you want them
 book   libmnl                   # minimal netlink library; libnftnl needs it
 
 # libnftnl is NOT a BLFS package -- the nf_tables netlink API that the nft
-# backend of iptables is built on.  Version 1.3.2 is what netfilter.org's
-# own news page lists as current (released 2026-08-31); check the tarball
-# against the .sha256 beside it before trusting this line, and bump it when
-# upstream moves -- `--check-refs` asks git remotes and cannot see a tar url.
-tar    libnftnl url=https://www.netfilter.org/pub/libnftnl/libnftnl-1.3.2.tar.xz pkg=libnftnl-1.3.2.tar.xz have=/usr/lib/libnftnl.so build="./configure --prefix=/usr --disable-static; make" install="make install"
+# backend of iptables is built on.  {version}: the newest release in
+# netfilter.org's download directory (1.3.2 when this was written).
+tar    libnftnl url=https://www.netfilter.org/pub/libnftnl/libnftnl-{version}.tar.xz pkg=libnftnl-{version}.tar.xz have=/usr/lib/libnftnl.so build="./configure --prefix=/usr --disable-static; make" install="make install"
 
 # THE BOOK DISABLES NFTABLES; THIS MACHINE'S KERNEL HAS NOTHING ELSE.
 #

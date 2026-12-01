@@ -1,5 +1,5 @@
 # services.stack -- the boot-time services a SysV desktop needs.
-# stack-version: 1.14.492
+# stack-version: 1.14.496
 # AI-modified: Claude Opus 5.5 (1.14.490)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
@@ -214,10 +214,11 @@ cfg    fcron-periodic \
 book   bluez \
        expect="command -v bluetoothctl >/dev/null && test -x /usr/libexec/bluetooth/bluetoothd"
 
-# blfs-bootscripts: 20250225 is the FINAL release (BLFS has stopped shipping
-# the SysV edition).  Only the scripts for services this system actually has
-# are installed -- adding one for something uninstalled just leaves a symlink
-# in rc?.d that fails at boot.
+# blfs-bootscripts: 20250225 looked like the final release when BLFS paused
+# its SysV edition; the edition is back, so the entry takes whatever is
+# newest in the download directory.  Only the scripts for services this
+# system actually has are installed -- adding one for something uninstalled
+# just leaves a symlink in rc?.d that fails at boot.
 #
 #   dbus         needed by sway, elogind and most of the desktop
 #   alsa         saves/restores the mixer state across reboots
@@ -232,8 +233,8 @@ book   bluez \
 # wpa hand-off to it) silently has nothing to run without it.  Adding a
 # package to the network stack was only half the job.
 tar    blfs-bootscripts \
-       url=https://anduin.linuxfromscratch.org/BLFS/blfs-bootscripts/blfs-bootscripts-20250225.tar.xz \
-       pkg=blfs-bootscripts-20250225.tar.xz \
+       url=https://anduin.linuxfromscratch.org/BLFS/blfs-bootscripts/blfs-bootscripts-{version}.tar.xz \
+       pkg=blfs-bootscripts-{version}.tar.xz \
        have=/etc/rc.d/init.d/dbus \
        build="true" \
        install="make install-dbus install-alsa install-bluetooth install-acpid install-fcron install-iptables install-random install-service-wpa install-service-dhcpcd install-sshd"

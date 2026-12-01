@@ -1,6 +1,6 @@
 # media.stack -- codecs, gstreamer, the WebRTC chain, webkitgtk, mpv, yt-dlp.
 # AI-modified: Claude Opus 5.5 (1.14.490)
-# stack-version: 1.14.492
+# stack-version: 1.14.496
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -148,13 +148,13 @@ book   gst10-libav expect="gst-inspect-1.0 avdec_h264 >/dev/null 2>&1"
 #     gst-plugin-AUDIOFX, not a plugin of its own.  Its noise model is the
 #     nnnoiseless crate, vendored by cargo, so there is no system library to
 #     install first.
-#   - ref=main is not a pin.  Upstream tags 0.14.x for GStreamer 1.28, but
-#     that pairing is unverified here, so this follows main rather than
-#     claiming a tag that may not match.  Pin it once a build succeeds:
-#     the ref that worked is the one to write down.
+#   - the release series goes with GStreamer's: 0.14.x is the 1.26 series,
+#     0.15.x the 1.28 one (0.15.0, Feb 2026), main is the next (0.16-alpha).
+#     So: the newest 0.15.* release.  When the book moves GStreamer to 1.30,
+#     move the glob to 0.16.*.
 git    gst-plugins-rs \
        url=https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs.git \
-       ref=main \
+       ref=latest:0.15.* \
        have=/usr/lib/gstreamer-1.0/libgstrswebrtc.so \
        build="cargo cbuild --release --library-type cdylib --prefix=/usr --libdir=/usr/lib -p gst-plugin-webrtc -p gst-plugin-rtp -p gst-plugin-dav1d -p gst-plugin-gtk4 -p gst-plugin-audiofx" \
        install="cargo cinstall --release --library-type cdylib --prefix=/usr --libdir=/usr/lib -p gst-plugin-webrtc -p gst-plugin-rtp -p gst-plugin-dav1d -p gst-plugin-gtk4 -p gst-plugin-audiofx" \

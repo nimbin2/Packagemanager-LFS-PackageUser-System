@@ -285,9 +285,31 @@ from -- a stable book does not change, so it finds nothing until you pick a
 newer one (`lfs update --book <version>`).
 
 Nothing is pinned: a git entry follows the newest stable release tag
-(`ref=latest`, or `ref=latest:release-3.*` within one series), a GitHub or
-NuGet download the newest release (`url=.../{tag}/...`). A build takes the
-newest once; `update` takes a newer one; the stack file is never edited.
+(`ref=latest`, or `ref=latest:release-3.*` within one series;
+`{pc:vulkan}` in the glob is the installed version of that pkg-config
+module). A tarball follows the newest release on GitHub, NuGet or a plain
+download directory (`url=.../libnftnl-{version}.tar.xz`). A build takes
+the newest once; `update` takes a newer one; the stack file is never edited.
+
+After an update, what was built against the old version: `update --run`
+ends with a check for programs and libraries linked to a library version
+that is gone, and for Python or Perl modules of an older python or perl.
+`packagemanager rebuild-needed` runs it alone; `--run` rebuilds them.
+
+Built before something it can use: `packagemanager late-deps` lists the
+packages configured before an optional or recommended dependency arrived
+(they were built without that feature). Where an order exists it says
+which stack line to move; where the dependency needs the package itself (a
+cycle) only a second build helps. `late-deps --rebuild --run` rebuilds
+them in dependency order.
+
+Old files: `update` removes what the previous version installed and the new
+one no longer does. Nothing is deleted on a guess -- the files are set
+aside, the install runs again, and only what it does not put back goes;
+configs, other packages' files and libraries something still uses stay.
+`--no-clean` keeps them, and so does a clean that could not finish; both
+are recorded, and `packagemanager clean-old --run` cleans those packages
+(no download, no compile). `clean-old <pkg>` cleans one updated earlier.
 
 `show` asks git remotes and release sites (GitHub, NuGet) what is newest;
 `--offline` does not. STATE is one of: current, update available, not

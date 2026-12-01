@@ -2,7 +2,7 @@
 # hdparm) and what the GPU does
 # (glxinfo, eglinfo, vulkaninfo, vainfo, nvtop), what input devices send
 # (evtest), and a one-screen summary of all of it (fastfetch).
-# stack-version: 1.14.492
+# stack-version: 1.14.496
 # AI-modified: Claude Opus 5.5 (1.14.490)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack.
@@ -25,10 +25,10 @@ book   hwdata \
 # WHAT THE BIOS SAYS.  dmidecode reads the SMBIOS tables: BIOS version
 # (what a kernel quirk keys on -- `dmidecode -s bios-version`), model,
 # serial, and each memory slot (`dmidecode -t memory`).  Not in BLFS.
-# CHECKED: 3.7 (Dec 2025) is the newest release on savannah.
+# {version}: the newest release in savannah's download directory.
 tar    dmidecode \
-       url=https://download.savannah.gnu.org/releases/dmidecode/dmidecode-3.7.tar.xz \
-       pkg=dmidecode-3.7.tar.xz \
+       url=https://download.savannah.gnu.org/releases/dmidecode/dmidecode-{version}.tar.xz \
+       pkg=dmidecode-{version}.tar.xz \
        prog=dmidecode \
        build="make prefix=/usr" \
        install="make prefix=/usr install" \
@@ -132,12 +132,14 @@ git    mesa-demos \
 # CHECKED: github KhronosGroup/Vulkan-Tools tags are vulkan-sdk-1.4.N.M, up
 # to vulkan-sdk-1.4.357.0.  Its CMake asks for VulkanHeaders of ITS OWN
 # version, so a fixed pin breaks the first time the book moves the headers.
-# The clone is full (tags included), so the build checks out the newest tag
-# for the INSTALLED loader's version -- nothing to edit on an update.
+# ref: the newest release for the INSTALLED loader ({pc:vulkan} is its
+# pkg-config version), so it moves when the book moves the loader -- not at
+# every commit to main.  The build line checks out the same tag again, as a
+# safety net for a build without pkg-config.
 # BUILD_ICD=OFF: the mock driver is for testing the loader, not a GPU.
 git    vulkan-tools \
        url=https://github.com/KhronosGroup/Vulkan-Tools.git \
-       ref=main \
+       ref=latest:vulkan-sdk-{pc:vulkan}.* \
        needs=vulkan-loader,glslang,wayland-protocols \
        have=/usr/bin/vulkaninfo \
        build='v=$(pkg-config --modversion vulkan); t=$(git tag -l "vulkan-sdk-$v.*" | sort -V | tail -1); test -n "$t" || { echo "no Vulkan-Tools tag for vulkan $v"; exit 1; }; git checkout -q "$t" && cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DBUILD_ICD=OFF -DBUILD_TESTS=OFF && cmake --build build' \
@@ -148,11 +150,12 @@ git    vulkan-tools \
 #
 # CHECKED: github intel/libva-utils tags 2.20.1 ... 2.24.0.  Its minor
 # follows libva's (libva 2.24 = VA-API 1.24, whose .pc reports 1.24.x), so
-# the build picks the newest 2.<that minor>.* tag.  On AMD, vainfo lists
-# profiles only if Mesa was built with its VA-API driver (radeonsi).
+# ref is the newest 2.<that minor>.* release ({pc:libva:2}: the second
+# number of the installed libva's pkg-config version).  On AMD, vainfo
+# lists profiles only if Mesa was built with its VA-API driver (radeonsi).
 git    libva-utils \
        url=https://github.com/intel/libva-utils.git \
-       ref=master \
+       ref=latest:2.{pc:libva:2}.* \
        needs=libva \
        have=/usr/bin/vainfo \
        build='m=$(pkg-config --modversion libva | cut -d. -f2); t=$(git tag -l "2.$m.*" | sort -V | tail -1); test -n "$t" || { echo "no libva-utils tag for libva 2.$m"; exit 1; }; git checkout -q "$t" && rm -rf build && meson setup build --prefix=/usr --buildtype=release -Dx11=false -Dwayland=true -Ddrm=true && ninja -C build' \
