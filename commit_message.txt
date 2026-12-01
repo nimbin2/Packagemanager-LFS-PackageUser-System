@@ -1,16 +1,15 @@
-1.14.471: su refused root -- repair /etc/pam.d/su, name it in the report
+1.14.492: odd tags are not releases; the build book in the tree
 
-Every build after the services stack failed "su: Authentication
-failure": su links PAM and /etc/pam.d/su was missing, so PAM fell back
-to /etc/pam.d/other, which denies root too.
-
-- services.stack: shadow-pam's expect= checks /etc/pam.d/su when su
-  links libpam, so the cached step runs again.
-- shadow-pam.sh: when the configure phase cannot run through su, the
-  script's configure_pkg (the book's commands) runs as root; shadow is
-  never rebuilt against PAM while su or system-auth is missing.
-- lfs-helper: a build that fails on su itself says so, with the fix,
-  instead of "no line matched the usual error patterns".
+- packagemanager: where dotted versions exist, only they count as
+  releases -- cvsImport27Mar2013, 20060301-alt06 and r42 were "newer"
+  than v2.6.0, 2.18.0 and v0.8.3 by their raw numbers.
+- `stack <name> <verb>` works as well as `stack <verb> <name>`.
+- lfs: the chroot refresh copies the build book (and its wget-list and
+  md5sums) into the tree's store when it is missing.  Without it,
+  `lfs update` inside the tree compared with the development book and
+  did not say so.  It now always names the book it compared with, and
+  packagemanager's LFS core line repeats it.
+- Test blocks added.  make check: 846 PASS, 0 FAIL.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011fX6Wu4ytSyonAjwWr4mSA

@@ -1,4 +1,5 @@
 #!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.483)
 # bootscripts.sh -- give every installed service the bootscript it needs.
 #
 # THE PACKAGE AND THE THING THAT STARTS IT COME FROM DIFFERENT TARBALLS.
@@ -13,6 +14,15 @@
 # checks what exists before and after, and a package that is not installed is
 # skipped -- an init script for something absent is a symlink in rc?.d that
 # fails at boot.
+#
+# NOT EVERY SERVICE STARTS AT BOOT (1.14.483).  The 5th column, boot, says
+# `no` for bluetooth and sshd on this machine: the script is installed, its
+# S links in rc?.d are removed.  `--check` exits 1 while one of them still
+# has a start link -- the stack's expect=, so a reinstall that puts the
+# links back is noticed and undone.
+#
+#   bootscripts.sh            install what is missing, apply the boot column
+#   bootscripts.sh --check    exit 0 when the boot column is in force
 set -u
 
 CONF="${BOOTSCRIPTS_CONF:-/etc/pkgusr/stacks/bootscripts.conf}"
@@ -21,6 +31,12 @@ BASE="${PKGUSR_BASE:-/usr/src}"
 DO_IFCONFIG="${BOOTSCRIPTS_IFCONFIG:-yes}"
 SYSCONFIG="${BOOTSCRIPTS_SYSCONFIG:-/etc/sysconfig}"
 SYSNET="${BOOTSCRIPTS_SYSNET:-/sys/class/net}"
+RCD="${BOOTSCRIPTS_RCD:-/etc/rc.d}"
+# where `packagemanager service <name> disable` records the links it took
+# out, so `enable` puts back exactly those (the priority number is in the
+# blfs-bootscripts Makefile and nowhere else)
+SVC_STATE="${BOOTSCRIPTS_SVC_STATE:-/var/lib/pkgusr/services}"
+CHECK=0; [ "${1:-}" = --check ] && CHECK=1
 fail=0
 note() { echo "#  $*"; }
 warn() { echo "!! $*"; fail=1; }
@@ -41,6 +57,31 @@ have_any() {
 }
 
 [ -r "$CONF" ] || { warn "no $CONF to read"; exit 1; }
+
+# ---- the boot column ------------------------------------------------------
+# the init.d scripts whose package is here and whose line says boot = no
+noboot_names() {
+    local raw f1 f2 f3 f4 f5 c
+    while IFS= read -r raw || [ -n "$raw" ]; do
+        case "$(trim "$raw")" in ""|\#*) continue ;; esac
+        IFS='|' read -r f1 f2 f3 f4 f5 <<< "$raw"
+        case "$(trim "$f1")" in package|user) continue ;; esac
+        [ "$(trim "${f5:-}")" = no ] || continue
+        have_any "$(trim "$f2")" || continue
+        for c in $(trim "$f4" | tr ',' ' '); do
+            case "$c" in */rc.d/init.d/*) printf '%s\n' "${c##*/}" ;; esac
+        done
+    done < "$CONF"
+}
+# the S links that start <name>, in every runlevel
+start_links() { ls -1d "$RCD"/rc?.d/S[0-9][0-9]"$1" 2>/dev/null; }
+
+if [ "$CHECK" = 1 ]; then
+    for n in $(noboot_names); do
+        [ -z "$(start_links "$n")" ] || exit 1
+    done
+    exit 0
+fi
 
 # ---- 1. the unpacked blfs-bootscripts tree --------------------------------
 # WHERE THE RUNNER PUTS IT, not where it seems it should be.  lfs-phases
@@ -92,7 +133,7 @@ note "bootscripts: $SRC"
 targets=""; skipped=""; already=""; checks=""
 while IFS= read -r raw || [ -n "$raw" ]; do
     case "$(trim "$raw")" in ""|\#*) continue ;; esac
-    IFS='|' read -r f1 f2 f3 f4 <<< "$raw"
+    IFS='|' read -r f1 f2 f3 f4 _f5 <<< "$raw"
     pkg="$(trim "$f1")"; proof="$(trim "$f2")"
     tgts="$(trim "$f3")"; creates="$(trim "$f4")"
     case "$pkg" in package|user) continue ;; esac
@@ -135,6 +176,29 @@ if [ -n "$targets" ]; then
 else
     note "every installed service already has its bootscript"
 fi
+
+# ---- 3b. installed, not started at boot ------------------------------------
+# The make targets above (and the services stack's own list) put S links in
+# rc2-5.d.  A `no` in the boot column takes them out again, the way
+# `packagemanager service <name> disable` does -- same record, so
+# `packagemanager service <name> enable` restores them exactly.  The K
+# links stay (rc runs a K script only for what the previous runlevel
+# started).
+_off=""
+for n in $(noboot_names); do
+    _l="$(start_links "$n")"
+    if [ -n "$_l" ]; then
+        mkdir -p "$SVC_STATE" 2>/dev/null && printf '%s\n' "$_l" > "$SVC_STATE/$n.links" \
+            || note "$n: could not record its links in $SVC_STATE -- enable will rebuild them"
+        if printf '%s\n' "$_l" | xargs rm -f; then
+            note "$n: not started at boot -- removed $(printf '%s\n' "$_l" | sed "s|^$RCD/||" | tr '\n' ' ')"
+        else
+            warn "$n: could not remove its start links"
+        fi
+    fi
+    _off="$_off $n"
+done
+[ -z "$_off" ] || note "installed, not started at boot:$_off  (now: packagemanager service <name> start)"
 echo
 
 # ---- 4. dhcpcd needs one more thing, and it is not a bootscript -----------

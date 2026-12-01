@@ -398,7 +398,8 @@ Things a first boot commonly still wants:
   `/etc/sysconfig/wpa_supplicant/`, chmod 600. The network stack installs
   `dhcpcd`; `packagemanager stack network --only net-wifi --run` reports
   whatever is still missing, including which hand-off variable the installed
-  `wpa` service reads.
+  `wpa` service reads. The file it writes says `ONBOOT="no"`: Wi-Fi comes up
+  with `ifup <iface>` (`ONBOOT=yes` in net-wifi.conf for boot).
 - **certificates:** `make-ca -g` weekly, as a cron entry in
   `/etc/cron.weekly/` (the systemd book used a timer).
 - **power:** `halt`, `poweroff`, `reboot` and suspend belong to the

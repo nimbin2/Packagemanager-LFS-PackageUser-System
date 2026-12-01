@@ -1,6 +1,6 @@
 # services.stack -- the boot-time services a SysV desktop needs.
-# stack-version: 1.14.471
-# AI-modified: Claude Opus 5.5 (1.14.451)
+# stack-version: 1.14.492
+# AI-modified: Claude Opus 5.5 (1.14.490)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -37,7 +37,7 @@ cfg    mytools
 # bash-completion is NOT a BLFS package -- it comes from upstream.  2.18.0 is
 # what the remote reports as newest (checked with git ls-remote); `--check-refs`
 # will confirm it before any build.
-git    bash-completion url=https://github.com/scop/bash-completion ref=2.18.0 \
+git    bash-completion url=https://github.com/scop/bash-completion ref=latest \
        have=/usr/share/bash-completion/bash_completion \
        build="autoreconf -i && ./configure --prefix=/usr --sysconfdir=/etc" \
        install="make install"
@@ -79,8 +79,8 @@ book   btrfs-progs \
 # The release tarball is an autotools dist, so ./configure is in it; the
 # build line falls back to autogen.sh if a future tarball is a bare export.
 tar    exfatprogs \
-       url=https://github.com/exfatprogs/exfatprogs/releases/download/1.4.2/exfatprogs-1.4.2.tar.xz \
-       pkg=exfatprogs-1.4.2.tar.xz \
+       url=https://github.com/exfatprogs/exfatprogs/releases/download/{tag}/exfatprogs-{version}.tar.xz \
+       pkg=exfatprogs-{version}.tar.xz \
        prog=mkfs.exfat \
        build="test -x ./configure || ./autogen.sh; ./configure --prefix=/usr --sbindir=/usr/sbin; make" \
        install="make install" \
@@ -243,7 +243,7 @@ tar    blfs-bootscripts \
 # The install= line above is a list written on one day.  Add a package to a
 # stack afterwards and its bootscript is simply not installed: the daemon is
 # there, nothing starts it, and nothing says so.  `cfg bootscripts` reads
-# bootscripts.conf -- package | proof | targets | creates -- and installs the
+# bootscripts.conf -- package | proof | targets | creates | boot -- and installs the
 # targets whose package IS here and whose script is NOT, then checks the disk
 # rather than make's exit status.  It also writes the one thing a bootscript
 # cannot supply: /etc/sysconfig/ifconfig.<iface> for a WIRED interface, which
@@ -252,8 +252,21 @@ tar    blfs-bootscripts \
 #
 # expect= is re-checked even when the entry is cached, so a package installed
 # later is noticed on the next run.
+#
+# ...AND WHAT DOES NOT START AT BOOT (1.14.483): the boot column.  bluetooth
+# and sshd are installed with their start links taken out; --check fails
+# while one is back (a reinstall of blfs-bootscripts), so this runs again.
 cfg    bootscripts \
-       expect='! command -v dhcpcd >/dev/null 2>&1 || { { test -e /lib/services/dhcpcd || test -e /usr/lib/services/dhcpcd; } && ls /etc/sysconfig/ifconfig.* >/dev/null 2>&1; }'
+       expect='{ ! command -v dhcpcd >/dev/null 2>&1 || { { test -e /lib/services/dhcpcd || test -e /usr/lib/services/dhcpcd; } && ls /etc/sysconfig/ifconfig.* >/dev/null 2>&1; }; } && bash "${PM_STACK_DIR:-/etc/pkgusr/stacks}/bootscripts.sh" --check'
+
+# EVERY MOUNT POINT /etc/fstab NAMES (1.14.488).  The fstab came back from
+# the old system and mountfs stopped the boot: "S40mountfs ... exited with
+# a return value of 1".  mountpoints.sh makes the missing ones -- inside a
+# user's home as that user -- and says what else mountfs and swap will
+# trip over (a disk that is not here, a type the kernel lacks, a swap file
+# swapon -a reaches before mountfs).  --check fails while one is missing.
+cfg    mountpoints \
+       expect='bash "${PM_STACK_DIR:-/etc/pkgusr/stacks}/mountpoints.sh" --check'
 
 # THE LID.  The acpid page's lid example calls pm-suspend, which is not
 # installed: the lid closed, the panel went dark, nothing suspended.  This

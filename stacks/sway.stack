@@ -1,6 +1,6 @@
 # sway.stack -- the Sway desktop: the compositor, its tools, your programs.
-# stack-version: 1.14.471
-# AI-modified: Claude Opus 5.5 (1.14.456)
+# stack-version: 1.14.492
+# AI-modified: Claude Opus 5.5 (1.14.490)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -49,7 +49,7 @@ book   wireplumber
 # SDL3 dlopens libasound and libwayland-client rather than linking them,
 # so ldd says nothing; the names it will dlopen are in the binary.
 # the glob matters: libSDL3.so.0.<n>, and a bare libSDL3.so only with -devel
-git    sdl3 url=https://github.com/libsdl-org/SDL ref=release-3.4.20 submodules=no \
+git    sdl3 url=https://github.com/libsdl-org/SDL ref=latest:release-3.* submodules=no \
        have=/usr/lib/pkgconfig/sdl3.pc \
        expect="strings /usr/lib/libSDL3.so* 2>/dev/null | grep -q libasound && strings /usr/lib/libSDL3.so* 2>/dev/null | grep -q libwayland-client" \
        build="cmake -B build -G Ninja -W no-author -D CMAKE_INSTALL_PREFIX=/usr -D CMAKE_BUILD_TYPE=Release -D SDL_TEST_LIBRARY=OFF -D SDL_TESTS=OFF -D SDL_EXAMPLES=OFF -D SDL_STATIC=OFF -D SDL_RPATH=OFF -D HAVE_GETRESUID=1 -D HAVE_GETRESGID=1; ninja -C build" \
@@ -65,12 +65,12 @@ git    sdl3 url=https://github.com/libsdl-org/SDL ref=release-3.4.20 submodules=
 # -Dman-pages=enabled; it was not, and grim stopped on
 #     doc/meson.build:1:8: ERROR: Program 'scdoc' not found or not executable
 # Before sway, so a replay of this stack meets it in order.  No dependencies.
-git    scdoc   url=https://git.sr.ht/~sircmpwn/scdoc ref=1.11.5 prog=scdoc build="make PREFIX=/usr" install="make PREFIX=/usr install"
+git    scdoc   url=https://git.sr.ht/~sircmpwn/scdoc ref=latest prog=scdoc build="make PREFIX=/usr" install="make PREFIX=/usr install"
 # needs=: book packages a git entry depends on -- nothing in the book orders
 # anything before a git build, so its dependencies must be named here.
 # the author's own options: man pages, swaybar, swaynag, bash completions
-git    sway    url=https://github.com/swaywm/sway ref=1.11 prog=sway needs=json-c,cairo,pango build="meson setup build --prefix=/usr --buildtype=release -Dman-pages=enabled -Dswaybar=true -Dswaynag=true -Dbash-completions=true; ninja -C build" install="ninja -C build install"
-git    swaybg  url=https://github.com/swaywm/swaybg ref=v1.2.1 prog=swaybg build="meson setup build --prefix=/usr --buildtype=release; ninja -C build" install="ninja -C build install"
+git    sway    url=https://github.com/swaywm/sway ref=latest:1.11* prog=sway needs=json-c,cairo,pango build="meson setup build --prefix=/usr --buildtype=release -Dman-pages=enabled -Dswaybar=true -Dswaynag=true -Dbash-completions=true; ninja -C build" install="ninja -C build install"
+git    swaybg  url=https://github.com/swaywm/swaybg ref=latest prog=swaybg build="meson setup build --prefix=/usr --buildtype=release; ninja -C build" install="ninja -C build install"
 
 # SCREENSHOTS AND IDLE: grim, slurp, swayidle.  None is a BLFS page; grim and
 # slurp are SLFS pages (the Sway book), swayidle is swaywm's own.  Refs checked:
@@ -92,8 +92,8 @@ git    swaybg  url=https://github.com/swaywm/swaybg ref=v1.2.1 prog=swaybg build
 # libelogind, build it in, and have nothing to talk to at runtime.  Timeouts
 # (`swayidle timeout 300 'swaymsg "output * power off"' resume ...`) are the
 # part that works without it.
-git    grim     url=https://gitlab.freedesktop.org/emersion/grim.git ref=v1.5.0 prog=grim needs=libpng,pixman,libjpeg build="meson setup build --prefix=/usr --buildtype=release -Djpeg=enabled -Dman-pages=enabled -Dbash-completions=true; ninja -C build" install="ninja -C build install"
-git    slurp    url=https://github.com/emersion/slurp ref=v1.5.0 prog=slurp needs=cairo,libxkbcommon build="meson setup build --prefix=/usr --buildtype=release -Dman-pages=enabled; ninja -C build" install="ninja -C build install"
+git    grim     url=https://gitlab.freedesktop.org/emersion/grim.git ref=latest prog=grim needs=libpng,pixman,libjpeg build="meson setup build --prefix=/usr --buildtype=release -Djpeg=enabled -Dman-pages=enabled -Dbash-completions=true; ninja -C build" install="ninja -C build install"
+git    slurp    url=https://github.com/emersion/slurp ref=latest prog=slurp needs=cairo,libxkbcommon build="meson setup build --prefix=/usr --buildtype=release -Dman-pages=enabled; ninja -C build" install="ninja -C build install"
 # wl-mirror: one output shown in a window -- the laptop screen on a
 # projector you are looking away from, or one display shared into a call.
 # Not in the book.  Its wayland-protocols and wlr-protocols are git
@@ -101,11 +101,11 @@ git    slurp    url=https://github.com/emersion/slurp ref=v1.5.0 prog=slurp need
 # them.  WITH_GBM: frames come as dmabufs from mesa instead of being copied.
 # The example script wl-present is left out: it needs pipectl, which is not
 # here.
-git    wl-mirror url=https://github.com/Ferdi265/wl-mirror ref=v0.18.5 prog=wl-mirror needs=mesa,libdrm build="cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DINSTALL_DOCUMENTATION=ON -DWITH_GBM=ON -DWITH_LIBDECOR=OFF; cmake --build build" install="cmake --install build"
-git    swayidle url=https://github.com/swaywm/swayidle ref=v1.9.0 prog=swayidle build="meson setup build --prefix=/usr --buildtype=release -Dlogind=disabled -Dman-pages=enabled -Dbash-completions=true -Dzsh-completions=false -Dfish-completions=false; ninja -C build" install="ninja -C build install"
+git    wl-mirror url=https://github.com/Ferdi265/wl-mirror ref=latest prog=wl-mirror needs=mesa,libdrm build="cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DINSTALL_DOCUMENTATION=ON -DWITH_GBM=ON -DWITH_LIBDECOR=OFF; cmake --build build" install="cmake --install build"
+git    swayidle url=https://github.com/swaywm/swayidle ref=latest prog=swayidle build="meson setup build --prefix=/usr --buildtype=release -Dlogind=disabled -Dman-pages=enabled -Dbash-completions=true -Dzsh-completions=false -Dfish-completions=false; ninja -C build" install="ninja -C build install"
 # wl-clipboard: wl-copy and wl-paste.  Not in the book either, and sway is
 # unusable without it once anything wants a clipboard from a script.
-git    wl-clipboard url=https://github.com/bugaevc/wl-clipboard ref=v2.2.1 \
+git    wl-clipboard url=https://github.com/bugaevc/wl-clipboard ref=latest \
        prog=wl-copy \
        build="meson setup build --prefix=/usr --buildtype=release; ninja -C build" \
        install="ninja -C build install" \
@@ -137,7 +137,7 @@ git    wl-clipboard url=https://github.com/bugaevc/wl-clipboard ref=v2.2.1 \
 # avcodec_get_supported_config() (FFmpeg >= 7.1), the old fields below that.
 # Applied once: a kept source tree already has it.
 git    wf-recorder url=https://github.com/ammen99/wf-recorder.git \
-       ref=v0.6.0 prog=wf-recorder \
+       ref=latest prog=wf-recorder \
        build="grep -q wfr_pix_fmts src/frame-writer.cpp || patch -Np1 -i ${PKGUSR_ETC:-/etc/pkgusr}/stacks/patches/wf-recorder-0.6.0-ffmpeg8.patch; meson setup build --prefix=/usr --buildtype=release; ninja -C build" \
        install="ninja -C build install" \
        expect="ldd /usr/bin/wf-recorder 2>/dev/null | grep -qE 'libpulse|libpipewire'"
@@ -201,9 +201,9 @@ git    light url=https://gitlab.com/dpeukert/light.git ref=main prog=light \
        expect="light -V >/dev/null 2>&1"
 
 # foot, the terminal, and its two small libraries
-git    tllist  url=https://codeberg.org/dnkl/tllist ref=1.1.0 have=/usr/include/tllist.h build="meson setup build --prefix=/usr" install="ninja -C build install"
-git    fcft    url=https://codeberg.org/dnkl/fcft ref=3.3.2 have=/usr/include/fcft build="meson setup build --prefix=/usr --buildtype=release; ninja -C build" install="ninja -C build install"
-git    foot    url=https://codeberg.org/dnkl/foot ref=1.28.0 prog=foot build="meson setup build --prefix=/usr --buildtype=release; ninja -C build" install="ninja -C build install"
+git    tllist  url=https://codeberg.org/dnkl/tllist ref=latest have=/usr/include/tllist.h build="meson setup build --prefix=/usr" install="ninja -C build install"
+git    fcft    url=https://codeberg.org/dnkl/fcft ref=latest have=/usr/include/fcft build="meson setup build --prefix=/usr --buildtype=release; ninja -C build" install="ninja -C build install"
+git    foot    url=https://codeberg.org/dnkl/foot ref=latest prog=foot build="meson setup build --prefix=/usr --buildtype=release; ninja -C build" install="ninja -C build install"
 # the rest of the fonts: icons, a patched terminal font, and Noto for
 # everything DejaVu does not cover.  One step, because they are all "unpack
 # an archive into /usr/share/fonts and run fc-cache".
@@ -215,8 +215,8 @@ tar    dejavu-fonts url=https://downloads.sourceforge.net/dejavu/dejavu-fonts-tt
 # YOUR OWN PROGRAMS: the Sw* tools and the browser.  SDL3's image and font
 # libraries are here because only these use them.
 # ---------------------------------------------------------------------
-git    sdl3-image url=https://github.com/libsdl-org/SDL_image ref=release-3.2.4 submodules=no have=/usr/lib/libSDL3_image.so build="cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release; cmake --build build" install="cmake --install build"
-git    sdl3-ttf   url=https://github.com/libsdl-org/SDL_ttf ref=release-3.2.2 submodules=no have=/usr/lib/libSDL3_ttf.so build="cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release; cmake --build build" install="cmake --install build"
+git    sdl3-image url=https://github.com/libsdl-org/SDL_image ref=latest:release-3.* submodules=no have=/usr/lib/libSDL3_image.so build="cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release; cmake --build build" install="cmake --install build"
+git    sdl3-ttf   url=https://github.com/libsdl-org/SDL_ttf ref=latest:release-3.* submodules=no have=/usr/lib/libSDL3_ttf.so build="cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release; cmake --build build" install="cmake --install build"
 # SDL3_mixer: sound and music for SDL3 programs.  WAV/AIFF/VOC/AU, FLAC
 # (dr_flac), MP3 (dr_mp3), Ogg Vorbis (stb_vorbis) and MIDI (timidity) are
 # built in; libFLAC, mpg123, vorbisfile, opusfile, libxmp, game-music-emu,
@@ -224,7 +224,7 @@ git    sdl3-ttf   url=https://github.com/libsdl-org/SDL_ttf ref=release-3.2.2 su
 # if not (only SDLMIXER_STRICT=ON makes a missing one an error).
 # submodules=no on all three: their external/ folders are copies of those
 # libraries for platforms without them (Android, MSVC), never built here.
-git    sdl3-mixer url=https://github.com/libsdl-org/SDL_mixer ref=release-3.2.4 submodules=no have=/usr/lib/libSDL3_mixer.so build="cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DSDLMIXER_TESTS=OFF -DSDLMIXER_EXAMPLES=OFF; cmake --build build" install="cmake --install build"
+git    sdl3-mixer url=https://github.com/libsdl-org/SDL_mixer ref=latest:release-3.* submodules=no have=/usr/lib/libSDL3_mixer.so build="cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DSDLMIXER_TESTS=OFF -DSDLMIXER_EXAMPLES=OFF; cmake --build build" install="cmake --install build"
 # Browser builds two programs, browser-mini and browser-big.  It was the
 # entry `minibrowser` until 1.14.357; an existing p_minibrowser is renamed
 # with:  packagemanager rename minibrowser browser --run

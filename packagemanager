@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.471)
+# AI-modified: Claude Opus 5.5 (1.14.492)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -189,7 +189,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.471"
+TOOL_VERSION = "1.14.492"
 
 
 def _build_id():
@@ -924,7 +924,7 @@ def run_blfs(args, book=None):
         cmd = find_blfs() + _blfs_book_flags(_anchor) + list(args)
     # ONCE per package: a plan asks blfs several things about each one
     if not book and _anchor and _book_override(_anchor) \
-            and _anchor not in _SAID_BOOK:
+            and _anchor not in _SAID_BOOK and not _QUIET_BOOK_NOTES[0]:
         _SAID_BOOK.add(_anchor)
         printInfo("  %s: read from %s"
                   % (_anchor, os.path.basename(_book_override(_anchor))))
@@ -5395,6 +5395,29 @@ def _stack_git_entry(name, with_file=False):
 _GH_RELEASE_RE = re.compile(
     r"^https://github\.com/([^/]+)/([^/]+)/releases/download/([^/]+)/")
 
+# A NUGET PACKAGE IS A RELEASE TOO (1.14.484).  onnxruntime comes from
+# api.nuget.org since GitHub dropped the repository; its URL carries the
+# version twice (folder and file name), and NuGet's flat-container index
+# lists every version there is.
+_NUGET_RE = re.compile(
+    r"^https://api\.nuget\.org/v3-flatcontainer/([^/]+)/([^/]+)/")
+
+
+def _nuget_latest_version(pkg_id):
+    """The newest STABLE version NuGet lists for <pkg_id>: its index.json,
+    '-' marking a prerelease (1.28.0-rc.1).  '' when unknown."""
+    import urllib.request
+    url = "https://api.nuget.org/v3-flatcontainer/%s/index.json" % pkg_id.lower()
+    try:
+        with urllib.request.urlopen(
+                urllib.request.Request(url, headers={"User-Agent": "packagemanager"}),
+                timeout=30) as r:
+            vs = json.loads(r.read().decode("utf-8", "replace")).get("versions") or []
+    except (OSError, ValueError, AttributeError):
+        return ""
+    vs = [v for v in vs if isinstance(v, str) and "-" not in v and re.match(r"^\d", v)]
+    return sorted(vs, key=_vsort_key)[-1] if vs else ""
+
 
 def _github_latest_tag(owner, repo):
     """The tag GitHub's /releases/latest points at (pre-releases excluded),
@@ -5436,24 +5459,61 @@ def _update_tar_packages(args):
             continue
         done.append(name)
         url = entry["opts"].get("url", "")
+        if _tar_follows(entry["opts"]):
+            # FOLLOWING THE NEWEST (1.14.490): ask, compare with what was
+            # built, rebuild -- the stack file stays as it is
+            latest = _tar_latest(entry["opts"])
+            have = _installed_release(name)
+            u = gather_user(name)
+            if not latest:
+                printWarning("%s: could not ask for the newest release of %s"
+                             % (name, url))
+                continue
+            if _same_release(have, latest) and u.state == "installed":
+                printSuccess("%s: %s is the newest release, and installed"
+                             % (name, latest))
+                continue
+            printInfo("%s: newest release %s (installed: %s)"
+                      % (name, latest, have or u.version or "-"))
+            if not args.run:
+                printInfo("  would build %s from %s  -- add --run"
+                          % (latest, _tar_fill(url, latest)))
+                continue
+            script, _ = _stack_git_script(entry, os.path.join(TMP_DIR, "stack_files"))
+            apply_machine_opts(name, script)
+            install_local(name, script, True, args.yes, "update",
+                          test=getattr(args, "test", False),
+                          clean=getattr(args, "clean", False))
+            continue
         m = _GH_RELEASE_RE.match(url)
-        if not m:
+        n = _NUGET_RE.match(url)
+        if m:
+            owner, repo, tag = m.groups()
+            where = "GitHub for the latest release of %s/%s" % (owner, repo)
+            latest = _github_latest_tag(owner, repo)
+        elif n:
+            pid, tag = n.groups()
+            where = "NuGet for the newest version of %s" % pid
+            latest = _nuget_latest_version(pid)
+        else:
             printInfo("%s: a tarball pinned to %s" % (name, url or "(no url)"))
             printInfo("  to move it: edit the version in %s, then" % sfile)
             printInfo("    packagemanager stack %s --only %s --run"
                       % (os.path.basename(sfile)[:-6], name))
             continue
-        owner, repo, tag = m.groups()
-        latest = _github_latest_tag(owner, repo)
         u = gather_user(name)
         inst = u.version or "-"
         if not latest:
-            printWarning("%s: could not ask GitHub for the latest release of "
-                         "%s/%s" % (name, owner, repo))
+            printWarning("%s: could not ask %s" % (name, where))
             continue
         if latest == tag:
             printSuccess("%s: %s is the latest release (installed: %s)"
                          % (name, tag, inst))
+            continue
+        if _vsort_key(latest) < _vsort_key(tag):
+            # an index that lags behind the pin is not an update
+            printSuccess("%s: pinned to %s, newer than the %s the index "
+                         "names (installed: %s)" % (name, tag, latest, inst))
             continue
         printInfo("%s: pinned to %s, latest release is %s (installed: %s)"
                   % (name, tag, latest, inst))
@@ -6280,6 +6340,114 @@ def _vsort_key(tag):
             for x in re.split(r"(\d+)", tag.lstrip("vV"))]
 
 
+# =========================================================================== #
+# FOLLOW THE NEWEST RELEASE, DO NOT PIN IT                       (1.14.490)
+# =========================================================================== #
+#
+# "if possible dont pin git repos so i can easily update them (or search for
+# most recent stable)".  A pin is a version written into a stack file: it
+# goes stale, `update` had to move it by EDITING the file (which then no
+# longer matched the shipped one -- media.stack.new waited for ever), and
+# git packages only got a hint to type `git-ref <name> <tag>`.
+#
+#   git  ref=latest              the newest stable release tag
+#   git  ref=latest:release-3.*  ...among the tags matching a glob (SDL3,
+#                                which also has release-2.* tags)
+#   tar  url=.../download/{tag}/x-{version}.tar.gz
+#                                the newest release on GitHub (or NuGet):
+#                                {tag} is its tag, {version} its number
+#                                (v2.7.9 -> 2.7.9, jq-1.8.2 -> 1.8.2)
+#
+# A build resolves "newest" once and records it in the package's script
+# (git_ref=, tar_tag=); `stack build` never moves an installed package; an
+# `update` asks again and rebuilds when there is something newer.  No stack
+# file is edited.  "Stable": a tag with a number in it and no rc, alpha,
+# beta, pre(view), dev, snapshot or nightly in it.
+
+_PRERELEASE_RE = re.compile(
+    r"(?i)(^|[\d._-])(alpha|beta|rc|pre|preview|dev|snapshot|nightly)\d*([._-]|$)"
+    r"|^(pre|preview)")
+
+
+def _is_stable_tag(t):
+    return bool(t) and bool(re.search(r"\d", t)) and not t.endswith("^{}") \
+        and not _PRERELEASE_RE.search(t)
+
+
+def _dotted(t):
+    """1.2 / v0.8.3 / release-3.4.20: a version with dots.  A repository's
+    odd tags -- r42, 20060301-alt06, cvsImport27Mar2013 -- have none, and
+    by their raw numbers they were "newer" than 0.8.3 or 2.18.0 (1.14.492)."""
+    return bool(re.search(r"\d\.\d", t or ""))
+
+
+def _release_key(t):
+    """Newest = the largest numbers, whatever the prefix: mesa-demos-9.0.0
+    is newer than mesa-demos-8.5.0 and than a bare 8.4.0."""
+    return (tuple(int(x) for x in re.findall(r"\d+", t)), _vsort_key(t))
+
+
+def _follow_spec(ref):
+    """ref=latest / latest:<glob> -> (True, glob or None); else (False, None)."""
+    r = (ref or "").strip()
+    if r == "latest":
+        return True, None
+    if r.startswith("latest:"):
+        return True, (r[len("latest:"):] or None)
+    return False, None
+
+
+_LATEST_TAGS = {}
+
+
+def _latest_tag(link, pattern=None, tags=None):
+    """The newest stable release tag of a git repository ('' unknown)."""
+    import fnmatch
+    if tags is None:
+        if (link, pattern) in _LATEST_TAGS:
+            return _LATEST_TAGS[(link, pattern)]
+        tags = [r[len("refs/tags/"):] if r.startswith("refs/tags/") else r.rsplit("/", 1)[-1]
+                for _s, r in _ls_remote(link, "tags")]
+    c = [t for t in tags if _is_stable_tag(t)
+         and (not pattern or fnmatch.fnmatch(t, pattern))]
+    if any(_dotted(t) for t in c):
+        c = [t for t in c if _dotted(t)]
+    best = max(c, key=_release_key) if c else ""
+    _LATEST_TAGS[(link, pattern)] = best
+    return best
+
+
+def _tar_follows(opts):
+    return "{tag}" in (opts.get("url") or "") or "{version}" in (opts.get("url") or "")
+
+
+def _tar_fill(s, tag):
+    """{tag}: the release tag; {version}: its number (v2.7.9 -> 2.7.9,
+    jq-1.8.2 -> 1.8.2)."""
+    return (s or "").replace("{tag}", tag).replace("{version}", re.sub(r"^\D*(?=\d)", "", tag))
+
+
+def _tar_latest(opts):
+    """The newest release a templated tar url can take ('' unknown)."""
+    url = opts.get("url") or ""
+    m = re.match(r"^https://github\.com/([^/]+)/([^/]+)/", url)
+    if m:
+        return _github_latest_tag(m.group(1), m.group(2))
+    n = _NUGET_RE.match(url)
+    if n:
+        return _nuget_latest_version(n.group(1))
+    return ""
+
+
+def _installed_var(name, var):
+    """A variable of the script the installed package was built with."""
+    try:
+        p = _installed_script(name)
+        return _script_var(open(p, errors="replace").read(20000), var) if p else ""
+    except (OSError, NameError):
+        return ""
+
+
 def _git_pkg_state(name, remote=True):
     """Everything worth saying about one git package.
 
@@ -6300,7 +6468,17 @@ def _git_pkg_state(name, remote=True):
     clone = _git_clone_dir(name, link)
     st = {"name": name, "script": script, "link": link, "ref": ref,
           "clone": clone, "kind": "?", "local": "", "remote": "",
-          "newer_tags": [], "behind": None, "note": ""}
+          "newer_tags": [], "behind": None, "note": "",
+          "follow": _script_var(text, "git_follow") or ""}
+    if not st["follow"]:
+        # BUILT BEFORE ITS ENTRY FOLLOWED (1.14.490): the script still has the
+        # old pin; the stack entry says ref=latest -- that is what counts
+        try:
+            _se = _stack_source_map().get(name.lower())
+        except Exception:
+            _se = None
+        if _se and _se["kind"] == "git" and _follow_spec(_se["opts"].get("ref"))[0]:
+            st["follow"] = _se["opts"]["ref"].strip()
     if clone:
         st["local"] = _git(clone, "rev-parse", "HEAD")
     if not link:
@@ -6319,8 +6497,15 @@ def _git_pkg_state(name, remote=True):
         st["remote"] = heads[ref]
     elif ref and ref in tags:
         st["kind"] = "tag"
-        newer = [t for t in tags if _vsort_key(t) > _vsort_key(ref)]
-        st["newer_tags"] = sorted(newer, key=_vsort_key)
+        # newer RELEASES: an -rc is not one (1.14.490), and a following
+        # package looks only among the tags its glob allows
+        import fnmatch
+        _pat = _follow_spec(st["follow"])[1]
+        newer = [t for t in tags if _is_stable_tag(t)
+                 and _release_key(t) > _release_key(ref)
+                 and (not _pat or fnmatch.fnmatch(t, _pat))
+                 and (_dotted(t) or not _dotted(ref))]
+        st["newer_tags"] = sorted(newer, key=_release_key)
     elif not ref:
         st["kind"] = "default branch"
         for d in ("main", "master"):
@@ -6375,18 +6560,20 @@ def cmd_git_status(args):
                   if not args.packages else
                   "none of those are git-based packages")
         return 0
-    printHeader("git packages")
-    print()
-    print("  %-20s %-14s %s" % ("package", "ref", "state"))
-    print("  " + "-" * 62)
     moved, taggy = [], []
+    printHeader("git packages")
+    rows = []  # the columns and words of `stack show` (1.14.487)
     for st in states:
-        print(_git_pkg_line(st))
+        rows.append([st["name"]] + list(_git_view_from_state(st)))
         if st["kind"].endswith("branch") and st["remote"] \
                 and st["local"][:12] != st["remote"][:12]:
             moved.append(st["name"])
         if st["newer_tags"]:
             taggy.append(st)
+    _print_table(("NAME", "INSTALLED", "AVAILABLE", "SOURCE", "STATE"), rows)
+    for st in states:
+        if st["note"]:
+            printInfo("  %s: %s" % (st["name"], st["note"]))
     print()
     if moved:
         printInfo("  follow the branch (fetch, rebuild, install):")
@@ -7336,8 +7523,8 @@ def _stack_ref_stale(name):
     if not e or e["kind"] != "git":
         return None
     want = (e["opts"].get("ref") or "").strip()
-    if not want:
-        return None
+    if not want or _follow_spec(want)[0]:
+        return None       # following the newest: `update` moves it, not build
     p = _installed_script(e["target"])
     if not p:
         return None
@@ -7421,8 +7608,12 @@ def _lfs_update_report(names):
         tail = (r.stderr or "").strip().splitlines()
         why = tail[-1] if tail else f"no output (exit {r.returncode})"
         return ("failed", why)
+    # ONLY THE LFS PART (1.14.491).  lfs lists every package it does not
+    # know under "In the BLFS book -- update those with blfs: ..." -- here,
+    # the very packages this report has just judged current.
+    out = re.split(r"\n\s*\n(?=In the BLFS book|In neither book)", out)[0].strip()
     if "Everything checked is current" in out and "Out of date" not in out:
-        return ("current", None)
+        return ("current", out.splitlines()[0])
     return ("lines", [ln for ln in out.splitlines() if ln.strip()])
 
 
@@ -7482,7 +7673,7 @@ def _report_no_book(no_book, consult_lfs, no_record=(), unjudged=(),
         printWarning(f"    could not ask lfs ({payload}) -- these are UNCHECKED.")
         printInfo("    run it yourself:  lfs update")
     elif kind == "current":
-        printInfo("    all current with the LFS book.")
+        printInfo("    " + (payload or "all current with the LFS book."))
     else:
         for ln in payload:
             print("    " + ln)
@@ -7547,11 +7738,12 @@ def _machine_avoids():
 
 def _stack_targets(name):
     """The packages a stack builds -- book/git/tar entries, not checks."""
-    path = name if os.path.sep in name else os.path.join(
-        STACK_DIR if "STACK_DIR" in globals() else "/etc/pkgusr/stacks",
-        name if name.endswith(".stack") else name + ".stack")
-    if not os.path.isfile(path):
-        printError("no such stack: %s (%s)" % (name, path))
+    # FOUND WHERE `stack` FINDS IT (1.14.485): `stack show vision` read the
+    # stacks/ beside the tool, `update --stack vision` only /etc/pkgusr.
+    path = _find_stack_file(name)
+    if not path:
+        printError("no such stack: %s  (the stacks there are: packagemanager "
+                   "stack list)" % name)
         return None
     try:
         rows = _parse_stack_file(path)
@@ -7582,6 +7774,13 @@ def cmd_update(args):
     # installed -- correct, and not what someone means by "update the media
     # stack".  The other end, `update webkitgtk`, is one package.  Between
     # them there was nothing but a list of names to type out.
+    if getattr(args, "stack", None) and not args.packages:
+        # one report for a stack, the same as `stack update <name>` (1.14.491)
+        _sp = _find_stack_file(args.stack)
+        if not _sp:
+            printError("no such stack: %s  (packagemanager stack list)" % args.stack)
+            return 2
+        return _stack_update(args.stack, _sp, args)
     if getattr(args, "stack", None):
         _tg = _stack_targets(args.stack)
         if _tg is None:
@@ -7694,7 +7893,22 @@ def cmd_update(args):
                                      (" (%d commit(s))" % _st["behind"])
                                      if _st["behind"] else ""))
                 elif _st["kind"] == "tag":
-                    if _st["newer_tags"]:
+                    if _st["newer_tags"] and _st["follow"]:
+                        # FOLLOWING THE NEWEST (1.14.490): take it, no
+                        # git-ref to type and no stack file to edit
+                        _nt = _st["newer_tags"][-1]
+                        printInfo("  %s: follows the newest release: %s -> %s"
+                                  % (name, _st["ref"], _nt))
+                        if args.run:
+                            try:
+                                _tx = open(script, encoding="utf-8", errors="replace").read()
+                                _tx = re.sub(r'(?m)^(\s*git_ref\s*=\s*).*$',
+                                             lambda m: m.group(1) + '"%s"' % _nt, _tx, count=1)
+                                open(script, "w").write(_tx)
+                            except OSError as _e:
+                                printError("  could not move %s to %s: %s" % (script, _nt, _e))
+                                continue
+                    elif _st["newer_tags"]:
                         printInfo("  %s: pinned to tag %s; %s is out"
                                   % (name, _st["ref"], _st["newer_tags"][-1]))
                         printInfo("    a rebuild stays on %s.  To move it:"
@@ -7888,15 +8102,29 @@ def cmd_update(args):
                 else:
                     printInfo("    %-22s tracked as %-20s (the book has %s)"
                               % (_n, _iv, _bv or "no page"))
+            _follow_new = [s["name"] for s in _tagged if s.get("follow")]
+            _tagged = [s for s in _tagged if not s.get("follow")]
             if _moved:
                 printInfo("    behind their branch -- fetch, rebuild, install:")
                 printInfo("      packagemanager update %s --run" % " ".join(_moved))
+            if _follow_new:
+                printInfo("    a newer release out (they follow the newest):")
+                printInfo("      packagemanager update %s --run" % " ".join(_follow_new))
             for _st in _tagged:
                 printInfo("    %s is pinned to %s, and %s is out:"
                           % (_st["name"], _st["ref"], _st["newer_tags"][-1]))
                 printInfo("      packagemanager git-ref %s %s --run"
                           % (_st["name"], _st["newer_tags"][-1]))
-            if not _moved and not _tagged:
+            # --run DOES IT (1.14.490): `stack update <name> --run` listed
+            # the git packages behind and built none of them
+            _git_now = _moved + _follow_new
+            if args.run and _git_now:
+                print()
+                printInfo("  updating the git packages: %s" % ", ".join(_git_now))
+                _ga = argparse.Namespace(**vars(args))
+                _ga.packages, _ga.stack, _ga.select = list(_git_now), None, False
+                cmd_update(_ga)
+            if not _moved and not _tagged and not _follow_new:
                 printInfo("    every one of them is where its ref says it"
                           " should be")
             printInfo("    the whole picture:  packagemanager git-status")
@@ -8150,9 +8378,9 @@ def cmd_update(args):
                 printInfo("  other ways to choose:")
                 printInfo("    packagemanager update                    #"
                           " everything the book has moved past")
-                printInfo("    packagemanager update --stack media      #"
+                printInfo("    packagemanager stack update media        #"
                           " just that stack's packages")
-                printInfo("    packagemanager update --stack media --select"
+                printInfo("    packagemanager stack update media --select"
                           " --run   # pick from them")
             printInfo(f"Dry run -- this exact command runs THIS plan ({len(steps)} "
                       f"package(s)):\n    {exact}")
@@ -13601,15 +13829,16 @@ def _svc_cmd_list(initd, rcroot, args):
     printHeader("services  (init scripts in %s, boot links in %s/rc<N>.d)"
                 % (initd, rcroot))
     print("  default runlevel: %s\n" % default_lv)
-    print("  %-22s %-10s %-9s %s" % ("service", "at boot", "running", "runlevels"))
-    print("  " + "-" * 60)
+    # the table every list uses (1.14.487)
+    rows = []
     for n in names:
         lv = _svc_enabled_levels(rcroot, n)
         boot = "yes" if default_lv in lv else ("other" if lv else "no")
         run = "-"
         if not args.quick:
             run, _out = _svc_running(initd, n)
-        print("  %-22s %-10s %-9s %s" % (n, boot, run, ",".join(lv) or "-"))
+        rows.append([n, boot, run, ",".join(lv) or "-"])
+    _print_table(("SERVICE", "AT BOOT", "RUNNING", "RUNLEVELS"), rows, state_col=-1)
     print()
     printInfo("  packagemanager service <name> start|stop|restart|status")
     printInfo("  packagemanager service <name> enable|disable      (boot only)")
@@ -15000,8 +15229,29 @@ def _stack_git_script(entry, script_dir):
     PREFIX=/usr install.  Overridable per entry with build= / install=
     (';'-separated)."""
     name = entry["target"]
-    opts = entry["opts"]
+    opts = dict(entry["opts"])
     is_git = "1" if entry["kind"] == "git" else ""
+    # THE NEWEST RELEASE, RESOLVED ONCE, HERE (1.14.490).  Offline: what the
+    # installed package was built from.
+    _follow_line = ""
+    if is_git and _follow_spec(opts.get("ref"))[0]:
+        _spec = opts.get("ref").strip()
+        _tag = _latest_tag(opts["url"], _follow_spec(_spec)[1]) \
+            or _installed_var(name, "git_ref")
+        if not _tag:
+            printWarning("%s: %s named no release tag (offline?) -- building "
+                         "its default branch" % (name, opts["url"]))
+        opts["ref"] = _tag
+        _follow_line = 'git_follow="%s"                # stack: ref=%s -- update takes the newest' \
+            % (_spec, _spec)
+    elif not is_git and _tar_follows(opts):
+        _tag = _tar_latest(opts) or _installed_var(name, "tar_tag")
+        if not _tag:
+            printError("%s: could not ask for the newest release of %s" % (name, opts["url"]))
+        else:
+            opts["url"], opts["pkg"] = _tar_fill(opts["url"], _tag), _tar_fill(opts.get("pkg", ""), _tag)
+            opts.setdefault("version", _tar_fill("{version}", _tag))
+            _follow_line = 'tar_tag="%s"                # stack: url=...{tag}... -- update takes the newest' % _tag
     build_cmds = opts.get("build", "make all").replace(";", "\n")
     install_cmds = opts.get("install", "make PREFIX=/usr install").replace(";", "\n")
     # `prog=` is the BINARY this entry installs; it is not always the entry's
@@ -15016,6 +15266,9 @@ def _stack_git_script(entry, script_dir):
                             collector=collector_prefix().rstrip("_"))
     # pin the ref and the doneness signal into the generated header
     text = text.replace('git_ref=""', 'git_ref="%s"' % opts.get("ref", ""), 1)
+    if _follow_line:
+        text = re.sub(r'(?m)^(git_ref="[^"\n]*".*)$',
+                      lambda m: m.group(1) + "\n" + _follow_line, text, count=1)
     # SUBMODULES ARE THE PROJECT'S SPARE COPIES, NOT ALWAYS ITS NEEDS.
     # SDL_mixer registers eleven (flac, opus, vorbis, mpg123, ...) for builds
     # that vendor them -- Android, MSVC -- and on this system every one of
@@ -15222,6 +15475,15 @@ def _check_stack_refs(rows):
             continue
         names = {l.rsplit("/", 1)[-1] for l in out.stdout.splitlines()}
         names = {n[:-3] if n.endswith("^{}") else n for n in names}
+        if _follow_spec(ref)[0]:
+            # ref=latest: is there a release for it to follow? (1.14.490)
+            _lt = _latest_tag(url, _follow_spec(ref)[1], tags=sorted(names))
+            if _lt:
+                printSuccess("  %-22s %s -> %s" % (target, ref, _lt))
+                continue
+            bad += 1
+            printError("  %-22s %s: NO stable release tag matches" % (target, ref))
+            continue
         if ref in names:
             printSuccess("  %-22s %s" % (target, ref))
             continue
@@ -15264,69 +15526,482 @@ def _check_stack_refs(rows):
     return 1 if bad else 0
 
 
-def _list_stacks():
-    """`packagemanager stack` with no name: what stacks there are.
+# =========================================================================== #
+# ONE TABLE FOR EVERY LIST                                       (1.14.487)
+# =========================================================================== #
+#
+# "i dont like the different list outputs".  `stack list`, `stack show`, the
+# plan, `list` and `git-status` each had columns of their own and their own
+# words for the same thing: "yes", "installed", "done (stack cache)",
+# "branch, up to date (1a2b3c4d)", "tag, nothing newer released".  One
+# printer now, the same columns -- NAME INSTALLED AVAILABLE SOURCE STATE --
+# and one set of words for STATE:
+#
+#   current            installed, and nothing newer is known
+#   update available   the book, the release site or the git remote has newer
+#   not installed      not built here (yet)
+#   installed          installed; nothing to compare it with (offline, local)
+#   newer than book    installed ahead of the book
+#   not in book        no page in any book this reads
+#   done / not run     a cfg or check step of a stack
 
-    Every *.stack in /etc/pkgusr/stacks (and stacks/ beside this tool, when
-    that is a different directory), with its one-line description, how many
-    entries it has and how many the cache records as done, and whether a
-    newer shipped copy (.new) is waiting.  avoid.stack is a list of what is
-    never built, not something to run, and says so.
-    """
+_STATE_COLOR = {
+    "current": "green", "installed": "green", "done": "dim",
+    "update available": "cyan", "newer than book": "dim",
+    "not installed": "yellow", "not in book": "yellow", "not run": "yellow",
+    "failed": "red", "missing script": "red",
+}
+_QUIET_BOOK_NOTES = [False]      # a view prints its table, not "read from <book>"
+
+
+def _print_table(head, rows, state_col=None, indent="  "):
+    """Columns as wide as their content, the header dim, the STATE cell in
+    its colour.  The last column is not padded."""
+    if state_col is None:
+        state_col = len(head) - 1 if head and head[-1] == "STATE" else -1
+    rows = [[("" if c is None else str(c)) for c in r] for r in rows]
+    w = [max([len(h)] + [len(r[i]) for r in rows]) for i, h in enumerate(head)]
+
+    def _line(cells, colour_state):
+        out = []
+        for i, c in enumerate(cells):
+            pad = c if i == len(cells) - 1 else c.ljust(w[i])
+            if colour_state and i == state_col:
+                col = getattr(colors, _STATE_COLOR.get(c, ""), "") if c in _STATE_COLOR else ""
+                pad = col + pad + (colors.normal if col else "")
+            out.append(pad)
+        return (indent + "  ".join(out)).rstrip()
+    print(colors.dim + _line(list(head), False) + colors.normal)
+    for r in rows:
+        print(_line(r, True))
+
+
+def _state_counts(states):
+    order = ["current", "update available", "not installed", "installed",
+             "newer than book", "not in book", "done", "not run"]
+    n = {}
+    for s in states:
+        n[s] = n.get(s, 0) + 1
+    return ", ".join("%d %s" % (n[s], s) for s in order + sorted(set(n) - set(order))
+                     if n.get(s))
+
+
+def _url_version(url):
+    """The version a release URL pins: the GitHub tag, NuGet's folder, or
+    the -<version> of a tarball's file name.  '' when there is none."""
+    m = _GH_RELEASE_RE.match(url or "")
+    if m:
+        return m.group(3)
+    a = re.match(r"^https://github\.com/[^/]+/[^/]+/archive/refs/tags/(.+?)\.(?:tar|tgz|zip)", url or "")
+    if a:
+        return a.group(1)
+    n = _NUGET_RE.match(url or "")
+    if n:
+        return n.group(2)
+    v = re.search(r"[-_]v?(\d[\w.+~]*?)\.(?:tar|tgz|tbz|txz|zip|nupkg)", os.path.basename(url or ""))
+    return v.group(1) if v else ""
+
+
+def _stack_entry_found(e):
+    """What says a git/tar entry is there: have= (a file that exists once it
+    is installed -- the signal for libraries), else prog= on PATH."""
+    have = e["opts"].get("have")
+    if have and os.path.exists(have):
+        return have
+    prog = e["opts"].get("prog", e["target"])
+    return (prog and prog != "-" and shutil.which(prog)) or ""
+
+
+def _stack_entry_installed(e):
+    """Found, AND built by packagemanager -- from git, when the entry is git.
+
+    A vcam on PATH that `make install` put there by hand made the stack
+    say "installed" and skip it, while `dev` said "not built from it
+    yet" -- both right about different things.  No install script in the
+    package's home means no package built it: that is "to build"."""
+    if not (_stack_entry_found(e) and _built_here(e["target"])):
+        return False
+    # BUILT, BUT FROM THE BOOK.  sdl3 was a book entry and became a git
+    # one; the library is there and p_sdl3 has an install script, so the
+    # entry said "installed" and the switch never happened.  A git entry
+    # is installed when its package was built from a clone.
+    if e["kind"] == "git" and not _is_git_package(e["target"]):
+        return False
+    # built, from git -- but from another ref than the stack names now
+    if e["kind"] == "git" and _stack_ref_stale(e["target"]):
+        return False
+    return True
+
+
+def _book_view(name, vmaps):
+    """(installed, available, source, state) of a book package."""
+    u = gather_user(name)
+    ok = u.state == "installed"
+    inst = (_nv_version(u.version) if u.version else "?") if ok else "-"
+    bf = _book_override(name) or _default_book_file()
+    if bf not in vmaps:
+        try:
+            vmaps[bf] = book_versions_all(bf) or {}
+        except Exception:
+            vmaps[bf] = {}
+    bnv = _map_lookup(vmaps[bf], [name]) if vmaps[bf] else None
+    src = _book_label(bf) if bf else "book"
+    if not bnv:
+        # the svn (SysV) book, where the build book has no page
+        try:
+            _sv = _svn_page_version(name)
+        except Exception:
+            _sv = None
+        if _sv:
+            bnv, src = _sv, "svn"
+    if not bnv:
+        return (inst, "-", src, "installed" if ok else "not in book")
+    i, a, s = _book_state(u, bnv)
+    return (i, a, src, s)
+
+
+def _book_state(u, bnv):
+    """(installed, available, state) of package <u> against book name-version
+    <bnv> -- the one comparison every list makes."""
+    ok = u.state == "installed"
+    inst = (_nv_version(u.version) if u.version else "?") if ok else "-"
+    if not bnv:
+        return (inst, "-", "installed" if ok else "not in book")
+    bv = _nv_version(bnv)
+    if not ok:
+        return (inst, bv, "not installed")
+    if not u.version:
+        return (inst, bv, "installed")
+    if _same_version(bnv, u.version):
+        return (inst, bv, "current")
+    if _vsort_key(inst) > _vsort_key(bv):
+        return (inst, bv, "newer than book")
+    return (inst, bv, "update available")
+
+
+def _git_view(name, remote, want_ref=None, installed=True):
+    """(installed, available, source, state) of a package built from git.
+    want_ref: the ref its stack entry names (a different one built is an
+    update: the stack moved)."""
+    if not installed:
+        return ("-", want_ref or "HEAD", "git", "not installed")
+    st = _git_pkg_state(name, remote=remote)
+    if not st:
+        u = gather_user(name)
+        return (_nv_version(u.version) if u.version else "?", "-", "git", "installed")
+    return _git_view_from_state(st, want_ref, remote)
+
+
+def _git_view_from_state(st, want_ref=None, remote=True):
+    ref, local = st["ref"] or "", (st["local"] or "")[:7]
+    kind = st["kind"]
+    if want_ref and _follow_spec(want_ref)[0]:
+        want_ref = None                    # following: newer_tags decides
+    if want_ref and ref and want_ref != ref:
+        return (ref or local or "?", want_ref, "git", "update available")
+    if kind == "tag":
+        nt = st["newer_tags"]
+        return (ref, nt[-1] if nt else ref,
+                "git latest" if st.get("follow") else "git tag",
+                "update available" if nt else "current")
+    if kind.endswith("branch"):
+        if not st["remote"]:
+            return (local or "?", "?", "git " + (ref or "branch"), "installed")
+        same = bool(local) and st["remote"][:7] == local
+        return (local or "?", st["remote"][:7], "git " + (ref or "branch"),
+                "current" if same else "update available")
+    return (ref or local or "?", "?" if remote else "-", "git", "installed")
+
+
+def _installed_release(name):
+    """The release an installed tarball package was built from: tar_tag=,
+    else the version in the URL its script downloaded (built before it
+    followed the newest -- openvpn said "would build v2.7.9" over v2.7.9)."""
+    return _installed_var(name, "tar_tag") or _url_version(_installed_var(name, "link"))
+
+
+def _same_release(a, b):
+    return bool(a) and bool(b) and (a == b or _release_key(a)[0] == _release_key(b)[0])
+
+
+def _tar_view(e, remote, installed):
+    url = e["opts"].get("url", "")
+    if _tar_follows(e["opts"]):
+        # following the newest release (1.14.490): what was built vs newest
+        src = ("GitHub" if "github.com/" in url else
+               "NuGet" if _NUGET_RE.match(url) else "tarball") + " latest"
+        have = _installed_release(e["target"]) if installed else ""
+        latest = ""
+        if remote:
+            try:
+                latest = _tar_latest(e["opts"])
+            except Exception:
+                latest = ""
+        if not installed:
+            return ("-", latest or "latest", src, "not installed")
+        if latest and have and not _same_release(latest, have) \
+                and _release_key(latest) > _release_key(have):
+            return (have, latest, src, "update available")
+        return (have or "?", latest or "-", src, "current" if latest else "installed")
+    pin = _url_version(url) or _url_version(e["opts"].get("pkg", ""))
+    m, n = _GH_RELEASE_RE.match(url), _NUGET_RE.match(url)
+    src = "GitHub" if m else ("NuGet" if n else "tarball")
+    latest = ""
+    if remote and (m or n):
+        try:
+            latest = _github_latest_tag(m.group(1), m.group(2)) if m \
+                else _nuget_latest_version(n.group(1))
+        except Exception:
+            latest = ""
+    avail = latest or pin or "-"
+    if not installed:
+        return ("-", avail, src, "not installed")
+    if latest and pin and _vsort_key(latest) > _vsort_key(pin):
+        return (pin, latest, src, "update available")
+    return (pin or "?", avail, src, "current" if latest else "installed")
+
+
+def _entry_view(e, done_all, vmaps, remote):
+    """One stack entry as a row: KIND NAME INSTALLED AVAILABLE SOURCE STATE."""
+    k, t = e["kind"], e["target"]
+    if k in ("cfg", "check"):
+        st = "done" if "%s %s" % (k, t) in done_all else "not run"
+        return [k, t, "", "", "script", st]
+    if k == "git":
+        built = _built_here(t) and bool(_stack_entry_found(e)) and _is_git_package(t)
+        return [k, t] + list(_git_view(t, remote, e["opts"].get("ref"), built))
+    if k == "tar":
+        return [k, t] + list(_tar_view(e, remote, _stack_entry_installed(e)))
+    return [k, t] + list(_book_view(t, vmaps))
+
+
+def _stacks_done_all():
+    """Every entry any stack recorded as done.  sway includes media, so
+    media's packages were built -- and recorded -- under sway."""
+    out = set()
+    for d in _stack_dirs():
+        for f in os.listdir(d):
+            if f.endswith(".stack"):
+                out |= _stack_done_set(os.path.join(d, f))
+    return out
+
+
+def _stack_dirs():
     dirs = []
     for d in ("/etc/pkgusr/stacks",
               os.path.join(os.path.dirname(os.path.abspath(__file__)), "stacks")):
         if os.path.isdir(d) and os.path.realpath(d) not in [os.path.realpath(x) for x in dirs]:
             dirs.append(d)
+    return dirs
+
+
+def _stack_rows(path, remote):
+    """(entries, rows) of a stack: one _entry_view row per entry, git and
+    release sites asked in parallel when remote.  None on a bad file."""
+    try:
+        entries = [e for e in _parse_stack_file(path) if e["kind"] != "avoid"]
+    except (OSError, ValueError) as ex:
+        printError(str(ex))
+        return None, None
+    done_all = _stacks_done_all()
+    vmaps = {}
+    _QUIET_BOOK_NOTES[0] = True
+    try:
+        rows = [None] * len(entries)
+        far = [i for i, e in enumerate(entries) if e["kind"] in ("git", "tar")]
+        for i, e in enumerate(entries):
+            if i not in far:
+                rows[i] = _entry_view(e, done_all, vmaps, remote)
+        if far:
+            if remote:
+                printInfo("  asking %d git remote(s) and release site(s) what is "
+                          "newest  (--offline: do not)" % len(far))
+            import concurrent.futures as _cf
+            with _cf.ThreadPoolExecutor(max_workers=8 if remote else 1) as ex:
+                for i, r in zip(far, ex.map(
+                        lambda i: _entry_view(entries[i], done_all, vmaps, remote), far)):
+                    rows[i] = r
+    finally:
+        _QUIET_BOOK_NOTES[0] = False
+    return entries, rows
+
+
+def _lfs_core_line():
+    """One line on the LFS packages, from `lfs update --porcelain` -- which
+    compares with the book the system was built from (1.14.491)."""
+    lfs_bin = shutil.which("lfs") or ("/usr/bin/lfs" if os.access("/usr/bin/lfs", os.X_OK) else None)
+    if not lfs_bin:
+        return None
+    try:
+        r = subprocess.run([lfs_bin, "update", "--porcelain"], capture_output=True,
+                           text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    # which book lfs compared with -- said, not assumed (1.14.492): inside a
+    # tree without its build book it was the development book, and this
+    # line called that "the book it was built from"
+    _cw = ""
+    for l in (r.stderr or "").splitlines():
+        if l.startswith("compared-with:"):
+            _cw = l.split(":", 1)[1].strip()
+    _book = _cw or "the book it was built from"
+    rows = [l.split("\t") for l in r.stdout.splitlines() if l.count("\t") == 2]
+    if not rows:
+        return "LFS core: current with %s" % _book
+    return ("LFS core: %d newer in %s (%s) -- lfs update"
+            % (len(rows), _book, ", ".join(x[0] for x in rows[:6]) + (" ..." if len(rows) > 6 else "")))
+
+
+def _stack_update(name, path, args):
+    """`stack update <name>` (and `update --stack <name>`): ONE answer.
+
+    "at one point we say nothing is there to update, but at the other point
+    we say there is something" -- the old report printed the releases, then
+    "Nothing to update from the BLFS book", then a list for git, then
+    seventy "already current" lines, then the LFS book's own report
+    against the DEVELOPMENT book with every BLFS package under "blfs
+    update".  Now: what has an update, in the table every list uses, and
+    one summary under it (1.14.491).  --run hands exactly those names to
+    `update`, which builds them with what depends on them."""
+    entries, rows = _stack_rows(path, True)
+    if rows is None:
+        return 1
+    upd = [r for r in rows if r[-1] == "update available"]
+    printHeader("update: stack %s" % name)
+    if upd:
+        _print_table(("KIND", "NAME", "INSTALLED", "AVAILABLE", "SOURCE", "STATE"), upd)
+    else:
+        printSuccess("  nothing to update")
+    print()
+    n_book = sum(1 for r in rows if r[0] == "book" and r[-1] in ("current", "newer than book"))
+    n_rel = sum(1 for r in rows if r[0] in ("git", "tar") and r[-1] == "current")
+    _labels = sorted({r[4] for r in rows if r[0] == "book" and r[4]})
+    kinds = {}
+    for r in upd:
+        k = "from the book" if r[0] == "book" else ("git" if r[0] == "git" else "releases")
+        kinds[k] = kinds.get(k, 0) + 1
+    if upd:
+        printInfo("  %d update(s): %s" % (len(upd), ", ".join(
+            "%d %s" % (v, k) for k, v in sorted(kinds.items()))))
+    printInfo("  current: %d with the book (%s), %d git/releases at their newest"
+              % (n_book, ", ".join(_labels) or "-", n_rel))
+    _pin = [r[1] for r in rows if r[0] == "tar" and r[4] == "tarball"]
+    if _pin:
+        printInfo("  fixed version, no release list to ask: %s" % ", ".join(_pin))
+    _miss = [r[1] for r in rows if r[-1] in ("not installed", "not run")]
+    if _miss:
+        printInfo("  not built yet: %d  (packagemanager stack build %s --run)" % (len(_miss), name))
+    _ni = [r[1] for r in rows if r[-1] == "not in book"]
+    if _ni:
+        printInfo("  in no book: %s" % ", ".join(_ni))
+    _lc = _lfs_core_line()
+    if _lc:
+        printInfo("  " + _lc)
+    if not upd:
+        return 0
+    if not args.run:
+        printInfo("  update them:  packagemanager stack update %s --run   (--select: pick)" % name)
+        return 0
+    argv = ["update"] + [r[1] for r in upd] + ["--run"]
+    argv += ["--yes"] if getattr(args, "yes", False) else []
+    argv += ["--select"] if getattr(args, "select", False) else []
+    ns = _build_parser().parse_args(argv)
+    print()
+    return ns.func(ns) or 0
+
+
+def _stack_show(name, path, args):
+    """`stack show <name>`: every entry, what is installed, what is newer."""
+    remote = not getattr(args, "offline", False)
+    entries, rows = _stack_rows(path, remote)
+    if rows is None:
+        return 1
+    printHeader("stack %s" % name)
+    _print_table(("KIND", "NAME", "INSTALLED", "AVAILABLE", "SOURCE", "STATE"), rows)
+    print()
+    states = [r[-1] for r in rows]
+    printInfo("  %d entries: %s" % (len(rows), _state_counts(states)))
+    if "update available" in states:
+        printInfo("  update them:     packagemanager stack update %s --run" % name)
+    if "not installed" in states or "not run" in states:
+        printInfo("  build the rest:  packagemanager stack build %s --run" % name)
+    if not remote:
+        printInfo("  (offline: git and release versions were not asked for)")
+    return 0
+
+
+def _stack_description(path):
+    """The sentence after `-- ` on a stack file's first line -- ALL of it.
+    The first line alone cut "a document viewer, an image viewer, a" off
+    mid-list; the sentence goes on in the comment lines below it."""
+    try:
+        lines = open(path, encoding="utf-8", errors="replace").read().split("\n")[:8]
+    except OSError:
+        return ""
+    if not lines or " -- " not in lines[0]:
+        return ""
+    desc = lines[0].split(" -- ", 1)[1].strip()
+    for ln in lines[1:]:
+        if desc.endswith(".") or not ln.startswith("# ") \
+                or re.match(r"#\s*(stack-version|AI-modified):", ln):
+            break
+        desc += " " + ln[2:].strip()
+    return desc
+
+
+def _list_stacks():
+    """`packagemanager stack list`: what stacks there are.
+
+    Every *.stack in /etc/pkgusr/stacks (and stacks/ beside this tool, when
+    that is a different directory): how many entries the cache records as
+    done, how many book entries the book has newer versions of, the
+    one-line description, and whether a newer shipped copy (.new) is
+    waiting.  avoid.stack is a list of what is never built, not something to
+    run, and says so.  One table (1.14.487), the same printer as `stack show`.
+    """
+    dirs = _stack_dirs()
     if not dirs:
         printError("no stack directory (/etc/pkgusr/stacks) -- `make install` puts them there")
         return 1
-    any_behind = []
-    # DONE IS WHAT ANY STACK RECORDED.  sway includes media, so media's
-    # packages were built -- and recorded -- under sway, and `media` said
-    # "1/19 done" with all of it installed.
-    done_all = set()
-    for d in dirs:
-        for f in os.listdir(d):
-            if f.endswith(".stack"):
-                done_all |= _stack_done_set(os.path.join(d, f))
+    done_all = _stacks_done_all()
     # INSTALLED IS NOT CURRENT.  The cache says an entry was built once; it
     # never looks again.  Compare each book entry's installed version with
-    # the book, so "79/79 done" cannot hide a sway that is three releases
+    # the book, so "79/79" cannot hide a sway that is three releases
     # behind.  One map for the whole book (cached); no book, no judgement.
     try:
         _bv = book_versions_all() or {}
     except Exception:
         _bv = {}
+    try:
+        cols = shutil.get_terminal_size((100, 24)).columns
+    except Exception:
+        cols = 100
     for d in dirs:
         files = sorted(f for f in os.listdir(d) if f.endswith(".stack"))
         printHeader("stacks in %s" % d)
         if not files:
             printInfo("  (none)")
             continue
+        rows = []
         for f in files:
             path = os.path.join(d, f)
             name = f[:-len(".stack")]
-            desc = ""
-            try:
-                first = open(path, encoding="utf-8", errors="replace").readline()
-                if " -- " in first:
-                    desc = first.split(" -- ", 1)[1].strip()
-            except OSError:
-                pass
+            desc = _stack_description(path)
             try:
                 # what it BUILDS: the included avoid list is not an entry
                 entries = [e for e in _parse_stack_file(path) if e["kind"] != "avoid"]
             except (OSError, ValueError) as ex:
-                print("  %-10s  (does not parse: %s)" % (name, ex))
+                rows.append([name, "-", "-", "(does not parse: %s)" % ex])
                 continue
-            behind = ""
             if name == "avoid":
-                state = "never built"
+                done_s, upd = "-", "-"
             else:
                 done = len(done_all
                            & {"%s %s" % (e["kind"], e["target"]) for e in entries})
-                state = "%d/%d done" % (done, len(entries))
+                done_s = "%d/%d" % (done, len(entries))
+                upd = "-"
                 if _bv:
                     old_n = 0
                     for e in entries:
@@ -15336,19 +16011,26 @@ def _list_stacks():
                         have = gather_user(e["target"]).version if want else None
                         if want and have and not _same_version(want, have):
                             old_n += 1
-                    if old_n:
-                        behind = "   %d entr%s behind the book" % (old_n, "y" if old_n == 1 else "ies")
-                        any_behind.append(name)
-            new = "   (.new waiting: --take-new)" if os.path.isfile(path + ".new") else ""
-            print("  %-10s  %-15s %s%s%s" % (name, state, desc, behind, new))
+                    upd = str(old_n)
+            if name == "avoid":
+                desc = "never built: " + desc
+            if os.path.isfile(path + ".new"):
+                desc += "  (.new waiting: --take-new)"
+            rows.append([name, done_s, upd, desc])
+        w = max(len(r[0]) for r in rows) + 2 + 7 + 2 + 7 + 2 + 2
+        for r in rows:
+            if len(r[3]) > max(20, cols - w):
+                r[3] = r[3][:max(20, cols - w) - 3] + "..."
+        _print_table(("STACK", "DONE", "UPDATES", "DESCRIPTION"), rows, state_col=-1)
     print()
-    printInfo("  plan one:     packagemanager stack <name>")
-    printInfo("  where it is, and what is behind (dependencies too):"
-              "  packagemanager stack <name> --status")
+    printInfo("  its entries:   packagemanager stack show <name>")
+    printInfo("  how far:       packagemanager stack status <name>")
+    printInfo("  build it:      packagemanager stack build <name> --run")
+    printInfo("  update it:     packagemanager stack update <name> --run")
+    printInfo("  (DONE: entries built; UPDATES: book entries the book has newer"
+              " -- `stack show` also asks git and release sites)")
     if not _bv:
         printInfo("  (no book on disk: versions not compared)")
-    printInfo("  (\"done\" means built once -- a stack run never updates; "
-              "packagemanager update --stack <name> does)")
     return 0
 
 
@@ -15379,22 +16061,28 @@ def _stack_row_view(e, state):
     what the book has, which book that is, and what --run or update would
     do about it."""
     kind, target = e["kind"], e["target"]
+    # THE WORDS OF `stack show` (1.14.487): "done", not "done (stack
+    # cache)"; for git and tar what was built (tag, commit, release) where
+    # the plan said "yes".  Offline -- a plan asks no remote.
+    _c = lambda v: getattr(colors, _STATE_COLOR.get(v, ""), "") if v in _STATE_COLOR else ""
     if kind in ("check", "cfg"):
         if state == "MISSING SCRIPT":
-            return ("", "", "script", state, colors.red)
-        return ("", "", "script", "done (stack cache)" if "done" in state
-                else "runs with --run", colors.dim if "done" in state else "")
+            return ("", "", "script", "missing script", colors.red)
+        v = "done" if "done" in state else "runs with --run"
+        return ("", "", "script", v, colors.dim if v == "done" else "")
     u = gather_user(target)
     inst = _nv_version(u.version) if u.state == "installed" and u.version \
-        else ("yes" if u.state == "installed" else "-")
+        else ("?" if u.state == "installed" else "-")
     if kind in ("git", "tar"):
-        if state.startswith("done") or state == "installed":
-            # a git build's "version" is a name, not a number
-            return (inst if re.search(r"\d", inst) else "yes", "", kind,
-                    "installed", colors.green)
-        return (inst, "", kind, "not installed", colors.yellow)
+        _done = state.startswith("done") or state == "installed"
+        if kind == "tar":
+            i, a, s, v = _tar_view(e, False, _done)
+        else:
+            i, a, s, v = _git_view(target, False, e["opts"].get("ref"), _done)
+        return (i, a, s, v, _c(v))
     if not state.startswith(("book ", "done")):
-        return (inst, "", "", state, colors.yellow)  # NOT IN BOOK, unjudged ...
+        v = "not in book" if state == "NOT IN BOOK" else state
+        return (inst, "", "", v, colors.yellow)  # not in book, unjudged ...
     try:
         bnv = book_version(target)
     except Exception:
@@ -15408,7 +16096,7 @@ def _stack_row_view(e, state):
     if not bnv or not u.version or u.version == bnv:
         return (inst, bv, src, "current", colors.green)
     if _vsort_key(_nv_version(u.version)) > _vsort_key(bv):
-        return (inst, bv, src, "newer than this book", colors.dim)
+        return (inst, bv, src, "newer than book", colors.dim)
     return (inst, bv, src, "update available", colors.cyan)
 
 
@@ -15458,7 +16146,7 @@ def _stack_keep_going_report(args, failed, total):
         printInfo("  their logs:  packagemanager errors")
     printInfo("  Fix them, then run the stack again -- finished entries are"
               " skipped:")
-    printInfo("      packagemanager stack %s --run --keep-going" % args.name)
+    printInfo("      packagemanager stack build %s --run --keep-going" % args.name)
     try:
         os.unlink(os.environ.pop("PM_STACK_FAILED_FILE", ""))
     except OSError:
@@ -15466,9 +16154,73 @@ def _stack_keep_going_report(args, failed, total):
     sys.exit(1)
 
 
+# STACK VERBS (1.14.485).  "i need a command to update a stack and list all
+# stacks" -- both existed, as `stack` with no name and `update --stack`, and
+# neither was where anyone would look.  `stack <verb> <name>` says each one;
+# the flag forms stay.  A stack file called like a verb still wins.
+_STACK_VERBS = {
+    "list":   "the stacks there are, how far each has got",
+    "show":   "its entries: installed, available, state (--offline: no remotes)",
+    "status": "how far it has got, what is behind, what is next",
+    "build":  "build what is missing (--run)",
+    "update": "update what is installed: newer book versions, releases (--run)",
+}
+
+
+def _stack_verb(args):
+    """`stack <verb> [<name>]` -> the old form.  None: not a verb."""
+    verb, name = args.name, getattr(args, "name2", None)
+    if verb not in _STACK_VERBS or (name is None and _find_stack_file(verb)):
+        if name is not None:
+            printError("stack %s %s: %r is not one of %s"
+                       % (verb, name, verb, ", ".join(_STACK_VERBS)))
+            return 2
+        return None
+    if verb == "list":
+        if name:
+            printError("stack list takes no name -- packagemanager stack show %s" % name)
+            return 2
+        return _list_stacks()
+    if not name:
+        printError("which stack?  packagemanager stack list")
+        return 2
+    if verb == "update":
+        path = _find_stack_file(name)
+        if not path:
+            printError("no such stack: %s  (the stacks there are: packagemanager "
+                       "stack list)" % name)
+            return 1
+        return _stack_update(name, path, args) or 0
+    if verb == "show":
+        path = _find_stack_file(name)
+        if not path:
+            printError("no such stack: %s  (the stacks there are: packagemanager "
+                       "stack list)" % name)
+            return 1
+        return _stack_show(name, path, args) or 0
+    args.name, args.name2 = name, None
+    if verb == "status":
+        args.status = True
+    return cmd_stack(args) or 0
+
+
 def cmd_stack(args):
     if not args.name:
         return _list_stacks()
+    if args.name in _STACK_VERBS:
+        rc = _stack_verb(args)
+        if rc is not None:
+            return rc
+    elif getattr(args, "name2", None) in _STACK_VERBS:
+        # `stack system update` -- the stack first reads just as well (1.14.492)
+        args.name, args.name2 = args.name2, args.name
+        rc = _stack_verb(args)
+        if rc is not None:
+            return rc
+    elif getattr(args, "name2", None):
+        printError("stack %s %s: one stack at a time, or a verb with it: %s"
+                   % (args.name, args.name2, ", ".join(_STACK_VERBS)))
+        return 2
     path = _find_stack_file(args.name)
     if not path:
         printError("no stack file for %r (looked in ., /etc/pkgusr/stacks, "
@@ -15703,39 +16455,14 @@ def cmd_stack(args):
                   "(list: packagemanager stack %s --avoided)\n"
                   % (len(set(avoid)), args.name))
         print("  file: %s\n" % path)
-        print(colors.dim + _STACK_ROW_FMT % ("", "entry", "installed", "book",
-                                             "from", "") + colors.normal)
+        print(colors.dim + _STACK_ROW_FMT % ("KIND", "NAME", "INSTALLED", "AVAILABLE",
+                                             "SOURCE", "STATE") + colors.normal)
 
     import shutil as _sh
 
-    def _git_found(e):
-        """What says it is there: prog= on PATH, or have= (a file that only
-        exists once it is installed -- the signal for libraries)."""
-        have = e["opts"].get("have")
-        if have and os.path.exists(have):
-            return have
-        prog = e["opts"].get("prog", e["target"])
-        return (prog and prog != "-" and _sh.which(prog)) or ""
-
-    def _git_installed(e):
-        """Found, AND built by packagemanager.
-
-        A vcam on PATH that `make install` put there by hand made the stack
-        say "installed" and skip it, while `dev` said "not built from it
-        yet" -- both right about different things.  No install script in the
-        package's home means no package built it: that is "to build"."""
-        if not (_git_found(e) and _built_here(e["target"])):
-            return False
-        # BUILT, BUT FROM THE BOOK.  sdl3 was a book entry and became a git
-        # one; the library is there and p_sdl3 has an install script, so the
-        # entry said "installed" and the switch never happened.  A git entry
-        # is installed when its package was built from a clone.
-        if e["kind"] == "git" and not _is_git_package(e["target"]):
-            return False
-        # built, from git -- but from another ref than the stack names now
-        if e["kind"] == "git" and _stack_ref_stale(e["target"]):
-            return False
-        return True
+    # module-level since 1.14.487: `stack show` asks the same questions
+    _git_found = _stack_entry_found
+    _git_installed = _stack_entry_installed
 
     # Entries that finished in an earlier run are recorded and SKIPPED, so a
     # resume does not re-plan a 200-package dependency tree for a stage that
@@ -16038,7 +16765,7 @@ def cmd_stack(args):
             print("  behind  : %d installed older than the book (%s%s)"
                   % (len(behind), ", ".join(behind[:5]), " ..." if len(behind) > 5 else ""))
             print("            update them, with what depends on them:  "
-                  "packagemanager update --stack %s" % args.name)
+                  "packagemanager stack update %s" % args.name)
         if skipped_by_avoid:
             print("  avoided : %d named in the stack (%s%s)"
                   % (len(skipped_by_avoid),
@@ -16063,9 +16790,9 @@ def cmd_stack(args):
                   " <name> --run")
         if getattr(args, "full", False):
             print()
-            for a, v in pkgs:
-                tag = install_tag(a, v)
-                print("  %-30s %-26s %s" % (a, v, tag))
+            if pkgs:
+                _print_table(("NAME", "INSTALLED", "AVAILABLE", "STATE"),
+                             [[a] + list(_book_state(gather_user(a), v)) for a, v in pkgs])
         else:
             print("  (full tree: --status --full)")
         print("  state   : %s" % _stack_state_file(path))
@@ -16091,11 +16818,11 @@ def cmd_stack(args):
             for k, n in sorted(_books.items())) +
               "      all books: packagemanager books")
         if _miss:
-            print("  missing : %d (%s)  ->  packagemanager stack %s --run"
+            print("  missing : %d (%s)  ->  packagemanager stack build %s --run"
                   % (len(_miss), ", ".join(_miss[:5]) + (" ..." if len(_miss) > 5 else ""),
                      args.name))
         if _upd:
-            print("  behind  : %d (%s)  ->  packagemanager update --stack %s --run"
+            print("  behind  : %d (%s)  ->  packagemanager stack update %s --run"
                   % (len(_upd), ", ".join(_upd[:5]) + (" ..." if len(_upd) > 5 else ""),
                      args.name))
         if not _miss and not _upd:
@@ -16200,6 +16927,22 @@ def cmd_stack(args):
                 # through the same door as everything else -- before the entry
                 # runs.
                 _entry_failed = False      # an inner loop's `continue` is not the entry's
+                # WHAT FAILED EARLIER IN THIS RUN IS NOT BUILT AGAIN HERE
+                # (1.14.473).  vcam needs opencv; opencv had just failed, and
+                # --keep-going went on to build vcam anyway -- to the
+                # Makefile's "no OpenCV pkg-config module", a second failure
+                # that said nothing new.  A need that failed in this run skips
+                # the entry, named as the reason.
+                _gone = _stack_failed_earlier()
+                _failed_need = [x.strip() for x in
+                                (e["opts"].get("needs") or "").replace(",", " ").split()
+                                if x.strip() and x.strip().lower() in _gone]
+                if _failed_need:
+                    printError("skipped %s %r: it needs %s, which failed earlier"
+                               " in this run" % (kind, target, ", ".join(_failed_need)))
+                    _stack_note_failed(target)
+                    _stack_fail(args, _kg_failed, kind, target)
+                    continue
                 for _need in [_resolve_need(x.strip()) for x in
                               (e["opts"].get("needs") or "").replace(",", " ").split()
                               if x.strip()]:
@@ -16481,17 +17224,51 @@ def cmd_add_dir_to_nimgnu(args):
 # =========================================================================== #
 
 def cmd_list(args):
+    """Every package user: installed version, what is available, from where,
+    and its state -- the columns and words of `stack show` (1.14.487).
+    Offline: git and release versions come from `stack show` and
+    `git-status`, which ask the remotes."""
     names = list_all_users()
+    want = [p for p in (getattr(args, "packages", None) or []) if p != "all"]
+    if want:
+        names = [n for n in names if n in want]
     if not names:
-        printInfo("No package-users found.")
+        printInfo("No package-users found." if not want else
+                  "none of those is a package user")
         return
-    width = max(len(n) for n in names) + 2
-    per_row = max(1, 78 // width)
-    printHeader("Package-users")
+    entries = {}
+    for d in _stack_dirs():
+        for f in sorted(glob.glob(os.path.join(d, "*.stack"))):
+            try:
+                for e in _parse_stack_file(f):
+                    if e["kind"] in ("git", "tar"):
+                        entries.setdefault(e["target"], e)
+            except (OSError, ValueError):
+                continue
+    vmaps, rows = {}, []
+    _QUIET_BOOK_NOTES[0] = True
+    try:
+        for n in sorted(names):
+            e = entries.get(n)
+            if e and e["kind"] == "tar":
+                v = _tar_view(e, False, gather_user(n).state == "installed")
+            elif (e and e["kind"] == "git") or _is_git_package(n):
+                v = _git_view(n, False, e["opts"].get("ref") if e else None,
+                              gather_user(n).state == "installed")
+            else:
+                v = _book_view(n, vmaps)
+            rows.append([n] + list(v))
+    finally:
+        _QUIET_BOOK_NOTES[0] = False
+    printHeader("packages")
+    _print_table(("NAME", "INSTALLED", "AVAILABLE", "SOURCE", "STATE"), rows)
     print()
-    for i in range(0, len(names), per_row):
-        print("  " + "".join(n.ljust(width) for n in names[i:i + per_row]))
-    print(f"\n{len(names)} package-user(s).")
+    states = [r[-1] for r in rows]
+    printInfo("  %d package(s): %s" % (len(rows), _state_counts(states)))
+    if "update available" in states:
+        printInfo("  update one:  packagemanager update <name> --run")
+    printInfo("  (git and release versions: packagemanager git-status, "
+              "packagemanager stack show <name>)")
 
 
 # =========================================================================== #
@@ -17097,7 +17874,11 @@ commands, by what you are doing:
                                repair permissions
 
   a whole environment at once
-    stack <name>               replay a stack file: packages, order, options
+    stack list                 the stacks there are, how far each has got
+    stack show <name>          its entries, versions and state
+    stack status <name>        how far it has got, what is next
+    stack build <name> --run   build what is missing (= stack <name> --run)
+    stack update <name> --run  update what is installed (= update --stack)
     stack <name> --only <pkg>  one entry of it
     stack <name> --take-new    take the shipped stack beside your edited one
     bootstrap                  get a freshly booted system to where this works
@@ -17530,7 +18311,9 @@ def warn_if_tools_are_stale():
         printWarning("      lfs build-system install-tools --run --force\n")
 
 
-def main():
+def _build_parser():
+    """Every command's options.  A function (1.14.485) so that `stack update
+    <name>` can hand its words to `update` exactly as typed ones would be."""
     ap = argparse.ArgumentParser(prog="packagemanager",
                                  description="pkgusr-model package manager")
     ap.add_argument("-V", "--version", action="version",
@@ -17825,10 +18608,19 @@ def main():
 
     p = sub.add_parser(
         "stack",
-        help="replay a stack file: one command, one whole environment")
+        help="replay a stack file: one command, one whole environment",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="verbs:\n" + "".join(
+            "  stack %-16s %s\n" % (v + ("" if v == "list" else " <name>"), d)
+            for v, d in _STACK_VERBS.items())
+        + "\n  (the old forms still work: `stack`, `stack <name> --status`,"
+          "\n   `update --stack <name>`)")
     p.add_argument("name", nargs="?",
-                   help="stack name or path (e.g. sway, ./sway.stack); "
-                        "without one, list the stacks there are")
+                   help="stack name or path (e.g. sway, ./sway.stack), or a "
+                        "verb (list, show, status, build, update); without "
+                        "one, list the stacks there are")
+    p.add_argument("name2", nargs="?", metavar="stack",
+                   help="the stack, after a verb: stack update sway")
     p.add_argument("--run", action="store_true",
                    help="actually build (default: print the plan)")
     p.add_argument("--yes", "-y", action="store_true",
@@ -17864,6 +18656,11 @@ def main():
                         "exists, and stop -- builds nothing")
     p.add_argument("--avoided", action="store_true",
                    help="list the packages this stack never builds, and stop")
+    p.add_argument("--select", action="store_true",
+                   help="with update: pick which of the packages to update")
+    p.add_argument("--offline", action="store_true",
+                   help="with show: do not ask git remotes and release sites "
+                        "for newer versions")
     p.set_defaults(func=cmd_stack)
 
     p = sub.add_parser("reclaim",
@@ -18316,6 +19113,11 @@ def main():
                    "(default /tmp/invalid_files.txt)")
     p.set_defaults(func=cmd_files_with_broken_id)
 
+    return ap
+
+
+def main():
+    ap = _build_parser()
     args = ap.parse_args()
     restore_wget_verification()
     _hint_generate_ca_bundle()

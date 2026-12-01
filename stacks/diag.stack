@@ -2,8 +2,8 @@
 # hdparm) and what the GPU does
 # (glxinfo, eglinfo, vulkaninfo, vainfo, nvtop), what input devices send
 # (evtest), and a one-screen summary of all of it (fastfetch).
-# stack-version: 1.14.471
-# AI-modified: Claude Opus 5.5 (1.14.450)
+# stack-version: 1.14.492
+# AI-modified: Claude Opus 5.5 (1.14.490)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack.
 include avoid
@@ -42,7 +42,7 @@ tar    dmidecode \
 # anyway.  CHECKED: V3-6-2 is the newest tag.  Commands as on the BLFS page.
 git    lm-sensors \
        url=https://github.com/lm-sensors/lm-sensors.git \
-       ref=V3-6-2 \
+       ref=latest \
        have=/usr/bin/sensors \
        build="make PREFIX=/usr BUILD_STATIC_LIB=0 MANDIR=/usr/share/man" \
        install="make PREFIX=/usr BUILD_STATIC_LIB=0 MANDIR=/usr/share/man install" \
@@ -62,7 +62,7 @@ book   hdparm \
 # Run it as root (or as a member of the `input` group): evtest
 git    evtest \
        url=https://gitlab.freedesktop.org/libevdev/evtest.git \
-       ref=evtest-1.35 \
+       ref=latest \
        prog=evtest \
        build="./autogen.sh --prefix=/usr && make" \
        install="make install"
@@ -120,7 +120,7 @@ git    evtest \
 # build directory, and the retry then stops on "already configured".
 git    mesa-demos \
        url=https://gitlab.freedesktop.org/mesa/demos.git \
-       ref=mesa-demos-9.0.0 \
+       ref=latest \
        needs=mesa,glu,wayland-protocols \
        have=/usr/bin/eglinfo \
        build="rm -rf build; meson setup build --prefix=/usr --buildtype=release -Dglut=disabled -Dgles1=disabled -Dosmesa=disabled -Dlibdecor-0:demo=false; ninja -C build" \
@@ -167,7 +167,7 @@ git    libva-utils \
 # USE_LIBUDEV_OVER_LIBSYSTEMD: this is a SysV system; libudev comes from udev.
 git    nvtop \
        url=https://github.com/Syllo/nvtop.git \
-       ref=3.3.2 \
+       ref=latest \
        needs=libdrm \
        have=/usr/bin/nvtop \
        build="cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DUSE_LIBUDEV_OVER_LIBSYSTEMD=ON -DAMDGPU_SUPPORT=ON -DINTEL_SUPPORT=OFF -DNVIDIA_SUPPORT=OFF -DMSM_SUPPORT=OFF -DPANFROST_SUPPORT=OFF -DPANTHOR_SUPPORT=OFF -DV3D_SUPPORT=OFF -DMETAX_SUPPORT=OFF -DTPU_SUPPORT=OFF -DENFLAME_SUPPORT=OFF && cmake --build build" \
@@ -183,7 +183,7 @@ git    nvtop \
 # GCC 13+ required (C23).
 git    fastfetch \
        url=https://github.com/fastfetch-cli/fastfetch.git \
-       ref=2.70.0 \
+       ref=latest \
        have=/usr/bin/fastfetch \
        build="cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DBUILD_FLASHFETCH=OFF -DBUILD_TESTS=OFF && cmake --build build --target fastfetch" \
        install="cmake --install build" \

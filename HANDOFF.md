@@ -11,16 +11,16 @@ book, because BLFS published no SysV edition for 13.0.  CORRECTED
 reads it (`from-book svn`), which for this machine is the better match: its
 pages carry SysV commands, not systemctl.
 
-    all six tools at 1.14.471  (lfs-backup has its own: 1.3.6)
-    lfs               45df4c7
-    lfs-helper        9ac85c4
-    packagemanager    26d7071
-    blfs              b62c147
-    lfs-phases        4480736
-    lfs-kernel        9eedd27   (no version line of its own)
-    lfs-backup        2dab19b   (1.3.6; replaces lfs-config)
+    all six tools at 1.14.492  (lfs-backup has its own: 1.3.8)
+    lfs               09f8175
+    lfs-helper        4827376
+    packagemanager    353647d
+    blfs              da8817b
+    lfs-phases        e25df0a
+    lfs-kernel        38efa69   (no version line of its own)
+    lfs-backup        7651268   (1.3.8; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             825 PASS, 0 FAIL  (make check, with both books)
+    suite             846 PASS, 0 FAIL  (make check, with both books)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -246,6 +246,362 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.492 -- odd tags, verb order, the build book in the tree
+
+First `stack update system` with 491: the shape was right, three things
+were not.
+- AVAILABLE showed libsrtp v2.6.0 -> cvsImport27Mar2013, bash-completion
+  2.18.0 -> 20060301-alt06, xxhash v0.8.3 -> r42: _release_key compares
+  raw digit groups.  _dotted(): where dotted versions exist, only they
+  count (_latest_tag), and a dotted ref only has dotted newer_tags.
+  (libsrtp/libnice still showed "git tag": their media.stack is the old,
+  edited one -- media.stack.new waits; `stack media --take-new`.)
+- `stack system update` was refused: cmd_stack swaps name/verb.
+- "LFS core: 30 newer in the book it was built from" with udev ->
+  Systemd-262.2 and iana-etc 20261106: that is the DEVELOPMENT book (a
+  sysvbook graft pins the donor's udev 257.x; 13.1 was released
+  2026-09-01).  The tree's config names build_book 13.1-sysv, but the
+  file was not in the tree's store, so lfs update fell back to the
+  default in silence.  _copy_build_book (chroot refresh, add only) puts
+  the build book + wget-list + md5sums into the tree's
+  /usr/share/lfs/books; lfs update says which book it compared with
+  (porcelain: stderr "compared-with: ..."; human: a note when it is not
+  the build book); _lfs_core_line names that book.
+
+## 1.14.491 -- one update report; LFS core against its build book
+
+`stack update system` on the user's chroot: releases ("would build"),
+"Nothing to update from the BLFS book", a git list, ~70 "X is already
+current -- not in the plan" lines, then lfs's report "Out of date --
+comparing ... with the development book" (30 LFS packages) and "In the
+BLFS book -- update those with blfs: <250 names>".  "isnt the stable book
+stable ... why did we got old versions?"
+- `stack update <name>` / `update --stack <name>` (no names): _stack_update
+  -- _stack_rows (shared with stack show, remote), a table of the "update
+  available" rows only, then one summary: N updates by kind, current (book
+  label, git/releases), fixed-version tarballs, not built yet, in no book,
+  and one LFS-core line (_lfs_core_line: `lfs update --porcelain`).  --run
+  hands exactly those names to `update` (dependents as before).
+- lfs update: compares with build_book, else the book most installed
+  packages' VERSION '# from:' names (_built_from_book), else default.  It
+  was the default = development book on their system: the 30 "old"
+  packages were current with what they were built from.
+- _lfs_update_report: only the LFS part (drops "In the BLFS book" /
+  "In neither book").
+- Tarballs built before they followed: _installed_release reads the
+  version from the installed script's link (openvpn/jq said "would build"
+  the version they had); GitHub archive/refs/tags URLs read too.
+- Real updates in their output: openh264 2.7.0, yt-dlp 2026.11.23,
+  exfatprogs 1.4.5, seatd 0.9.3, wlroots 0.19.3, sdl3 3.4.22, opencv
+  5.1.0, gst-plugins-rs (main moved) -- none from a book.
+
+## 1.14.490 -- nothing pinned: follow the newest stable release
+
+"if possible dont pin git repos so i can easily update them! (or search
+for most recent stable)".  Also: `needs=unzip` for onnxruntime -- UnZip is
+in neither book (13.1, svn); "unzip: not in the BLFS book".
+- git `ref=latest` / `ref=latest:<glob>`: _latest_tag() = newest STABLE
+  tag (_is_stable_tag: a digit, no rc/alpha/beta/pre/preview/dev/
+  snapshot/nightly at a separator; evtest-1.35 stays) by _release_key
+  (all digit groups, then _vsort_key).  _stack_git_script resolves it
+  (offline: the installed script's git_ref) and writes git_ref= plus
+  git_follow=.  _stack_ref_stale: a following entry is never stale
+  (build never updates).  _git_pkg_state: newer_tags are stable only (and
+  within the glob); follow from the script, or from the stack entry when
+  built at an old pin.  update <git pkg>: following + newer -> rewrites
+  git_ref in the script and rebuilds.  Multi update (stack update) with
+  --run now BUILDS the branch-moved and following-newer git packages
+  (was: printed commands).  check-refs: latest -> resolves.
+- tar `url=...{tag}...{version}...` (GitHub any URL, NuGet): _tar_latest,
+  _tar_fill ({version} = tag minus a non-digit prefix); script records
+  tar_tag=; _update_tar_packages: compare with installed tar_tag, rebuild,
+  never edits the stack file (the old pin move made media.stack differ
+  from shipped -> media.stack.new waited).
+- Converted: every tag-pinned git entry (series-bound where an API is:
+  sdl3* latest:release-3.*, wlroots latest:0.19.* (have= names
+  wlroots-0.19.pc), sway latest:1.11*, libnice 0.1.*, libsrtp v2.*,
+  webrtc-audio-processing v2.*, opencv 5.*); tar: yt-dlp, exfatprogs, jq,
+  openvpn, openh264, onnxruntime.  Still pinned (no release index):
+  dmidecode, libnftnl, dejavu-fonts, blfs-bootscripts (final); elogind is
+  a book entry.
+- lfs-phases: a .zip unpacks with unzip, else bsdtar, else python3 -m
+  zipfile.  needs=unzip removed.
+
+## 1.14.489 -- mountpoints names this system's swap line
+
+First run on the user's system: made /mnt/data (the mountfs failure),
+and "swap /swapfile: no such file".  The fstab is the old system's; lfs
+put this system's swap file in /swap/swapfile (btrfs) and init.d/swapfile
+(S41, F=/swap/swapfile) switches it on without needing fstab.  The
+report now reads F= from init.d/swapfile and names the line to write:
+`/swap/swapfile none swap noauto 0 0`.  Still never edits fstab.
+Also seen: media.stack.new waiting on their system (their edit).
+
+## 1.14.488 -- the manifest filter in batches; fstab's mount points
+
+The user booted the new system.  Three things:
+
+- "any chance to do that multicore? ... # tracked 1802 file(s) for
+  'webkitgtk'".  The find was parallel already (_pfind); the wait was
+  after it, in bash: per path a stat (root filter), then in
+  _drop_other_packages_files a stat, an awk of setid.conf, a subshell
+  (unprefix_pkg_user) and a grep of passwd.  Now: one `stat` per 512
+  paths via xargs -P (one output file per batch: no interleaved lines),
+  setid.conf read once into an assoc array, each owner name looked up
+  once, symlink targets by `realpath -m` + one batched stat.  Same rules;
+  2000 files: 16.3 s -> 1.2 s here.  The root-owned filter in cmd_build is
+  one batched `stat -c '%u|%n'` + grep -vxF.
+- Boot: S40mountfs exit 1 and "Activating all swap ... FAIL".  The fstab
+  is the old system's (merge).  New `cfg mountpoints` (services.stack,
+  stacks/mountpoints.sh, expect `--check`): makes every missing fstab
+  mount point (root 755; inside a home the home's owner, each directory
+  on the way too; never inside another fstab mount that is not mounted;
+  never /proc /sys /dev /run), \040 unescaped.  Reports, never edits:
+  a device that is not here (UUID/LABEL/PARTUUID//dev) on an auto entry
+  without nofail, a type the kernel lacks, a swap FILE on an auto entry
+  that lives on a later mount (S20 swap runs before S40 mountfs) or is
+  missing.  lfs's own fstab line is noauto + init.d/swapfile at S41.
+  The user's actual fstab was NOT seen; asked for it.
+- Wi-Fi: `ifup wlan0` wants /etc/sysconfig/wpa_supplicant-wlan0.conf,
+  which backup.conf never carried (only wpa_supplicant/*).  Added, and
+  lfs-backup 1.3.8's SECRET_RE makes it 600.  The 25 files in
+  wpa_supplicant/ still need the restore with --make-dirs (1.14.483) on
+  the booted system.  Both ifconfig.wlan0 (theirs) and ifconfig.wlp194s0
+  (net-wifi, written before ONBOOT=no) came up at boot.
+
+## 1.14.487 -- one table, one set of words for the package lists
+
+"i dont like the different list outputs ... list of all stacks, list of
+the content of a stack (packages and versions and install status/update
+status) ... unified over the scripts and commands... recheck".
+packagemanager: _print_table (widths from content, dim UPPERCASE header,
+STATE coloured by _STATE_COLOR) and one vocabulary: current, update
+available, not installed, installed, newer than book, not in book, done,
+not run.  Views: _book_view/_book_state, _git_view/_git_view_from_state,
+_tar_view (pin from _url_version; latest from GitHub/NuGet), _entry_view.
+- `stack show <name>`: its own view now (was the plan): KIND NAME
+  INSTALLED AVAILABLE SOURCE STATE, git/tar asked in 8 threads,
+  `--offline` skips that; counts + next commands under it; the "read
+  from <book>" notes are held back while it runs (_QUIET_BOOK_NOTES).
+- `stack list`: STACK DONE UPDATES DESCRIPTION; the description is the
+  whole first sentence (_stack_description), cut to the terminal.
+- the plan (`stack <name>`): same header and words ("done", not "done
+  (stack cache)"; git/tar show tag/commit/release, not "yes").
+- `list`: every package user with the stack show columns (offline);
+  `git-status`, `stack status --full`, `service list`: the same printer.
+- _git_found/_git_installed moved out of cmd_stack (_stack_entry_found,
+  _stack_entry_installed) so the views share them.
+- Hints say `stack build/update <name>` instead of the flag forms.
+NOT unified yet (other tools, own layouts): lfs build-system list,
+lfs-helper list/status, lfs-kernel list/status, lfs-backup list,
+packagemanager books/overview.  Offered to the user.
+
+## 1.14.486 -- dhcpcd from git
+
+`stack system --status` on the user's chroot: "ERROR: 'dhcpcd' not
+found" -- the development book they have no longer carries dhcpcd (the
+svn book cached here from 2026-11-25 still had dhcpcd-10.5.2; 13.1 has no
+SysV page).  network.stack: `git dhcpcd` from
+github.com/NetworkConfiguration/dhcpcd at ref=v10.5.2 (newest tag), the
+book page's configure line (--disable-privsep, --dbdir=/var/lib/dhcpcd,
+--libexecdir=/usr/lib/dhcpcd, --runstatedir=/run), have=/usr/sbin/dhcpcd.
+Verified here: clone + configure + make + make install DESTDIR from the tag.
+make install keeps an existing /etc/dhcpcd.conf (src/Makefile tests -e).
+The user's dhcpcd was built from the book earlier: the stack sees it
+installed; `stack network --only dhcpcd --run` rebuilds it from git so
+update tracks the tag.
+
+## 1.14.485 -- stack verbs: list, show, status, build, update
+
+"i need a command to update a stack and list all stacks available and
+such things".  All of it existed as flags (`stack` alone, `stack <name>
+--status`, `update --stack <name>`).  `stack <verb> <name>` now, the old
+forms kept.  A stack FILE named like a verb wins.  main()'s parser is
+_build_parser(), so `stack update` hands its words to update exactly as
+typed ones (`--run`, `--yes`, `--select`).  _stack_targets now finds a
+stack with _find_stack_file, like `stack` -- update --stack looked only in
+/etc/pkgusr/stacks.  Footer of the list and the main help show the verbs.
+
+## 1.14.484 -- onnxruntime 1.32.0, and update asks NuGet for the newest
+
+"we are at 1.32 actually, but it would be best if we could easily pick
+the newest".  vision.stack pins 1.32.0 (NuGet's newest stable on
+2026-11-28; index.json lists 1.28.0-rc.1 etc. too).  `update` knew one
+release URL, GitHub's: _NUGET_RE + _nuget_latest_version() read
+api.nuget.org/v3-flatcontainer/<id>/index.json, newest version without a
+'-'.  `packagemanager update onnxruntime` says what it would do; --run
+builds and moves the pin (url= folder and file name, pkg=), .bak kept.
+An index older than the pin is not an update.  Not tested against the
+live index from here (the workspace cannot reach api.nuget.org; WebFetch
+confirmed the {"versions": [...]} shape).
+
+## 1.14.483 -- your cron jobs, sway folder and boot scripts; nothing on at boot
+
+The user, after setup-system: "i dont want bluetooth nor wifi nor ssh by
+default enabled", "the backup dose not get my cron scripts", "we forgot my
+bg img", and init scripts of their own -- "ask to replace".
+
+- **bootscripts.conf** has a 5th column, boot: bluez and openssh `no`.
+  bootscripts.sh removes their S links (K links stay), writing the same
+  record `packagemanager service <name> disable` keeps
+  (/var/lib/pkgusr/services/<name>.links), so `service <name> enable`
+  restores them exactly.  `bootscripts.sh --check` is cfg bootscripts'
+  expect=: a reinstall that puts a link back makes the step run again.
+  A 4-column line means yes.
+- **net-wifi.conf ONBOOT=no** (default no when the line is missing: an old
+  conf must not switch Wi-Fi on).  A file net-wifi wrote (MARKER) follows
+  the setting, with a .bak; a file of yours is reported.  LFS's ifup checks
+  ONBOOT only at boot (IN_BOOT), so `ifup <iface>` still works.
+- **backup.conf**: [system:cron] /etc/cron.{hourly,daily,weekly,monthly}/*
+  (only update-pki.sh was named -- gitsync stayed behind);
+  `~/.config/sway` whole (the background image); [system:init]
+  /etc/rc.d/init.d/* (power-perms moved there).  The user's old
+  ~/.config/sway held ONLY backgroundImg.jpg -- no config; asked where
+  their sway config lives (/etc/sway/config edited?).  NOT added yet.
+- **Makefile**: backup.conf gets the stacks' rule -- .shipped/ record;
+  unedited -> updated; no record and an older AI-modified version ->
+  updated, old one .bak; else .new.  The host had kept every old list.
+- **lfs-backup 1.3.7**: a restore --run records per archive what it
+  compared (/var/lib/lfs-backup/<md5>.seen).  --missing-only offers a
+  differing file it never saw as .new ("not seen before") -- it waited for
+  its directory, or its section was skipped.  The old rule ("merged
+  before") silently dropped e.g. a custom sshd_config that waited for
+  /etc/ssh.  No record (archives restored by 1.3.6): the old rule.
+  `--make-dirs`: one missing directory level, root 755, parent must exist,
+  never under /boot (an unmounted ESP).
+- **setup-system**: step 3 `--skip init` (init.d exists from the LFS build;
+  root's bluetooth there would sit where blfs-bootscripts installs).  Step
+  8 after a CLEAN 7: `--missing-only --make-dirs` (init included); after a
+  failed 7: `--skip init`, no --make-dirs.  Then a merge (tty).
+- Ownership in init.d (cfg_bootscripts / p_blfs-bootscripts / root) is the
+  design: LFS bootscripts, BLFS bootscripts, files written by root config
+  steps (power-perms, swapfile).  Explained, not changed.
+
+## 1.14.482 -- iw is out again
+
+"i dont understand why we have iw in a stack".  The user asked for it out
+in 1.14.73 and it was removed; by 1.14.446 network.stack had
+`book iw` again (a rewrite, no note, nobody asked).  Removed, `avoid iw`
+in avoid.stack with the reason, and a suite block: no stack builds iw,
+avoid names it, no tool calls `iw dev|reg|list|...`.  Nothing used it.
+Already-installed copies: `packagemanager remove iw --purge --run`.
+
+## 1.14.481 -- the onnxruntime outage is GitHub's, not the machine's
+
+Comments only (vision.stack, suite block 479, the 480 note): since
+2026-11-17 github.com answers 404 for microsoft/onnxruntime for everyone --
+same from this workspace, while microsoft/vscode and opencv/opencv answer.
+NuGet still lists Microsoft.ML.OnnxRuntime 1.31.1.  The user's last run
+was still the 479 git entry (status table: "git onnxruntime"); 480's tar
+entry needs `make install` on the host first.  Everything else in
+system.stack built (141/143; vcam only waits for onnxruntime).
+
+## 1.14.480 -- onnxruntime from NuGet
+
+The source build (479) failed too: `git clone` of microsoft/onnxruntime
+answered "Repository not found" / "Authentication failed".  CORRECTED in
+1.14.481: not the user's machine -- the same from this workspace, and
+widely reported: since 2026-11-17 github.com answers 404 for
+microsoft/onnxruntime for everyone, no word from Microsoft or GitHub.  The
+registries (NuGet, PyPI) stayed up.  vision.stack: `tar onnxruntime` from Microsoft's
+official NuGet package (api.nuget.org, Microsoft.ML.OnnxRuntime 1.31.1,
+saved as .zip, needs=unzip): runtimes/linux-x64/native/*.so* into
+/opt/onnxruntime/lib, the C headers into /opt/onnxruntime/include, a
+SONAME link when the library carries one -- the release-tarball layout vcam
+reads.  The Arch source recipe stays as a comment.  Suite block 479 now
+runs both phases on a fake package tree (cc-built .so with a SONAME).
+
+## 1.14.479 -- onnxruntime from source
+
+github.com answers 404 for onnxruntime's release downloads from the user's
+machine (1.31.1 and 1.31.0, curl from the host too) although the release
+page lists both.  vision.stack: `git onnxruntime ref=v1.31.1`, Arch's
+onnxruntime-git recipe -- cmake -S cmake, clang when present, the MLAS
+avx512 and flatbuffers -Werror seds (guarded), tests and python off,
+prefix /opt/onnxruntime with CMAKE_INSTALL_LIBDIR=lib, headers linked
+from include/onnxruntime/ up into include/ (the tarball layout vcam
+reads), CMAKE_POLICY_VERSION_MINIMUM=3.5 for fetched deps under cmake 4.
+Note: build= is split on `;` into lines -- `{ ...; }` and `for; do; done`
+still parse (checked with bash -n on the generated script).
+
+## 1.14.478 -- gdk-pixbuf could read no image
+
+gtkmm3 (gparted) stopped in glib-compile-resources: "Couldn't recognize the
+image file format" for a PNG.  The 13.1 book builds gdk-pixbuf with
+png/gif/jpeg/tiff disabled and glycin (Recommended; Rust + bubblewrap,
+never built) loading images -- so it read nothing, and every GTK3 icon
+would fail the same way.  build-demos=false (1.14.477) did not help:
+gtkmm 3.24's demos/gtk-demo still generates its resources.  machine.conf
+[gdk-pixbuf] png/jpeg/gif = enabled; wayland.stack's gdk-pixbuf has an
+expect= that writes a 1x1 PNG (printf octal) and loads it with
+gdk-pixbuf-pixdata; lfs-helper's report names it.  opencv built (477).
+onnxruntime still 404 from github.com.
+
+## 1.14.477 -- opencv without FFmpeg 9; optional probes are not the failure
+
+opencv 5.0.0 videoio reads AVCodec.pix_fmts/.supported_framerates, removed
+in FFmpeg 9 (9.0.1 here): vision.stack builds it WITH_FFMPEG=OFF, no
+tests/perf/examples, `&&` before the build.  The failure box led with numpy
+and gtk+-2.0 (cmake optional probes): `_has_compile_error <log>` (a
+compiler's file:line[:col]: error: line) now silences the missing-module and
+missing-dependency hints (one "optional here" line instead) and stops
+`_install_missing_dep`.  First-errors scan also matches ninja's `FAILED:` and
+"Killed signal terminated".  gtkmm3 (for gparted) stopped in its demos with
+no error line in the log: machine.conf [gtkmm3] build-demos/build-tests =
+false (unconfirmed cause -- asked for the FAILED: lines).
+
+## 1.14.476 -- m built in is fine; a shared ESP's dirs are not all the host's
+
+`enable nftables` stopped the build: NETFILTER_XTABLES and NF_LOG_SYSLOG
+asked =m came back =y (a built-in option selects them).  The read-back now
+counts m->y as satisfied (`_cs_builtin`, noted).  The shared-ESP check
+compared inodes, which on a bound/shared ESP is true for EVERY directory: it
+called this tree's own NimGnu-dev "the directory the HOST boots from" and
+asked on every run.  It now also needs `! _esp_dir_is_ours` (no
+refind_linux.conf there boots this tree's root); message reworded.
+
+## 1.14.475 -- nftables kernel group; parted without device-mapper
+
+check net-wifi: iptables is nft, the kernel has neither nf_tables nor
+legacy ip_tables (the HOST's too: its firewall rules fail today).  lfs-kernel
+`enable nftables` (NF_TABLES=m + inet/ipv4/ipv6, NFT_COMPAT and the xt
+matches rc.iptables uses); net-wifi names it.  parted: configure enables
+device-mapper by default and stops without libdevmapper (LVM2, not built):
+machine.conf [parted] configure_args = --disable-device-mapper.  opencv's
+error was above the tail (parallel build) -- asked for the grep.  wpa conf
+for wlp194s0: step 8 restores wpa_supplicant-wlan0.conf, then the check
+prints the cp.
+
+## 1.14.474 -- setup-system: step 8 runs after a failed step 7
+
+Step 8 (restore --missing-only) only adds files whose directory the stacks
+made -- the 25 Wi-Fi configs once wpa_supplicant exists.  A step 7 with
+failures kept them out, and `check net-wifi` (one of the failures) looks for
+them.  Step 8 now runs regardless; the stop names step 7 afterwards.
+
+## 1.14.473 -- keep-going skips what needs a failed entry
+
+`stack system` ended 138/143: net-wifi (check), gparted (parted), opencv,
+onnxruntime (GitHub 404 on an asset that exists: 10.9 MB, uploaded
+2026-10-26 -- not reproducible from here), vcam.  vcam was built after
+opencv failed: its needs= did not name opencv/onnxruntime, and needs= was
+not checked against the run's failures.  Now: a need in
+`_stack_failed_earlier()` skips the entry ("skipped ... it needs X, which
+failed earlier in this run").  vcam needs=ffmpeg,libpng,opencv,onnxruntime.
+Logs for opencv, parted and net-wifi asked from the user.
+
+## 1.14.472 -- after a reboot: ESP bound, ESP in kernel.local
+
+After a host reboot setup-system stopped at step 6: no /boot/efi in the
+chroot (it had been mounted by hand), and kernel.conf said NimGnu again (the
+merge took the backup's).  lfs `_esp_bind(lfs)`: on chroot entry, bind the
+host's ESP (session `esp`, default /boot/efi) to the same path inside;
+`chroot unmount` removes it.  lfs-kernel reads `kernel.local` after
+kernel.conf; the shared-ESP prompt writes ESP there (`_local_set_esp`); not in
+backup.conf.  `_esp_name_bad` accepts a dir whose refind_linux.conf boots this
+tree's root (`_esp_dir_is_ours`).  setup-system records its kernel install
+(progress/setup-system.kernel), so a missing ESP does not redo step 6.
 
 ## 1.14.471 -- su refused root: /etc/pam.d/su missing
 

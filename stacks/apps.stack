@@ -1,6 +1,6 @@
 # apps.stack -- desktop applications: a document viewer, an image viewer, a
 # partition editor and an office suite.
-# stack-version: 1.14.471
+# stack-version: 1.14.492
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -37,7 +37,7 @@ book   poppler
 # to record a girara that had installed perfectly -- "finished, but
 # /usr/lib/pkgconfig/girara-gtk3.pc is still missing", which is the have=
 # check doing its job on a wrong have=.
-git    girara url=https://github.com/pwmt/girara.git ref=2026.07.18 \
+git    girara url=https://github.com/pwmt/girara.git ref=latest \
        have=/usr/lib/pkgconfig/girara.pc \
        build="meson setup build --prefix=/usr --buildtype=release; ninja -C build" \
        install="ninja -C build install"
@@ -53,7 +53,7 @@ git    girara url=https://github.com/pwmt/girara.git ref=2026.07.18 \
 # the pkg-config module really is `libxxhash` -- the name meson asks for --
 # and `make install` runs install_libxxhash.pc among its targets.  A plain
 # Makefile, no cmake or meson: PREFIX and LIBDIR are what it takes.
-git    xxhash url=https://github.com/Cyan4973/xxHash.git ref=v0.8.3 \
+git    xxhash url=https://github.com/Cyan4973/xxHash.git ref=latest \
        have=/usr/lib/pkgconfig/libxxhash.pc \
        build="make PREFIX=/usr LIBDIR=/usr/lib" \
        install="make PREFIX=/usr LIBDIR=/usr/lib install" \
@@ -65,13 +65,13 @@ git    xxhash url=https://github.com/Cyan4973/xxHash.git ref=v0.8.3 \
 # tests-x11, tests-wayland and convert-icon.  `-Dsqlite=enabled` stopped
 # meson dead with `Unknown option: "sqlite"`, which is what guessing an
 # option name earns.  sqlite3 is already installed here (p_sqlite).
-git    zathura url=https://github.com/pwmt/zathura.git ref=2026.07.18 \
+git    zathura url=https://github.com/pwmt/zathura.git ref=latest \
        prog=zathura \
        build="meson setup build --prefix=/usr --buildtype=release; ninja -C build" \
        install="ninja -C build install"
 
 git    zathura-pdf-poppler url=https://github.com/pwmt/zathura-pdf-poppler.git \
-       ref=2026.07.18 \
+       ref=latest \
        have=/usr/lib/zathura/libpdf-poppler.so \
        build="meson setup build --prefix=/usr --buildtype=release; ninja -C build" \
        install="ninja -C build install" \
@@ -88,7 +88,7 @@ git    zathura-pdf-poppler url=https://github.com/pwmt/zathura-pdf-poppler.git \
 # icu splits its API across libicuuc (common), libicui18n and libicuio;
 # imv's meson names only the one it uses directly.  Naming the other on the
 # link line is the whole fix -- nothing is patched.
-git    imv url=https://github.com/exec64/imv.git ref=v4.3.0 \
+git    imv url=https://github.com/exec64/imv.git ref=latest \
        prog=imv \
        build="meson setup build --prefix=/usr --buildtype=release -D c_link_args=-licuuc; ninja -C build" \
        install="ninja -C build install" \

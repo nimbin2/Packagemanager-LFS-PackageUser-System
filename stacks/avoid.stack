@@ -1,6 +1,6 @@
 # avoid.stack -- what no stack on this machine builds, and why.
-# AI-modified: Claude Opus 5.5 (1.14.429)
-# stack-version: 1.14.471
+# AI-modified: Claude Opus 5.5 (1.14.482)
+# stack-version: 1.14.492
 #
 # An `avoid` entry does not build anything: it tells a dependency plan that
 # this machine will not have that package, so the plan stops walking into it
@@ -171,3 +171,9 @@ avoid  libgusb               # colord
 #
 # To build it later, on its own:  packagemanager install texlive --run
 avoid  texlive
+
+
+# iw is NOT wanted (asked in 1.14.73).  network.stack dropped it then and a
+# later rewrite put it back with nobody asking; named here so it stays out.
+# wpa_supplicant talks nl80211 itself; nothing in these tools calls iw.
+avoid  iw

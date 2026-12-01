@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.468)
+# AI-modified: Claude Opus 5.5 (1.14.476)
 # lfs-kernel -- build and install a kernel.
 #
 #   lfs-kernel                 what a build would do (nothing is built)
@@ -249,6 +249,15 @@ if [ ! -f "$CONF" ]; then
     exit 1
 fi
 . "$CONF"
+# THIS INSTALLATION'S OWN VALUES (1.14.472).  ESP is not a choice you carry
+# to the next machine, it is where THIS system boots from -- and kept in
+# kernel.conf, a restore of the old system's kernel.conf put the host's
+# directory back (ESP=/boot/efi/EFI/NimGnu) over this system's NimGnu-dev.
+# kernel.local is read after kernel.conf, written by lfs-kernel, and not in
+# the backup: the restored kernel.conf keeps your config, this file keeps
+# where it goes.
+LOCAL_CONF="${CONF%/*}/kernel.local"
+[ -r "$LOCAL_CONF" ] && . "$LOCAL_CONF"
 
 # THE LISTS MAY SPAN LINES.  enable writes CONFIG_SET, FIRMWARE_ONLY and
 # FIRMWARE_BUILTIN one entry per line once they grow; inside here they are
@@ -552,14 +561,27 @@ _conf_set_var() {   # <KEY> <value>
 # A NAME FOR THIS SYSTEM'S DIRECTORY ON THE ESP: one plain word, and not a
 # directory that already holds a kernel.  The ESP is vfat -- case-blind --
 # so "nimgnu" IS "NimGnu"; the filesystem answers that, not a string compare.
-_esp_name_bad() {   # <base> <name> -> prints why and returns 0 when it is bad
+_esp_name_bad() {   # <base> <name> [fstab] -> prints why and returns 0 when it is bad
     case "$2" in
         *[!A-Za-z0-9._-]*|.*|"") echo "one word: letters, digits, . _ -"; return 0 ;;
     esac
-    if ls "$1/$2"/vmlinuz* >/dev/null 2>&1; then
+    # A KERNEL IS THERE -- WHOSE?  The boot entry beside it says which root
+    # it boots: this tree's own (an earlier install of this system) is fine.
+    if ls "$1/$2"/vmlinuz* >/dev/null 2>&1 && ! _esp_dir_is_ours "$1/$2" "${3:-/etc/fstab}"; then
         echo "$1/$2 already holds a kernel -- another system boots from it"; return 0
     fi
     return 1
+}
+_esp_dir_is_ours() {   # <dir> <fstab> -- its refind_linux.conf boots this tree's root
+    local r; r="$(_root_options "$2" | cut -d' ' -f1)"
+    [ -n "$r" ] && [ -f "$1/refind_linux.conf" ] && grep -qF -- "$r " "$1/refind_linux.conf"
+}
+_local_set_esp() {   # <dir> -- ESP into kernel.local, the one line it holds
+    {
+        echo "# kernel.local -- where THIS installation's kernel goes.  Written by"
+        echo "# lfs-kernel; read after kernel.conf; not carried by lfs-backup."
+        echo "ESP=\"$1\""
+    } > "$LOCAL_CONF.tmp" && mv "$LOCAL_CONF.tmp" "$LOCAL_CONF"
 }
 
 # THE BOOT ENTRY FOR A NEW DIRECTORY (1.14.468).  rEFInd lists every vmlinuz*
@@ -905,6 +927,7 @@ tun|TUN=m|-|TUN/TAP devices, /dev/net/tun (OpenVPN; load it: tun in /etc/sysconf
 usb-serial|USB_SERIAL=m USB_SERIAL_CP210X=m USB_SERIAL_FTDI_SIO=m USB_SERIAL_CH341=m|-|USB serial adapters (CP210x, FTDI, CH340)
 v4l2-usb|MEDIA_SUPPORT=m MEDIA_USB_SUPPORT=y USB_VIDEO_CLASS=m|-|USB webcams (UVC)
 wireguard|WIREGUARD=m|-|WireGuard VPN (wireguard-tools: wg, wg-quick)
+nftables|NETFILTER=y NETFILTER_ADVANCED=y NF_CONNTRACK=m NF_TABLES=m NF_TABLES_INET=y NF_TABLES_IPV4=y NF_TABLES_IPV6=y NFT_CT=m NFT_LOG=m NFT_LIMIT=m NFT_REJECT=m NFT_NAT=m NFT_MASQ=m NFT_COMPAT=m NETFILTER_XTABLES=m NETFILTER_XT_MATCH_CONNTRACK=m NETFILTER_XT_MATCH_STATE=m NETFILTER_XT_MATCH_LIMIT=m NETFILTER_XT_MATCH_MULTIPORT=m NETFILTER_XT_TARGET_LOG=m NF_LOG_SYSLOG=m NF_NAT=m|-|the firewall: nf_tables, with the iptables-nft compatibility rc.iptables uses (conntrack, state, limit, multiport, LOG)
 amdgpu-strix|DRM=y DRM_AMDGPU=y DRM_AMD_DC=y HSA_AMD=y|amdgpu|AMD Radeon 840M-890M (Ryzen AI 300: Strix/Krackan Point, RDNA 3.5), BUILT IN -- its firmware goes into the image|amdgpu/gc_11_5_* amdgpu/psp_14_0_[0-5]_* amdgpu/sdma_6_1_* amdgpu/vcn_4_0_[56]* amdgpu/dcn_3_5* amdgpu/vpe_6_1_*
 amd-npu|DRM_ACCEL=y DRM_ACCEL_AMDXDNA=m|amdnpu|AMD Ryzen AI NPU (XDNA2), a module; useful with a userspace runtime (XRT)
 mt7925|CFG80211=y MAC80211=y RFKILL=y WLAN_VENDOR_MEDIATEK=y MT7925E=y|mediatek/mt7925|MediaTek MT7925 Wi-Fi 7, BUILT IN (firmware and regulatory.db in the image)|mediatek/mt7925/WIFI_* regulatory.db regulatory.db.p7s
@@ -1588,7 +1611,7 @@ fi
 # --------------------------------------------------------------------------
 [ -n "${ESP:-}" ] || { echo "!! ESP is not set in $CONF.  Find it with: findmnt -t vfat"; exit 1; }
 if [ ! -d "$ESP" ]; then
-    echo "!! $ESP does not exist.  Mount the EFI partition first, or fix ESP"
+    echo "!! $ESP does not exist.  Mount the EFI partition first (lfs run binds the host's), or fix ESP"
     echo "   in $CONF -- creating it here would put vmlinuz where the"
     echo "   firmware cannot read it."
     exit 1
@@ -1625,11 +1648,19 @@ if [ "${_VERIFY:-0}" != 1 ] \
        && [ "${LFS_KERNEL_SHARED_ESP_OK:-0}" != 1 ]; then
         _esp_here="$(stat -c %d:%i "$ESP" 2>/dev/null)"
         _esp_host="$(stat -c %d:%i "/proc/1/root$ESP" 2>/dev/null)"
+        # SAME INODE IS EVERY DIRECTORY OF A SHARED ESP (1.14.476).  With the
+        # partition bound into the chroot, the host sees each directory as
+        # this tree does -- so the comparison alone called NimGnu-dev "the
+        # directory the HOST boots from" right after this tree had installed
+        # its own kernel there, and asked for a name on every run.  A kernel
+        # whose refind_linux.conf boots THIS tree's root is this system's.
         if [ -n "$_esp_here" ] && [ "$_esp_here" = "$_esp_host" ] \
-           && [ -e "$ESP/${KERNEL_NAME:-vmlinuz}" ]; then
-            echo "!! $ESP is the directory the HOST boots from, and"
-            echo "   $ESP/${KERNEL_NAME:-vmlinuz} is the host's kernel."
-            echo "   Installing would replace it with this tree's kernel."
+           && [ -e "$ESP/${KERNEL_NAME:-vmlinuz}" ] \
+           && ! _esp_dir_is_ours "$ESP" /etc/fstab; then
+            echo "!! $ESP already holds a kernel that is not this system's --"
+            echo "   the host's, or another system's on the same EFI partition"
+            echo "   (no refind_linux.conf there boots this tree's root)."
+            echo "   Installing would replace $ESP/${KERNEL_NAME:-vmlinuz}."
             # ASK FOR THE NAME, DO NOT JUST STOP (1.14.468).  "not sure what
             # to do here so we can continue" -- the message said what to
             # edit, and then the boot entry was a second puzzle.  With a
@@ -1651,10 +1682,10 @@ if [ "${_VERIFY:-0}" != 1 ] \
                 done
                 ESP="$_base/$_nm"
                 mkdir -p "$ESP" || { echo "!! could not create $ESP"; exit 1; }
-                _conf_set_var ESP "$ESP"
-                echo "# this system's kernel goes to $ESP"
+                _local_set_esp "$ESP"
+                echo "# this system's kernel goes to $ESP  (kept in $LOCAL_CONF)"
             else
-                echo "   Give this system its own directory on the ESP, in $CONF:"
+                echo "   Give this system its own directory on the ESP, in $LOCAL_CONF:"
                 echo "       ESP=$_base/<name-for-this-system>"
                 echo "   (run it in a terminal and it asks.  Meant it?  LFS_KERNEL_SHARED_ESP_OK=1)"
                 exit 1
@@ -2740,12 +2771,22 @@ if [ -n "${CONFIG_SET:-}" ]; then
     done
     echo "# applying CONFIG_SET: $CONFIG_SET"
     _as_pkg "./scripts/config $_cs_args && make olddefconfig" >/dev/null || exit 1
-    _cs_bad=""
+    _cs_bad="" _cs_builtin=""
     for _cs in $CONFIG_SET; do
         _sym="${_cs%%=*}"; _val="${_cs#*=}"; _sym="CONFIG_${_sym#CONFIG_}"
         case "$_val" in
             n) grep -qE "^$_sym=(y|m)" "$tree/.config" && _cs_bad="$_cs_bad $_sym=n" ;;
-            y|m) grep -qx "$_sym=$_val" "$tree/.config" || _cs_bad="$_cs_bad $_sym=$_val" ;;
+            y) grep -qx "$_sym=y" "$tree/.config" || _cs_bad="$_cs_bad $_sym=y" ;;
+            # ASKED AS A MODULE, BUILT IN IS THE SAME FEATURE (1.14.476).
+            # `enable nftables` stopped the build on
+            #     CONFIG_NETFILTER_XTABLES=m   (now: =y)
+            # -- something built in selects it, so the kernel makes it y.
+            # The feature is there, only not unloadable: noted, not fatal.
+            m) if grep -qx "$_sym=y" "$tree/.config"; then
+                   _cs_builtin="$_cs_builtin ${_sym#CONFIG_}"
+               else
+                   grep -qx "$_sym=m" "$tree/.config" || _cs_bad="$_cs_bad $_sym=m"
+               fi ;;
             *) grep -qx "$_sym=$_val" "$tree/.config" \
                    || grep -qx "$_sym=\"${_val//\"/}\"" "$tree/.config" \
                    || _cs_bad="$_cs_bad $_sym=$_val" ;;
@@ -2760,6 +2801,8 @@ if [ -n "${CONFIG_SET:-}" ]; then
         echo "   Look it up:  cd $tree && make menuconfig   (then / and the name)"
         exit 1
     fi
+    [ -z "$_cs_builtin" ] \
+        || echo "#   built in instead of a module (another built-in option needs them):$_cs_builtin"
     echo "#   all $(echo $CONFIG_SET | wc -w) set, read back from .config"
 fi
 

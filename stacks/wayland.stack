@@ -1,6 +1,6 @@
 # wayland.stack -- the base a Wayland desktop stands on, whichever compositor.
-# AI-modified: Claude Opus 5.5 (1.14.460)
-# stack-version: 1.14.471
+# AI-modified: Claude Opus 5.5 (1.14.490)
+# stack-version: 1.14.492
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -137,7 +137,7 @@ book   fontconfig
 # libGLESv2.so.2) do not change, only who provides them.
 git    libglvnd \
        url=https://gitlab.freedesktop.org/glvnd/libglvnd.git \
-       ref=v1.7.0 \
+       ref=latest \
        needs=xorg7-lib \
        have=/usr/lib/pkgconfig/opengl.pc \
        build="rm -rf build; meson setup build --prefix=/usr --buildtype=release; ninja -C build" \
@@ -169,7 +169,18 @@ book   wayland-protocols
 
 # 6. GTK4 and libsoup3.  WebKitGTK, gstreamer and mpv are media.stack's.
 book   pango            # GTK4 text layout
-book   gdk-pixbuf      # GTK4 image loading
+# gdk-pixbuf CAN READ A PNG (1.14.478).  The book builds it with png, jpeg,
+# gif and tiff disabled and leaves image loading to glycin -- Recommended,
+# a Rust sandbox (bubblewrap, seccomp) the plan never built.  The result
+# reads no image format at all; gtkmm3 found out first:
+#     failed to load "gnome-fs-directory.png": Couldn't recognize the image
+#     file format
+# and so would every GTK3 icon.  machine.conf [gdk-pixbuf] turns the
+# built-in loaders back on.  The check loads a 1x1 PNG through the same
+# tool glib-compile-resources uses; a cached entry is re-checked every run,
+# and a failure names the rebuild.
+book   gdk-pixbuf \
+       expect="printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\234\143\140\000\000\000\002\000\001\110\257\244\161\000\000\000\000\111\105\116\104\256\102\140\202' > /tmp/.pixbuf-check.png && gdk-pixbuf-pixdata /tmp/.pixbuf-check.png /dev/null >/dev/null 2>&1"
 book   hicolor-icon-theme
 book   adwaita-icon-theme   # cursors and the default icon set
 book   gtk4
@@ -195,12 +206,12 @@ book   git
 # exist even though no daemon runs at boot.  -Dlibseat-seatd=enabled is what
 # libseat needs for LIBSEAT_BACKEND=seatd; logind stays enabled as a fallback
 # but is unusable here (no pam_elogind).
-git    seatd   url=https://git.sr.ht/~kennylevinsen/seatd ref=0.9.1 prog=seatd build="meson setup build --prefix=/usr --buildtype=release -Dserver=enabled -Dlibseat-seatd=enabled -Dlibseat-logind=elogind; ninja -C build" install="ninja -C build install"
+git    seatd   url=https://git.sr.ht/~kennylevinsen/seatd ref=latest prog=seatd build="meson setup build --prefix=/usr --buildtype=release -Dserver=enabled -Dlibseat-seatd=enabled -Dlibseat-logind=elogind; ninja -C build" install="ninja -C build install"
 
 # -Dbackends=drm,libinput,... is explicit on purpose: an auto-detected
 # backend list is a silent dependency, and this is the dependency that was
 # silently missing.
-git    wlroots url=https://gitlab.freedesktop.org/wlroots/wlroots.git ref=0.19.2 have=/usr/lib/pkgconfig/wlroots-0.19.pc build="meson setup build --prefix=/usr --buildtype=release -Dbackends=drm,libinput,x11 -Dsession=enabled; ninja -C build" install="ninja -C build install"
+git    wlroots url=https://gitlab.freedesktop.org/wlroots/wlroots.git ref=latest:0.19.* have=/usr/lib/pkgconfig/wlroots-0.19.pc build="meson setup build --prefix=/usr --buildtype=release -Dbackends=drm,libinput,x11 -Dsession=enabled; ninja -C build" install="ninja -C build install"
 
 # TeX is NOT built by this stack.
 #

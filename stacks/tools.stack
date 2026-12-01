@@ -1,5 +1,5 @@
 # tools.stack -- command-line tools for everyday use.
-# stack-version: 1.14.471
+# stack-version: 1.14.492
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -28,7 +28,7 @@ include avoid
 # Optional at runtime: mpv for -speak (media.stack), rlwrap for -shell history.
 git    translate-shell \
        url=https://github.com/soimort/translate-shell \
-       ref=v0.9.7.1 \
+       ref=latest \
        prog=trans \
        needs=curl \
        build="make" \
@@ -46,8 +46,8 @@ git    translate-shell \
 #     copy in vendor/, and `jq -n '"abc"|test("b")'` answers true.  That is
 #     the probe below -- `jq --version` would pass on a jq with no regex,
 #     which is the half of jq most scripts use.
-tar    jq url=https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-1.8.2.tar.gz \
-       pkg=jq-1.8.2.tar.gz prog=jq \
+tar    jq url=https://github.com/jqlang/jq/releases/download/{tag}/{tag}.tar.gz \
+       pkg={tag}.tar.gz prog=jq \
        build="./configure --prefix=/usr; make" \
        install="make install" \
        expect="jq -n '\"abc\" | test(\"b\")' >/dev/null 2>&1"

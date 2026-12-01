@@ -1,5 +1,5 @@
 # lfs-pkgusr -- install the package-user toolchain.
-# AI-modified: Claude Opus 5.5 (1.14.464)
+# AI-modified: Claude Opus 5.5 (1.14.483)
 #
 #   make install                    -> /usr
 #   make install PREFIX=/usr/local  -> /usr/local
@@ -128,11 +128,27 @@ install:
 	@# rather than written on first run -- and, like a stack file, an
 	@# edited one is kept and the new one lands beside it.
 	@# backup.conf: what lfs-backup carries.  Yours is kept, like kernel.conf.
+	@# ...but only one you EDITED (1.14.483), the rule the stack files have:
+	@# every new entry (your cron jobs, the sway folder) waited in a .new on
+	@# the host, so the next archive was made from the old list.  The last
+	@# shipped copy is recorded in .shipped/; an installed copy that still
+	@# matches it is updated.  No record and an older release: updated, and
+	@# yours is kept as backup.conf.bak.
 	@if [ -f backup.conf ]; then \
-	    $(MKDIR) "$(DESTDIR)/etc/pkgusr"; \
-	    d="$(DESTDIR)/etc/pkgusr/backup.conf"; \
+	    $(MKDIR) "$(DESTDIR)/etc/pkgusr/.shipped"; \
+	    d="$(DESTDIR)/etc/pkgusr/backup.conf"; r="$(DESTDIR)/etc/pkgusr/.shipped/backup.conf"; \
+	    vn="$$(sed -n 's/^# AI-modified:.*(\([0-9.]*\)).*/\1/p' backup.conf | head -n1)"; \
+	    vo="$$(sed -n 's/^# AI-modified:.*(\([0-9.]*\)).*/\1/p' "$$d" 2>/dev/null | head -n1)"; \
 	    if [ ! -e "$$d" ] || cmp -s backup.conf "$$d"; then \
-	        $(INSTALL) -m 644 backup.conf "$$d" && echo "    backup.conf"; \
+	        $(INSTALL) -m 644 backup.conf "$$d" && cp -f backup.conf "$$r" && echo "    backup.conf"; \
+	    elif [ -f "$$r" ] && cmp -s "$$r" "$$d"; then \
+	        $(INSTALL) -m 644 backup.conf "$$d" && cp -f backup.conf "$$r" && rm -f "$$d.new" \
+	        && echo "    backup.conf (updated -- you had not edited it)"; \
+	    elif [ ! -f "$$r" ] && [ "$$vo" != "$$vn" ] \
+	         && [ "$$(printf '%s\n%s\n' "$$vo" "$$vn" | sort -V | head -n1)" = "$$vo" ]; then \
+	        cp -f "$$d" "$$d.bak" && $(INSTALL) -m 644 backup.conf "$$d" && cp -f backup.conf "$$r" \
+	        && rm -f "$$d.new" \
+	        && echo "    backup.conf (updated from $${vo:-an older release}; yours is $$d.bak)"; \
 	    else \
 	        $(INSTALL) -m 644 backup.conf "$$d.new" \
 	        && echo "    backup.conf -> KEPT YOURS ($$d.new)"; \

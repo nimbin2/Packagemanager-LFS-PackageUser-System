@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.471)
+# AI-modified: Claude Opus 5.5 (1.14.492)
 # -*- coding: utf-8 -*-
 #
 # lfs -- Linux From Scratch book tool (follow one cached book)
@@ -61,7 +61,7 @@ except ImportError:
         "      packagemanager pip install beautifulsoup4\n")
     sys.exit(2)
 
-LFS_VERSION = "1.14.471"
+LFS_VERSION = "1.14.492"
 
 
 def _build_id():
@@ -3542,6 +3542,41 @@ def cmd_config(args):
 _KERNFS = ["dev/pts", "proc", "sys", "run", "dev/shm", "dev"]
 
 
+def _esp_bind(lfs, run=True):
+    """The host's EFI partition, at the same place inside the chroot (1.14.472).
+
+    The kernel step installs onto it.  It was mounted by hand once, so after
+    a reboot `lfs run` entered a chroot without it and lfs-kernel stopped:
+    "/boot/efi/EFI/NimGnu does not exist.  Mount the EFI partition first".
+    Only a mount the HOST has (the session's `esp`, /boot/efi by default) is
+    bound; `chroot unmount` takes it off with the others.  Returns the
+    mount point inside, or None.
+    """
+    esp = "/" + (load_config().get("esp") or "/boot/efi").strip("/")
+    inside = os.path.join(lfs, esp.lstrip("/"))
+    try:
+        with open("/proc/mounts") as f:
+            mounted = {ln.split()[1].replace("\\040", " ") for ln in f if len(ln.split()) > 1}
+    except OSError:
+        return None
+    if esp not in mounted:
+        return None
+    if os.path.realpath(inside) in mounted:
+        return inside
+    if not run:
+        return None
+    try:
+        os.makedirs(inside, exist_ok=True)
+    except OSError:
+        return None
+    if _run_bash(f'mount --bind "{esp}" "{inside}"') == 0:
+        print(f"# {esp}: the host's EFI partition, bound into the chroot "
+              f"(the kernel installs there)")
+        return inside
+    warn(f"could not bind {esp} into the chroot -- the kernel step will ask for it")
+    return None
+
+
 def _chroot_mounts(lfs):
     """Which of our virtual filesystems are currently mounted, in mount order."""
     live = []
@@ -4999,6 +5034,33 @@ def _tree_prefix(lfs, key, fallback):
     return fallback
 
 
+def _copy_build_book(lfs, quiet=False):
+    """The LFS book the system was BUILT from, into the tree's store (1.14.492).
+
+    Inside the tree, `lfs update` compared the installed packages with the
+    development book: the build book (13.1-sysv, made by lfs-sysvbook, so no
+    site has it) was named in the tree's config but not in its store, and
+    the comparison fell back to the default without a word.  Add only: a
+    file the tree already has is left alone; the tree's config is not
+    touched."""
+    import shutil
+    ver = build_version()
+    if not ver:
+        return []
+    dst_dir = os.path.join(lfs, "usr", "share", "lfs", "books")   # the tree's own store
+    added = []
+    for src in (book_path(ver), wget_list_path(ver), md5sums_path(ver)):
+        dst = os.path.join(dst_dir, os.path.basename(src))
+        if os.path.isfile(src) and not os.path.exists(dst):
+            os.makedirs(dst_dir, exist_ok=True)
+            shutil.copy2(src, dst)
+            _make_world_readable(dst)
+            added.append(os.path.basename(src))
+    if added and not quiet:
+        print("# the build book into the tree: %s" % ", ".join(added))
+    return added
+
+
 def _copy_blfs_books(lfs, quiet=False):
     """The host's BLFS book(s) into the tree: /usr/share/blfs/books, and a
     second copy in the tree's sources for bootstrap.
@@ -5424,6 +5486,10 @@ def _refresh_chroot_tools(lfs, quiet=False):
         _copy_blfs_books(lfs, quiet=quiet)
     except OSError as e:
         fail("! could not copy the BLFS book into the tree: %s" % e)
+    try:
+        _copy_build_book(lfs, quiet=quiet)
+    except OSError as e:
+        fail("! could not copy the build book into the tree: %s" % e)
     return updated
 
 
@@ -6765,6 +6831,11 @@ def cmd_bs_chroot(args):
 
     if action == "unmount":
         live = _chroot_mounts(lfs)
+        _espin = _esp_bind(lfs, run=False)
+        if _espin:
+            print(f"# umount {_espin[len(lfs.rstrip('/')) + 1:]}  (the bound EFI partition)")
+            if args.run:
+                _run_bash(f'umount -v "{_espin}" || umount -lv "{_espin}"')
         if not live:
             print("# nothing of ours is mounted.")
             return
@@ -6837,6 +6908,7 @@ def cmd_bs_chroot(args):
         install_helper(lfs, quiet=True)
         write_chroot_env(lfs, quiet=True)
         scripts_dir = pkgusr_state(lfs, "scripts")
+        _esp_bind(lfs)
         print(f"# entering chroot at {lfs}  (type 'exit' to leave)")
         print("#")
         # SAY WHAT IS TRUE OF THIS TREE.  "There's no Python in here yet"
@@ -8085,11 +8157,58 @@ def cmd_script_fetch(args):
     print("    edit it, then:  lfs install --reinstall %s" % name)
 
 
+def _built_from_book(lfs):
+    """The book most installed packages say they were built from (VERSION's
+    '# from:' line), or None."""
+    seen = {}
+    base = os.path.join(lfs, "usr", "src")
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return None
+    for n in names:
+        vp = os.path.join(base, n, "VERSION")
+        try:
+            for line in open(vp, errors="replace"):
+                if line.startswith("# from:"):
+                    b = line.split(":", 1)[1].strip()
+                    seen[b] = seen.get(b, 0) + 1
+                    break
+        except OSError:
+            continue
+    return max(seen, key=seen.get) if seen else None
+
+
 def cmd_update(args):
     """Rebuild packages whose installed version differs from the book's."""
     inside = os.path.isdir(os.path.join("/", PKGUSR_DIR))
     lfs = "/" if inside else require_mounted_lfs()
+    # THE BOOK THE SYSTEM WAS BUILT FROM (1.14.491), not the default one.
+    # "isnt the stable book stable ... why did we got old versions?"  It is:
+    # the report compared a system built from a stable book with the
+    # DEVELOPMENT book (the default, for installing onto a running system),
+    # which moves every few days -- 30 "out of date" packages that were
+    # exactly what their book carries.  The build book, else the book the
+    # installed packages say they came from; --book compares with another.
+    _not_here = None
+    if not getattr(args, "book", None) and not getattr(args, "book_file", None):
+        _bb = load_config().get("build_book") or _built_from_book(lfs)
+        if _bb and os.path.isfile(book_path(_bb)):
+            args.book = _bb
+            args._compared_with_build = True
+        elif _bb:
+            _not_here = _bb
     ver, path = resolve_book(args)
+    # WHICH BOOK, ALWAYS SAID -- on stderr, so --porcelain stays clean and a
+    # caller (packagemanager) can still read it (1.14.492)
+    _cw = ("%s (NOT the build book %s: it is not in %s -- `lfs run` from the "
+           "host copies it in)" % (ver, _not_here, books_dir()) if _not_here else
+           "%s%s" % (ver, " (the build book)"
+                     if getattr(args, "_compared_with_build", False) else ""))
+    if getattr(args, "porcelain", False):
+        sys.stderr.write("compared-with: %s\n" % _cw)
+    elif _not_here:
+        print("note: comparing with %s\n" % _cw)
     soup = load_soup(path)
 
     manifests = pkgusr_state(lfs, "manifests")
@@ -8189,9 +8308,11 @@ def cmd_update(args):
             print("%s\t%s\t%s" % (name, have, book_ver))
         return
 
+    _whose = (", the book this system is built from"
+              if getattr(args, "_compared_with_build", False) else "")
     if stale:
-        print("Out of date -- comparing what is installed with the %s book:\n"
-              % ver)
+        print("Out of date -- comparing what is installed with the %s book%s:\n"
+              % (ver, _whose))
         _c = _C_OK if _tty_out() else ""
         _o = _C_OFF if _tty_out() else ""
         for name, have, book_ver in stale:
@@ -8206,7 +8327,9 @@ def cmd_update(args):
         print("    lfs install --reinstall %s"
               % " ".join(n for n, _h, _b in stale))
     else:
-        print("Everything checked is current with the %s book." % ver)
+        print("Everything checked is current with the %s book%s." % (ver, _whose))
+    if _whose:
+        print("  (a newer book: lfs update --book <version>, e.g. development)")
     if unknown:
         in_blfs = [n for n in unknown if _blfs_knows(n)]
         other = [n for n in unknown if n not in in_blfs]
@@ -8748,7 +8871,8 @@ def main():
     p.set_defaults(func=cmd_install, action="install")
 
     p = sub.add_parser("update", help="show which installed packages the book "
-                       "has a newer version of")
+                       "has a newer version of (the book the system was built "
+                       "from; --book <version> for another)")
     p.add_argument("packages", nargs="*",
                    help="packages to check (default: everything installed)")
     p.add_argument("--verbose", "-v", action="store_true",

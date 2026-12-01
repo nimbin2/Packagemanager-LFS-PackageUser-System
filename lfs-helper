@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.471)
+# AI-modified: Claude Opus 5.5 (1.14.492)
 
 # --------------------------------------------------------------------------- #
 # Read ourselves ONCE, before doing anything.
@@ -50,7 +50,7 @@ set -u
 # Bump on every change that alters behaviour.  `lfs-helper --version` makes it
 # possible to tell at a glance whether the copy inside the chroot is the one
 # that was just fixed -- guessing at that has wasted a lot of time.
-LFS_HELPER_VERSION="1.14.471"
+LFS_HELPER_VERSION="1.14.492"
 
 # A fingerprint of this file's own contents.  A hand-maintained version number
 # goes stale the moment someone forgets to bump it -- and the reason for
@@ -1283,6 +1283,19 @@ show_build_errors() {
         say  "  actually want what it does:"
         say  "      packagemanager update <pkg> --reinstall --regenerate --run"
     fi
+    # NO IMAGE LOADER AT ALL (1.14.478).  gtkmm3's demo resources stopped on
+    #     failed to load "gnome-fs-directory.png": Couldn't recognize the
+    #     image file format
+    # -- not the package: gdk-pixbuf was built without its loaders (the book
+    # leaves them to glycin).  Every program that loads a PNG through it
+    # fails the same way, so name the one rebuild.
+    if grep -aqE "Couldn.t recognize the image file format" "$log" 2>/dev/null; then
+        fail "--- gdk-pixbuf could not read an image: it has no loaders ---"
+        say  "  Not this package's fault.  gdk-pixbuf was built without png/jpeg"
+        say  "  (the book leaves them to glycin).  machine.conf [gdk-pixbuf] turns"
+        say  "  them on; rebuild it, then this package:"
+        say  "      packagemanager update gdk-pixbuf --reinstall --regenerate --run --yes"
+    fi
     # su ITSELF REFUSED (1.14.471).  Every build after it failed the same way
     #     # building fcron ...
     #     su: Authentication failure
@@ -1303,7 +1316,7 @@ show_build_errors() {
         say  "      packagemanager stack services --only shadow-pam --run"
         say  "  then this build again."
     fi
-    hits="$(grep -nE "(^|[^-])\\berror\\b:|\\*\\*\\* \\[|Error [0-9]+|No such file or directory|command not found|undefined reference" \
+    hits="$(grep -nE "(^|[^-])\\berror\\b:|\\*\\*\\* \\[|Error [0-9]+|No such file or directory|command not found|undefined reference|^FAILED: |Killed signal terminated" \
         "$log" 2>/dev/null | grep -vE "Error 1$|Error 2$" | head -12)"
     if [ -n "$hits" ]; then
         fail "--- first errors in the log ---"
@@ -3126,8 +3139,22 @@ _dep_present() {   # <name>
         || ls -d /usr/lib/cmake/"$d"* /usr/lib/cmake/"$l"* >/dev/null 2>&1
 }
 
+# A BUILD THAT GOT TO COMPILING WAS NOT STOPPED BY CONFIGURE (1.14.477).
+# opencv failed on
+#     cap_ffmpeg_hw.hpp:760:82: error: 'AVCodec' has no member named 'pix_fmts'
+# and the report led with "a python module is missing: 'numpy'" and
+# "Nothing here provides 'gtk+-2.0'" -- cmake's OPTIONAL probes, printed on
+# the way and passed.  Once a source file failed to compile, configure had
+# finished: what it did not find was optional, and installing it repairs
+# nothing.  A compiler's own error line is the evidence.
+_has_compile_error() {   # <log>
+    grep -aqE '^[^[:space:]:]+\.(c|cc|cpp|cxx|C|h|hh|hpp|hxx|ipp|m|mm|S|s|f|f90|F90|vala|rs|go|cu):[0-9]+(:[0-9]+)?: (fatal )?error:' \
+        "$1" 2>/dev/null
+}
+
 _install_missing_dep() {   # <log> -- returns 0 when something was installed
     local log="$1" dep cand
+    _has_compile_error "$log" && return 1
     # THREE LEVELS, NOT ONE.  gst-plugins-rs needed gtk4; gtk4's rebuild
     # (a repair) needed gstreamer-play-1.0 -- and inside a repair nothing
     # was repaired, so it stopped with the cure printed.  Depth is counted
@@ -5511,14 +5538,66 @@ is_never_claimed() {
 }
 
 _drop_other_packages_files() {
-    local owner="$1" p cur _sp _tgt _to
+    # ONE stat FOR EVERY 512 FILES, NOT FIVE FORKS PER FILE (1.14.488).
+    # "# tracked 1802 file(s) for 'webkitgtk'" came after a long wait: each
+    # path cost a stat, an awk over setid.conf, a subshell and a grep of
+    # passwd -- some ten thousand processes, one after another.  Now: the
+    # paths are stat'ed in batches, in parallel (one output file per batch,
+    # so lines never interleave), setid.conf is read once, each owner name
+    # is looked up once, and the decisions below run in bash alone.  The
+    # rules are the same as before.
+    local owner="$1" p cur _sp _tgt _to conf f k
+    local own_short; own_short="$(unprefix_pkg_user "$owner")"
+    local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/lfs-own.XXXXXX")" || return 1
+    grep -v '^$' > "$tmp/in"
+    local jobs="${PM_SCAN_JOBS:-$(nproc 2>/dev/null || echo 2)}"
+    [ "$jobs" -ge 1 ] 2>/dev/null || jobs=2
+    [ "$jobs" -gt 16 ] && jobs=16
+    # who owns each path, and is it a symlink (lstat, like `stat` without -L)
+    xargs -d '\n' -r -P "$jobs" -n 512 bash -c \
+        'exec stat -c "%U|%F|%n" -- "$@" > "$(mktemp "$0/s.XXXXXX")" 2>/dev/null' \
+        "$tmp" < "$tmp/in"
+    local -A _own=() _typ=() _isu=() _sid=() _tg=() _tow=()
+    local u ty
+    cat "$tmp"/s.* 2>/dev/null > "$tmp/st"
+    while IFS='|' read -r u ty p; do
+        _own["$p"]="$u"; _typ["$p"]="$ty"
+    done < "$tmp/st"
+    # setid.conf, once: path -> the package that installs it (first line wins)
+    if conf="$(_setid_conf 2>/dev/null)"; then
+        while IFS='|' read -r f _ _ _ k _; do
+            f="${f//[[:space:]]/}"
+            case "$f" in ''|\#*) continue ;; esac
+            k="${k//[[:space:]]/}"
+            [ -n "${_sid[$f]+x}" ] || _sid["$f"]="$k"
+        done < "$conf"
+    fi
+    # a symlink is installed by whoever installed its target
+    while IFS= read -r p; do
+        [ "${_typ[$p]-}" = "symbolic link" ] && printf '%s\n' "$p"
+    done < "$tmp/in" > "$tmp/links"
+    if [ -s "$tmp/links" ]; then
+        xargs -d '\n' -r realpath -m -- < "$tmp/links" > "$tmp/targets" 2>/dev/null
+        if [ "$(wc -l < "$tmp/links")" = "$(wc -l < "$tmp/targets")" ]; then
+            while IFS= read -r p && IFS= read -r f <&3; do
+                _tg["$p"]="$f"
+            done < "$tmp/links" 3< "$tmp/targets"
+            printf '%s\n' "${_tg[@]}" | sort -u \
+                | xargs -d '\n' -r stat -c '%U|%n' -- 2>/dev/null > "$tmp/tst"
+            while IFS='|' read -r u p; do _tow["$p"]="$u"; done < "$tmp/tst"
+        fi
+    fi
+    _is_user() {   # once per name
+        [ -n "${_isu[$1]+x}" ] || { if user_exists "$1"; then _isu["$1"]=1; else _isu["$1"]=0; fi; }
+        [ "${_isu[$1]}" = 1 ]
+    }
     while IFS= read -r p; do
         [ -n "$p" ] || continue
         # a shared index or a generated cache is nobody's file
         is_never_claimed "$p" && continue
-        cur="$(stat -c %U "$p" 2>/dev/null)"
+        cur="${_own[$p]-}"
         if [ -n "$cur" ] && [ "$cur" != "$owner" ] && [ "$cur" != root ] \
-           && [ "$cur" != UNKNOWN ] && user_exists "$cur"; then
+           && [ "$cur" != UNKNOWN ] && _is_user "$cur"; then
             continue                      # another package installed this
         fi
         # CURRENT OWNERSHIP IS NOT PROOF OF PROVENANCE (1.14.310).
@@ -5533,22 +5612,23 @@ _drop_other_packages_files() {
         #
         #   * setid.conf names the package that installs a setid file.
         #   * a symlink is installed by whoever installed its target.
-        if _sp="$(_setid_pkg_for "$p" 2>/dev/null)" \
-           && [ -n "$_sp" ] && [ "$_sp" != "$(unprefix_pkg_user "$owner")" ]; then
+        _sp="${_sid[$p]-}"
+        if [ -n "$_sp" ] && [ "$_sp" != "$own_short" ]; then
             continue
         fi
-        if [ -L "$p" ]; then
-            _tgt="$(readlink -f "$p" 2>/dev/null)"
+        if [ "${_typ[$p]-}" = "symbolic link" ]; then
+            _tgt="${_tg[$p]-}"
             if [ -n "$_tgt" ] && [ "$_tgt" != "$p" ]; then
-                _to="$(stat -c %U "$_tgt" 2>/dev/null)"
+                _to="${_tow[$_tgt]-}"
                 if [ -n "$_to" ] && [ "$_to" != "$owner" ] && [ "$_to" != root ] \
-                   && [ "$_to" != UNKNOWN ] && user_exists "$_to"; then
+                   && [ "$_to" != UNKNOWN ] && _is_user "$_to"; then
                     continue
                 fi
             fi
         fi
         printf '%s\n' "$p"
-    done
+    done < "$tmp/in"
+    rm -rf "$tmp"
 }
 
 # --------------------------------------------------------------------------- #
@@ -7652,18 +7732,21 @@ cmd_build() {
     # root files, which is what they produce.
     local _root_ok=0
     { [ "${as_root:-0}" = 1 ] || [ "${chown_after:-0}" = 1 ]; } && _root_ok=1
+    # root's files out in ONE batch of stats (1.14.488), not one per file
+    local _cand _root0
+    _cand="$(mktemp "${TMPDIR:-/tmp}/lfs-cand.XXXXXX")"; _root0="$_cand.root"
+    { printf '%s\n' "$newfiles"; printf '%s\n' "$touched"; } | grep -v '^$' | LC_ALL=C sort -u > "$_cand"
+    : > "$_root0"
+    if [ "$_root_ok" != 1 ] && [ -s "$_cand" ]; then
+        xargs -d '\n' -r -n 512 stat -c '%u|%n' -- < "$_cand" 2>/dev/null \
+            | sed -n 's/^0|//p' > "$_root0"
+    fi
     { [ -f "$man" ] && cat "$man"
-      { printf '%s\n' "$newfiles"; printf '%s\n' "$touched"; } \
-        | while IFS= read -r _tf; do
-              [ -n "$_tf" ] || continue
-              if [ "$_root_ok" != 1 ] && [ "$(stat -c %u "$_tf" 2>/dev/null)" = 0 ]; then
-                  continue
-              fi
-              printf '%s\n' "$_tf"
-          done; } \
+      if [ -s "$_root0" ]; then grep -vxF -f "$_root0" "$_cand"; else cat "$_cand"; fi; } \
         | grep -v '^$' | sort -u \
         | _drop_other_packages_files "$owner" > "$man.tmp" \
         && mv "$man.tmp" "$man"
+    rm -f "$_cand" "$_root0"
     { [ -f "$mand" ] && cat "$mand"; printf '%s\n' "$newdirs"; } \
         | grep -v '^$' | sort -u > "$mand.tmp" && mv "$mand.tmp" "$mand"
     say "# tracked $(wc -l < "$man") file(s) for '$name'"
@@ -8093,6 +8176,12 @@ cmd_build() {
         local _pymod _pyprov
         _pymod="$(grep -aoE "Cannot import '[a-zA-Z0-9_.]+'|No module named '[a-zA-Z0-9_.]+'" \
                   "$log" 2>/dev/null | head -n1 | cut -d"'" -f2)"
+        local _cerr=0; _has_compile_error "$log" && _cerr=1
+        if [ -n "$_pymod" ] && [ "$_cerr" = 1 ]; then
+            fail "!   (configure also looked for the python module '$_pymod' and went"
+            fail "!    on without it -- optional here; the compile error below stopped it)"
+            _pymod=""
+        fi
         if [ -n "$_pymod" ]; then
             # the PACKAGE, not the submodule: a build backend is named as
             # 'hatchling.build', 'setuptools.build_meta', 'flit_core.buildapi'
@@ -8548,6 +8637,12 @@ cmd_build() {
         [ -n "$_dep" ] || _dep="$(sed -n 's/.*Package requirements (\([A-Za-z0-9_.+-]*\)[^)]*) were not met.*/\1/p' \
                                  "$log" 2>/dev/null | head -1)"
         local _dep_provider=""
+        [ -n "$_dep" ] && _has_compile_error "$log" && {
+            fail "!"
+            fail "! (configure also looked for '$_dep' and went on without it --"
+            fail "!  optional here; a source file failed to compile, see below)"
+            _dep=""
+        }
         if [ -n "$_dep" ]; then
             # WHICH PACKAGE OWNS THIS MODULE NAME.
             #
@@ -8747,6 +8842,7 @@ cmd_build() {
         local _pymod
         _pymod="$(sed -n "s/.*ModuleNotFoundError: No module named '\([A-Za-z0-9_.-]*\)'.*/\1/p" \
                   "$log" 2>/dev/null | head -1)"
+        _has_compile_error "$log" && _pymod=""     # optional, see _has_compile_error
         if [ -n "$_pymod" ] && [ -n "$(_py_stdlib_lib "$_pymod")" ]; then
             # 13.1 builds Zlib in chapter 7 before Python; a tree whose
             # chapter 7 skipped it has a Python without zlib, and chapter 8's
@@ -12603,12 +12699,15 @@ _install_dirs_are_sealed() {
 #
 #   1 the LFS build      lfs-helper build-all
 #   2 accounts           lfs-helper init-accounts   (passwords: asks)
-#   3 your files         lfs-backup restore ARCHIVE --run
+#   3 your files         lfs-backup restore ARCHIVE --run --skip init
 #   4 merge              lfs-backup merge ARCHIVE   (asks, file by file)
 #   5 download tools     packagemanager bootstrap --run
 #   6 kernel             lfs-kernel --run           (kernel.conf from 3-4)
 #   7 everything else    packagemanager stack system --run --yes -k
-#   8 your files again   restore + merge: what had no directory before 7
+#   8 your files again   restore --missing-only + merge: what had no
+#                        directory before 7; after a CLEAN 7 also the boot
+#                        scripts ([init]) and the directories no package
+#                        made (--make-dirs)
 #
 # The kernel comes BEFORE the stacks: it needs only 5, and a machine that
 # boots is worth more than one that has a desktop and no kernel.
@@ -12635,7 +12734,15 @@ _ss_tools_done() {
     # "no --": a bootstrap that stops before its table has no -- either.
     [ "$(packagemanager bootstrap 2>/dev/null | grep -c '^  ok  [1-6]\.')" -ge 6 ]
 }
-_ss_kernel_done() { command -v lfs-kernel >/dev/null 2>&1 && lfs-kernel verify >/dev/null 2>&1; }
+# THE KERNEL IS DONE ONCE INSTALLED (1.14.472).  `lfs-kernel verify` reads
+# the ESP, and after a reboot the chroot had none mounted: step 6 ran again
+# and stopped on a kernel that was already in place.  setup-system records
+# its own successful install; verify still counts when the ESP is there.
+_ss_kernel_mark() { printf '%s' "$STATE_PROGRESS/setup-system.kernel"; }
+_ss_kernel_done() {
+    [ -s "$(_ss_kernel_mark)" ] && return 0
+    command -v lfs-kernel >/dev/null 2>&1 && lfs-kernel verify >/dev/null 2>&1
+}
 # RESTORE AND MERGE ONCE PER ARCHIVE (1.14.470).  They ran on every call, and
 # every file decided about since came back as a .new: kernel.conf -- which
 # lfs-kernel had just pointed at this system's own ESP directory -- was
@@ -12680,12 +12787,12 @@ cmd_setup_system() {
     }
     local what=("lfs-helper build-all"
                 "lfs-helper init-accounts  (the passwords: root$_mw)"
-                "lfs-backup restore --run  (missing files only)"
+                "lfs-backup restore --run --skip init  (missing files; .new for the rest)"
                 "lfs-backup merge  (each .new: keep / take / take all / edit)"
                 "packagemanager bootstrap --run"
                 "lfs-kernel --run  (/etc/pkgusr/kernel.conf)"
                 "packagemanager stack system --run --yes -k"
-                "lfs-backup restore --missing-only  (files whose directory now exists)")
+                "lfs-backup restore --missing-only + merge  (what waited; boot scripts after a clean 7)")
     say "lfs-helper setup-system -- from a built LFS to your machine"
     say "  backup: ${arch:-none found in /root (lfs-backup-*.tar.gz) -- steps 3, 4, 8 skipped}"
     say ""
@@ -12736,7 +12843,10 @@ cmd_setup_system() {
         _ss_head 3; ok "  done (this archive is restored and merged)"
         _ss_head 4; ok "  done"
     elif [ -n "$arch" ]; then
-        _ss_head 3; lfs-backup restore "$arch" --run || { _ss_stop 3; return 1; }
+        # THE BOOT SCRIPTS WAIT FOR THE PACKAGES (1.14.483).  init.d exists
+        # from the LFS build on, so a restore here would put root's
+        # bluetooth and sshd where blfs-bootscripts installs them in 7.
+        _ss_head 3; lfs-backup restore "$arch" --run --skip init || { _ss_stop 3; return 1; }
         _ss_head 4; _ss_merge || { _ss_stop 4; return 1; }
         # merged with a terminal = decided; without one it is still to do
         if [ "$tty" = 1 ]; then
@@ -12751,15 +12861,41 @@ cmd_setup_system() {
 
     _ss_head 6
     if _ss_kernel_done; then ok "  done"
-    else lfs-kernel --run || { _ss_stop 6 "see lfs-kernel's message (ESP mounted in here? kernel.conf?)"; return 1; }; fi
+    else
+        lfs-kernel --run || { _ss_stop 6 "see lfs-kernel's message (ESP mounted in here? kernel.conf?)"; return 1; }
+        mkdir -p "$STATE_PROGRESS" && uname -r > /dev/null && date -Iseconds > "$(_ss_kernel_mark)"
+    fi
 
     _ss_head 7
-    packagemanager stack system --run --yes -k \
-        || { _ss_stop 7 "the failures are listed above"; return 1; }
+    # STEP 8 DOES NOT WAIT FOR A CLEAN STEP 7 (1.14.474).  It only adds the
+    # files whose directory step 7 made -- the 25 Wi-Fi configs once
+    # wpa_supplicant is in -- and a stack with five failures had kept them
+    # out, while `check net-wifi` (one of the five) looked for exactly them.
+    local _st7=0
+    packagemanager stack system --run --yes -k || _st7=1
 
     if [ -n "$arch" ]; then
         _ss_head 8
-        lfs-backup restore "$arch" --run --missing-only || { _ss_stop 8; return 1; }
+        # WHAT WAITED IS ASKED ABOUT (1.14.483).  A file that waited for its
+        # directory, or for the build ([init]), was never seen by step 3:
+        # lfs-backup 1.3.7 offers it as .new now, and the merge asks.  After
+        # a CLEAN 7 nothing will make a directory still missing (the 25
+        # Wi-Fi keys' /etc/sysconfig/wpa_supplicant/): --make-dirs.  After
+        # a failed 7, a package that did not build may still install a boot
+        # script or make a directory, so both wait for the next run.
+        local _r8=(--run --missing-only)
+        if [ "$_st7" = 0 ]; then
+            _r8+=(--make-dirs)
+        else
+            _r8+=(--skip init)
+            note "  boot scripts and new directories wait for a clean step 7"
+        fi
+        lfs-backup restore "$arch" "${_r8[@]}" || { _ss_stop 8; return 1; }
+        _ss_merge || { _ss_stop 8; return 1; }
+    fi
+    if [ "$_st7" = 1 ]; then
+        _ss_stop 7 "the stack's failures are listed above (step 8 ran regardless)"
+        return 1
     fi
 
     say ""
@@ -13238,12 +13374,15 @@ already done, so after any stop the same command carries on.
 
   1 the LFS build     lfs-helper build-all
   2 accounts          lfs-helper init-accounts (asks for the passwords)
-  3 your files        lfs-backup restore ARCHIVE --run (missing files only)
+  3 your files        lfs-backup restore ARCHIVE --run --skip init
   4 merge             lfs-backup merge ARCHIVE (each .new: keep/take/edit)
   5 download tools    packagemanager bootstrap --run
   6 kernel            lfs-kernel --run (from /etc/pkgusr/kernel.conf)
   7 everything else   packagemanager stack system --run --yes -k
-  8 your files again  restore --missing-only: files whose directory 7 made
+  8 your files again  restore --missing-only, then merge: the files that
+                      waited for a directory 7 made.  After a clean 7 also
+                      your boot scripts (yours are created, a changed one
+                      is asked about) and the directories no package makes
 
 ARCHIVE defaults to the newest /root/lfs-backup-*.tar.gz; with none, 3, 4
 and 8 are skipped.  3 and 4 run once per archive: what you decided in the

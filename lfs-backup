@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.470)
+# AI-modified: Claude Opus 5.5 (1.14.488)
 # lfs-backup -- back up the configuration files you changed, and put them on
 # another system without overwriting anything there.
 #
@@ -27,8 +27,19 @@
 #                                        where it goes
 #   lfs-backup restore ARCHIVE --plan FILE [--run]   restore by that plan
 #   lfs-backup restore ARCHIVE --missing-only [--run]
-#                                        only the missing files: one that
-#                                        differs was merged already, no .new
+#                                        only what is new since the first
+#                                        restore: missing files, and files
+#                                        it never saw (they waited for their
+#                                        directory, or their section was
+#                                        skipped) -- those that differ get a
+#                                        .new.  A file it saw and you merged
+#                                        is left alone.
+#   lfs-backup restore ARCHIVE --make-dirs [--run]
+#                                        after the WHOLE system is built: a
+#                                        directory still missing is one no
+#                                        package makes -- create it (root,
+#                                        755; its parent must exist; never
+#                                        under /boot)
 #
 #   --only a,b   restore/create/clean just these sections
 #   --skip a,b   everything except these
@@ -67,7 +78,7 @@
 # THE ARCHIVE HOLDS SECRETS (shadow, wpa_supplicant keys): created 0600, root.
 set -u
 
-VERSION="1.3.6"
+VERSION="1.3.8"
 PROG="lfs-backup"
 CONF="${LFS_BACKUP_CONF:-/etc/pkgusr/backup.conf}"
 # ROOT: the tree to read from (create) and write to (restore).  / on a
@@ -77,6 +88,7 @@ ROOT="${ROOT%/}"
 RUN=0
 PLAN=""
 MISSING_ONLY=0
+MAKE_DIRS=0
 ONLY=""
 SKIP=""
 TMPD=""
@@ -86,7 +98,7 @@ trap '[ -n "$TMPD" ] && rm -rf "$TMPD"' EXIT
 # first real backup recorded /etc/gshadow 644 and most Wi-Fi keys 664; a
 # restore that copies those modes spreads the mistake to the new system.
 # Group and other bits are dropped (a 664 key becomes 600).
-SECRET_RE='^/etc/(shadow|gshadow)$|^/etc/sysconfig/wpa_supplicant/|^/etc/ssh/ssh_host_.*_key$|^~/\.ssh/id_[^./]*$|^~/\.ssh/authorized_keys$'
+SECRET_RE='^/etc/(shadow|gshadow)$|^/etc/sysconfig/wpa_supplicant/|^/etc/sysconfig/wpa_supplicant-.*\.conf$|^/etc/ssh/ssh_host_.*_key$|^~/\.ssh/id_[^./]*$|^~/\.ssh/authorized_keys$'
 
 # always .new: account databases are merged, never dropped in
 ALWAYS_NEW='^/etc/(passwd|group|shadow|gshadow)$'
@@ -126,6 +138,23 @@ main_user() {
 # so no package will ever make /etc/pkgusr/kernel-configs -- waiting for it
 # kept your kernel configs out of the very kernel build that reads them.
 own_tree() { case "$1" in /etc/pkgusr/*) return 0 ;; esac; return 1; }
+
+# WHAT A RESTORE HAS SEEN (1.3.7).  --missing-only assumed every file that
+# differs had been merged after the first restore -- but a file whose
+# directory did not exist yet was never looked at: /etc/ssh/sshd_config
+# waited for openssh, and the second pass left it "merged before" without
+# anyone having seen it.  Each restore with --run records, per archive, the
+# files it compared; a later --missing-only offers the rest as .new.  No
+# record (an archive restored by 1.3.6 or older): the old rule.
+seen_file() {   # seen_file <archive>
+    printf '%s/var/lib/lfs-backup/%s.seen' "$ROOT" "$(md5sum < "$1" | cut -d' ' -f1)"
+}
+# NOT UNDER A MOUNT POINT THAT MAY BE EMPTY.  /boot/efi without the ESP
+# mounted is an empty directory; a refind/ made in it is lost on mount.
+make_dir_ok() {   # make_dir_ok <dir in ROOT>
+    case "${1#$ROOT}" in /boot|/boot/*) return 1 ;; esac
+    [ -d "$(dirname "$1")" ]
+}
 # A PACKAGE ACCOUNT, in this tree: `package <name>` in the comment field
 # (lfs-helper writes it), or a member of the install group.
 is_pkg_account() {   # is_pkg_account <name>
@@ -476,7 +505,9 @@ do_restore() {
 
     local scope name mode owner group link label rel target o g planned
     local created=() same=() news=() skipped=() modediff=() unselected=0 planskip=0 unplanned=0
-    local nouser=0 nodir=() mergedkeep=0
+    local nouser=0 nodir=() mergedkeep=0 waited=0 madedirs=() seenlist=()
+    local seen; seen="$(seen_file "$a")"
+    local have_seen=0; [ -f "$seen" ] && have_seen=1
     [ -n "$PLAN" ] && { load_plan "$PLAN"; note "restoring by plan $PLAN"; }
     while IFS=$'\t' read -r scope name mode owner group link label; do
         case "$scope" in ''|\#*) continue ;; esac
@@ -507,9 +538,21 @@ do_restore() {
         # written refind.conf under an unmounted /boot/efi.  The directory a
         # package or a mount makes is not invented: run restore again later.
         if [ "$scope" = system ] && [ ! -d "$(dirname "$target")" ] && ! own_tree "${target#$ROOT}"; then
-            nodir+=("$(dirname "${target#$ROOT}")")
-            continue
+            # --make-dirs: the build is over, so no package is going to
+            # make this one.  One level only, and never under /boot.
+            local _nd; _nd="$(dirname "$target")"
+            if [ "$MAKE_DIRS" = 1 ] && make_dir_ok "$_nd"; then
+                if [ "$RUN" = 1 ] && [ ! -d "$_nd" ]; then
+                    mkdir -m 755 "$_nd" && chown 0:0 "$_nd" \
+                        || { warn "cannot create $_nd"; nodir+=("${_nd#$ROOT}"); continue; }
+                fi
+                case " ${madedirs[*]} " in *" ${_nd#$ROOT} "*) ;; *) madedirs+=("${_nd#$ROOT}") ;; esac
+            else
+                nodir+=("${_nd#$ROOT}")
+                continue
+            fi
         fi
+        seenlist+=("$scope:$name")
         read -r o g <<< "$(owner_for "$scope" "$owner" "$group")"
         if printf '%s' "$name" | grep -qE "$SECRET_RE"; then
             local m2; m2="$(printf '%o' $(( 8#$mode & 8#700 )))"
@@ -527,13 +570,17 @@ do_restore() {
             else
                 why="new"
             fi
-        elif [ "$MISSING_ONLY" = 1 ] && ! cmp -s "$src" "$target"; then
+        elif [ "$MISSING_ONLY" = 1 ] && ! cmp -s "$src" "$target" \
+             && { [ "$have_seen" = 0 ] || grep -qxF "$scope:$name" "$seen"; }; then
             # A SECOND PASS ONLY ADDS (1.3.6).  Run after the first merge,
             # every file you had decided about came back as a .new -- and
             # kernel.conf, which lfs-kernel had pointed at this system's own
             # ESP directory, was offered back with the host's.
             mergedkeep=$((mergedkeep + 1))
             continue
+        elif [ "$MISSING_ONLY" = 1 ] && ! cmp -s "$src" "$target"; then
+            dest="$target.new"; why="not seen before: it waited for its directory, or its section"
+            waited=$((waited + 1))
         elif cmp -s "$src" "$target"; then
             same+=("$target")
             [ "$(stat -L -c %a "$target")" = "$mode" ] \
@@ -566,12 +613,23 @@ do_restore() {
         fi
     done < "$tmp/manifest"
 
+    if [ "$RUN" = 1 ] && [ "${#seenlist[@]}" -gt 0 ]; then
+        mkdir -p "$(dirname "$seen")" && chmod 700 "$(dirname "$seen")"
+        { [ -f "$seen" ] && cat "$seen"; printf '%s\n' "${seenlist[@]}"; } | sort -u > "$seen.tmp" \
+            && mv "$seen.tmp" "$seen" || warn "could not write $seen"
+    fi
+
     say ""
     local verb; [ "$RUN" = 1 ] && verb="" || verb="would be "
+    if [ "${#madedirs[@]}" -gt 0 ]; then
+        say "${verb}made, no package makes them (--make-dirs; root, 755): ${#madedirs[@]}"
+        for x in "${madedirs[@]}"; do say "    $x/"; done
+    fi
     say "${verb}created: ${#created[@]}"
     for x in "${created[@]}"; do say "    $x"; done
     say "identical, left alone: ${#same[@]}"
     [ "$mergedkeep" -gt 0 ] && say "differ, left alone (--missing-only: merged before): $mergedkeep"
+    [ "$waited" -gt 0 ] && say "differ, not seen before -> .new (to merge): $waited"
     for x in "${modediff[@]}"; do say "    mode only: $x"; done
     [ "${#skipped[@]}" -gt 0 ] && { say "skipped: ${#skipped[@]}"; for x in "${skipped[@]}"; do say "    $x"; done; }
     # ONE LINE PER REASON, not one per file: a vim plugin in ~/.vim made
@@ -586,6 +644,7 @@ do_restore() {
             say "    $d/  ($c)"
         done
         say "    the package or the mount makes it; then restore again"
+        say "    the system is built and none did?  add --make-dirs"
     fi
     [ "$unselected" -gt 0 ] && say "not selected (--only/--skip): $unselected"
     [ "$planskip" -gt 0 ] && say "skip in the plan: $planskip"
@@ -789,6 +848,7 @@ while [ $# -gt 0 ]; do
         --plan)   PLAN="${2:?--plan needs a file}"; shift ;;
         --plan=*) PLAN="${1#--plan=}" ;;
         --missing-only) MISSING_ONLY=1 ;;
+        --make-dirs) MAKE_DIRS=1 ;;
         --only)   ONLY="${2:?--only needs section names}"; shift ;;
         --only=*) ONLY="${1#--only=}" ;;
         --skip)   SKIP="${2:?--skip needs section names}"; shift ;;

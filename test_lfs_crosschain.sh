@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.471)
+# AI-modified: Claude Opus 5.5 (1.14.479)
 # End-to-end test for lfs crosschain script generation.
 #
 # Builds a REAL (tiny) package through a REAL generated script: unpack from a
@@ -5164,7 +5164,8 @@ Zz-2.0" ] || _p="$_p;_record_installed does not write both records from name_ver
             || _p="$_p;an existing application account is never moved into its subdirectory"
         # `packagemanager stack` WITH NO NAME LISTS THE STACKS (1.14.284)
         _sl="$(cd "$(dirname "$LFS_TOOL")" && PKGUSR_CONFIG=/dev/null python3 packagemanager stack 2>/dev/null)"
-        printf '%s\n' "$_sl" | grep -qE '^  sway +[0-9]+/[0-9]+ done' \
+        # (1.14.487: a table -- STACK DONE UPDATES DESCRIPTION)
+        printf '%s\n' "$_sl" | grep -qE '^  sway +[0-9]+/[0-9]+ +[0-9-]+ +the Sway' \
             || _p="$_p;packagemanager stack without a name does not list the stacks"
         # NO UNDEFINED NAMES IN cmd_install (1.14.287: `ignore` was
         # build_install_plan's local, used in cmd_install)
@@ -5458,8 +5459,9 @@ done
 _vs="$(dirname "$LFS_TOOL")/stacks/vision.stack"
 if [ -f "$_vs" ]; then
     grep -qE '^git +opencv' "$_vs" || _p="$_p;opencv is not in vision.stack"
-    grep -A4 -E '^git +opencv' "$_vs" | grep -q 'ref=5\.' \
-        || _p="$_p;opencv follows a branch instead of a pinned tag"
+    # (1.14.490: the newest 5.x release, not a pin -- and not a branch)
+    grep -A4 -E '^git +opencv' "$_vs" | grep -qE 'ref=(5\.|latest:5\.)' \
+        || _p="$_p;opencv follows a branch instead of a 5.x release"
     grep -A8 -E '^git +opencv' "$_vs" | grep -q 'cmake -S . -B build' \
         || _p="$_p;opencv builds outside the tree the package user owns"
     grep -A8 -E '^git +opencv' "$_vs" | grep -q 'OPENCV_GENERATE_PKGCONFIG=ON' \
@@ -22373,9 +22375,11 @@ PYXX
         && _p="$_p;girara's have= names a file it does not install"
     grep -A6 -E '^git +girara ' "$_sw2" | grep -q 'pkgconfig/girara.pc' \
         || _p="$_p;girara has no have= that its build actually produces"
-    _zt="$(grep -oE 'ref=2026\.[0-9.]+' "$_sw2" | sort -u | wc -l)"
+    # (1.14.490: one rule for the family -- the newest release of each, as
+    #  they are released together -- where it was one pinned tag)
+    _zt="$(grep -A3 -E '^git +(girara|zathura|zathura-pdf-[a-z]+) ' "$_sw2" | grep -oE 'ref=[^ \\]+' | sort -u | wc -l)"
     [ "$_zt" = 1 ] \
-        || _p="$_p;the zathura family does not share one release tag ($_zt seen)"
+        || _p="$_p;the zathura family does not follow one release rule ($_zt seen)"
     grep -A6 -E '^git +zathura-pdf-poppler' "$_sw2" | grep -q 'libpdf-poppler.so' \
         || _p="$_p;nothing proves zathura got a PDF backend"
     grep -qE '^book +poppler' "$_sw2" \
@@ -24244,8 +24248,8 @@ grep -qE '^cfg +shell-env' "$_sd2/services.stack" \
     || _p="$_p;services.stack does not run the shell-environment step"
 grep -qE '^git +bash-completion' "$_sd2/services.stack" \
     || _p="$_p;bash-completion is not in any stack"
-grep -qE 'ref=2\.18\.0' "$_sd2/services.stack" \
-    || _p="$_p;bash-completion has no pinned version"
+grep -A2 -E '^git +bash-completion' "$_sd2/services.stack" | grep -qE 'ref=(latest|[0-9])' \
+    || _p="$_p;bash-completion follows no release (1.14.490: ref=latest)"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do
         [ -n "$m" ] && bad "$m"
@@ -25262,7 +25266,7 @@ RELJSON
         /THE HOST.S BOOT DIRECTORY IS NOT THIS TREE/ { skip = 1 }
         skip && /^    fi$/ { skip = 0; next }
         !skip')"
-    printf '%s\n' "$_kg" | grep -q 'the HOST boots from' \
+    printf '%s\n' "$_kg" | grep -q 'already holds a kernel that is not this system' \
         || _p="$_p;the shared-ESP stop is gone"
     [ "$(printf '%s\n' "$_kg_rest" | grep -c 'exit 1')" = 0 ] \
         || _p="$_p;the chroot case is still fatal"
@@ -26999,12 +27003,16 @@ STUB
     printf '%s' "$_o0" | grep -q 'lfs-helper setup-system .*--run' || _p="$_p;the dry run does not say how to run it"
     echo 1 > "$_S/stack-rc"
     _o1="$(_ssr --run)"; _r1=$?
-    [ "$(tr '\n' ' ' < "$_S/log")" = "backup restore pm bootstrap kernel pm stack " ] \
-        || _p="$_p;the steps do not run in order (restore, bootstrap, kernel, stacks): $(tr '\n' ' ' < "$_S/log")"
+    [ "$(tr '\n' ' ' < "$_S/log")" = "backup restore pm bootstrap kernel pm stack backup restore missing-only " ] \
+        || _p="$_p;the steps do not run in order (restore, bootstrap, kernel, stacks, restore -- even after a failed stack): $(tr '\n' ' ' < "$_S/log")"
     [ "$_r1" != 0 ] && printf '%s' "$_o1" | grep -q 'stopped at step 7' \
         || _p="$_p;a failing stack does not stop with the step named (rc $_r1)"
     printf '%s' "$_o1" | grep -q 'no terminal: merge later' || _p="$_p;merge without a terminal is not deferred"
     : > "$_S/log"; echo 0 > "$_S/stack-rc"
+    # after a reboot the chroot has no ESP: verify fails, the kernel is
+    # still installed -- setup-system's own record says so (1.14.472)
+    [ -s "$_S/state/progress/setup-system.kernel" ] || _p="$_p;a finished kernel step is not recorded"
+    rm -f "$_S/k-done"
     _o2="$(_ssr --run)"; _r2=$?
     [ "$(tr '\n' ' ' < "$_S/log")" = "backup restore pm stack backup restore missing-only " ] \
         || _p="$_p;the second run redoes finished steps or skips the second restore: $(tr '\n' ' ' < "$_S/log")"
@@ -27220,6 +27228,1000 @@ if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
     ok "a refused su is named, shadow-pam re-runs and writes the pam files as root"
+fi
+
+# ---- after a reboot: the ESP in the chroot, ESP in kernel.local  (1.14.472) #
+# After a reboot the chroot had no /boot/efi (it had been mounted by hand),
+# and kernel.conf said ESP=/boot/efi/EFI/NimGnu again: the merge had put the
+# host's directory back.  lfs run binds the host's ESP; this system's ESP
+# lives in kernel.local, which no backup carries.
+_p=""
+_lfsb="$(dirname "$LFS_TOOL")/lfs"
+grep -q '^def _esp_bind(lfs, run=True):' "$_lfsb" || _p="$_p;lfs has no ESP bind"
+sed -n '/^def cmd_bs_chroot/,/^def cmd_bs_crosschain/p' "$_lfsb" | grep -B1 'entering chroot at' | grep -q '_esp_bind(lfs)' \
+    || _p="$_p;the chroot is entered without binding the ESP"
+sed -n '/if action == "unmount":/,/return$/p' "$_lfsb" | grep -q '_esp_bind(lfs, run=False)' \
+    || _p="$_p;chroot unmount leaves the bound ESP"
+_lk="$(dirname "$LFS_TOOL")/lfs-kernel"
+grep -q '^\[ -r "\$LOCAL_CONF" \] && \. "\$LOCAL_CONF"' "$_lk" || _p="$_p;kernel.local is not read after kernel.conf"
+grep -q 'kernel.local' "$(dirname "$LFS_TOOL")/backup.conf" && _p="$_p;the backup carries kernel.local"
+_K="$T/k472"; rm -rf "$_K"; mkdir -p "$_K/EFI/NimGnu" "$_K/EFI/NimGnu-dev"
+: > "$_K/EFI/NimGnu/vmlinuz"; : > "$_K/EFI/NimGnu-dev/vmlinuz"
+printf '"Boot this system"   "root=UUID=aaaa-1 ro rootfstype=btrfs"\n' > "$_K/EFI/NimGnu-dev/refind_linux.conf"
+printf 'UUID=aaaa-1 / btrfs rw 0 1\n' > "$_K/fstab"
+eval "$(_slice_fn "$_lk" _root_options)"; eval "$(_slice_fn "$_lk" _esp_dir_is_ours)"
+eval "$(_slice_fn "$_lk" _esp_name_bad)"; eval "$(_slice_fn "$_lk" _local_set_esp)"
+if type _esp_name_bad >/dev/null 2>&1 && type _local_set_esp >/dev/null 2>&1; then
+    _esp_name_bad "$_K/EFI" NimGnu-dev "$_K/fstab" >/dev/null \
+        && _p="$_p;this system's own ESP directory is refused as another system's"
+    _esp_name_bad "$_K/EFI" NimGnu "$_K/fstab" >/dev/null || _p="$_p;the host's directory is accepted"
+    LOCAL_CONF="$_K/kernel.local" _local_set_esp "$_K/EFI/NimGnu-dev"
+    ( ESP=wrong; . "$_K/kernel.local"; [ "$ESP" = "$_K/EFI/NimGnu-dev" ] ) || _p="$_p;kernel.local does not set ESP"
+else
+    _p="$_p;the kernel.local helpers are missing"
+fi
+rm -rf "$_K"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "the chroot gets the host's ESP, and this system's ESP survives a restore in kernel.local"
+fi
+
+# ---- --keep-going does not build what needs a failed entry  (1.14.473) ----- #
+# opencv failed, and keep-going built vcam anyway: "no OpenCV pkg-config
+# module", a second failure that said nothing new.  An entry whose needs=
+# failed earlier in the same run is skipped, the failed need named.
+_p=""
+_ns="$T/needskip"; rm -rf "$_ns"; mkdir -p "$_ns"
+printf 'tar    aa \\\n       url=file:///nonexistent/aa-1.tar.gz \\\n       pkg=aa-1.tar.gz \\\n       build="true" \\\n       install="true"\ntar    bb \\\n       url=file:///nonexistent/bb-1.tar.gz \\\n       pkg=bb-1.tar.gz \\\n       needs=aa \\\n       build="true" \\\n       install="true"\n' > "$_ns/t.stack"
+_pms="$(realpath "$pm_src")"
+_nso="$(cd "$_ns" && PKGUSR_CONFIG=/dev/null LFS_PKGUSR_DIR="$_ns/state" timeout 120 python3 - "$_pms" "$_ns/t.stack" 2>&1 <<'PYNS'
+import sys, types
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+calls = []
+def il(target, spath, *a, **k):
+    calls.append(target)
+    if target == "aa":
+        raise SystemExit(1)
+m.install_local = il
+class GU:
+    state = "missing"
+m.gather_user = lambda n: GU()
+m._resolve_need = lambda n: n
+m._install_via_self = lambda *a, **k: (calls.append("book:" + a[0]) or True)
+m._check_script_prereqs = lambda *a, **k: None
+m.apply_machine_opts = lambda *a, **k: None
+sys.argv = ["packagemanager", "stack", sys.argv[2], "--run", "--yes", "-k"]
+try:
+    m.main()
+except SystemExit:
+    pass
+print("CALLS", calls)
+PYNS
+)"
+case "$_nso" in *"CALLS ['aa']"*) ;; *) _p="$_p;an entry whose need failed is built anyway: $(printf '%s' "$_nso" | grep -v '^ *$' | tail -3 | tr '\n' ' ')" ;; esac
+case "$_nso" in *"skipped tar 'bb': it needs aa, which failed earlier in this run"*) ;; *) _p="$_p;the skip does not name the failed need" ;; esac
+grep -q 'needs=ffmpeg,libpng,opencv,onnxruntime' "$(dirname "$LFS_TOOL")/stacks/vision.stack" \
+    || _p="$_p;vcam does not name opencv and onnxruntime as its needs"
+rm -rf "$_ns"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "keep-going skips an entry whose need failed earlier in the run, and says which"
+fi
+
+# ---- the firewall has a kernel name; parted without LVM  (1.14.475) -------- #
+# check net-wifi: "an nft iptables on a kernel with no nf_tables: every rule
+# will fail" -- with no way to say "nf_tables" to lfs-kernel.  And parted
+# stopped at configure on a libdevmapper this machine never builds.
+_p=""
+_lk="$(dirname "$LFS_TOOL")/lfs-kernel"
+_nl="$(sed -n "/^_KDEV_TABLE='/,/^'/p" "$_lk" | grep '^nftables|')"
+case "$_nl" in *"NF_TABLES=m"*"NFT_COMPAT=m"*"NETFILTER_XT_MATCH_CONNTRACK=m"*) ;;
+    *) _p="$_p;lfs-kernel has no nftables entry with NF_TABLES and NFT_COMPAT" ;; esac
+grep -q 'lfs-kernel enable nftables' "$(dirname "$LFS_TOOL")/stacks/net-wifi.sh" \
+    || _p="$_p;check net-wifi does not name the kernel fix"
+awk '/^\[parted\]/{f=1;next} /^\[/{f=0} f && /configure_args *= *--disable-device-mapper/{ok=1} END{exit !ok}' \
+    "$(dirname "$LFS_TOOL")/stacks/machine.conf" || _p="$_p;parted still asks for device-mapper"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "lfs-kernel enable nftables names the firewall; parted builds without LVM"
+fi
+
+# ---- a module the kernel builds in is not a failure; our own ESP dir  (1.14.476)
+# `enable nftables` stopped the build: NETFILTER_XTABLES=m came back =y (a
+# built-in option selects it).  And on a shared, bound ESP every directory
+# is "the host's" by inode, so this system's own NimGnu-dev was refused
+# after it had installed its kernel there.
+_p=""
+_lk="$(dirname "$LFS_TOOL")/lfs-kernel"
+_cfgv="$(sed -n '/^# ---- CONFIG_SET: this machine/,/all \$(echo \$CONFIG_SET | wc -w) set/p' "$_lk")"
+printf '%s\n' "$_cfgv" | grep -q 'grep -qx "$_sym=y" "$tree/.config"; then' \
+    && printf '%s\n' "$_cfgv" | grep -q 'built in instead of a module' \
+    || _p="$_p;a module the kernel builds in still stops the build"
+sed -n '/THE HOST.S BOOT DIRECTORY IS NOT THIS TREE/,/Name for this system/p' "$_lk" \
+    | grep -q '! _esp_dir_is_ours "$ESP" /etc/fstab' \
+    || _p="$_p;this system's own ESP directory is still taken for the host's"
+# the read-back, run: m asked, y given -> noted; m asked, n given -> bad
+_rb="$T/rb476"; rm -rf "$_rb"; mkdir -p "$_rb"
+printf 'CONFIG_A=y\n# CONFIG_B is not set\nCONFIG_C=m\n' > "$_rb/.config"
+_rbo="$(tree="$_rb"; CONFIG_SET="A=m B=m C=m"; _cs_bad="" _cs_builtin=""
+    for _cs in $CONFIG_SET; do
+        _sym="${_cs%%=*}"; _val="${_cs#*=}"; _sym="CONFIG_${_sym#CONFIG_}"
+        eval "$(printf '%s\n' "$_cfgv" | sed -n '/^            m) if grep -qx/,/^               fi ;;/p' | sed '1s/^ *m) /if true; then /; $s/ ;;$//' ; echo 'fi')"
+    done; echo "BAD[$_cs_bad] IN[$_cs_builtin]")"
+case "$_rbo" in "BAD[ CONFIG_B=m] IN[ A]") ;; *) _p="$_p;the m read-back: $_rbo" ;; esac
+rm -rf "$_rb"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a module built in is noted, not fatal; this system's own ESP directory is not asked about"
+fi
+
+# ---- a build that compiled was not stopped by configure  (1.14.477) ------- #
+# opencv failed on 'AVCodec' has no member named 'pix_fmts' (FFmpeg 9), and
+# the report led with numpy and gtk+-2.0 -- cmake's optional probes.  Once a
+# source file failed to compile, configure's "not found" was optional.
+_p=""
+_lh="$(dirname "$LFS_TOOL")/lfs-helper"
+eval "$(_slice_fn "$_lh" _has_compile_error)"
+if type _has_compile_error >/dev/null 2>&1; then
+    printf -- "-- No package 'gtk+-2.0' found\nModuleNotFoundError: No module named 'numpy'\n/usr/src/x/cap_ffmpeg_hw.hpp:760:82: error: 'AVCodec' has no member named 'pix_fmts'\n" > "$T/ce477a.log"
+    printf -- "configure: error: Package requirements (libgvc >= 2.16) were not met:\nNo package 'libgvc' found\n" > "$T/ce477b.log"
+    _has_compile_error "$T/ce477a.log" || _p="$_p;a compiler error line is not recognised"
+    _has_compile_error "$T/ce477b.log" && _p="$_p;a configure failure is taken for a compile error"
+else
+    _p="$_p;_has_compile_error is missing"
+fi
+sed -n '/^_install_missing_dep() {/,/^}/p' "$_lh" | grep -q '_has_compile_error "$log" && return 1' \
+    || _p="$_p;the repair still installs what an optional probe missed"
+_vs="$(dirname "$LFS_TOOL")/stacks/vision.stack"
+grep -q 'WITH_FFMPEG=OFF' "$_vs" && grep -q 'BUILD_EXAMPLES=OFF && cmake --build build' "$_vs" \
+    || _p="$_p;opencv still builds its FFmpeg backend, or builds after a failed configure"
+awk '/^\[gtkmm3\]/{f=1;next} /^\[/{f=0} f && /build-demos *= *false/{ok=1} END{exit !ok}' \
+    "$(dirname "$LFS_TOOL")/stacks/machine.conf" || _p="$_p;gtkmm3 still builds its demos"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "optional probes are not the failure once a file failed to compile; opencv without FFmpeg 9"
+fi
+
+# ---- gdk-pixbuf reads PNG: built-in loaders, a load check  (1.14.478) ----- #
+# gtkmm3 stopped on "Couldn't recognize the image file format" for a PNG:
+# the book builds gdk-pixbuf with png/jpeg/gif/tiff off and glycin (never
+# built here) doing the loading, so it read nothing.
+_p=""
+_mc="$(dirname "$LFS_TOOL")/stacks/machine.conf"
+for _k in png jpeg gif; do
+    awk -v k="$_k" '/^\[gdk-pixbuf\]/{f=1;next} /^\[/{f=0} f && $1==k && /enabled/{ok=1} END{exit !ok}' "$_mc" \
+        || _p="$_p;machine.conf does not enable gdk-pixbuf's $_k loader"
+done
+_gx="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$(realpath "$(dirname "$LFS_TOOL")")/stacks/wayland.stack" 2>/dev/null <<'PYGX'
+import sys, types
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+e = [x for x in m._parse_stack_file(sys.argv[2]) if x["target"] == "gdk-pixbuf"]
+print(e[0]["opts"].get("expect", "") if e else "")
+PYGX
+)"
+case "$_gx" in *"gdk-pixbuf-pixdata"*) ;; *) _p="$_p;gdk-pixbuf has no load check" ;; esac
+# the PNG the check writes is a real PNG
+_gpng="$T/pb478.png"
+bash -c "$(printf '%s' "$_gx" | sed 's/ && gdk-pixbuf-pixdata.*//; s|/tmp/.pixbuf-check.png|'"$_gpng"'|')" 2>/dev/null
+python3 - "$_gpng" <<'PYPN' 2>/dev/null || _p="$_p;the check's PNG is not a valid PNG"
+import sys, zlib, struct
+b = open(sys.argv[1], "rb").read()
+assert b[:8] == b"\x89PNG\r\n\x1a\n"
+i = 8
+while i < len(b):
+    n = struct.unpack(">I", b[i:i+4])[0]; t = b[i+4:i+8]; d = b[i+8:i+8+n]
+    assert struct.unpack(">I", b[i+8+n:i+12+n])[0] == zlib.crc32(t + d) & 0xffffffff
+    i += 12 + n
+assert t == b"IEND"
+PYPN
+grep -q "Couldn.t recognize the image file format" "$(dirname "$LFS_TOOL")/lfs-helper" \
+    || _p="$_p;the build report does not name a loader-less gdk-pixbuf"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "gdk-pixbuf gets its png/jpeg/gif loaders and a check that it can read a PNG"
+fi
+
+# ---- iw is not built: the user does not want it  (1.14.482) --------------- #
+# Removed in 1.14.73 on request, back by 1.14.446 unnoticed.  No stack may
+# build it, avoid.stack names it, and no tool calls it.
+_p=""
+_sd="$(realpath "$(dirname "$LFS_TOOL")")/stacks"
+_iwb="$(grep -lE '^(book|git|tar)[[:space:]]+iw([[:space:]]|$)' "$_sd"/*.stack 2>/dev/null)"
+[ -z "$_iwb" ] || _p="$_p;a stack builds iw again: $(printf '%s ' $_iwb)"
+grep -qE '^avoid[[:space:]]+iw([[:space:]]|$)' "$_sd/avoid.stack" || _p="$_p;avoid.stack does not name iw"
+_iwc="$(grep -lE '(^|[;&|(`[:space:]])iw[[:space:]]+(dev|reg|list|phy|event|link)\b' \
+        "$(dirname "$LFS_TOOL")"/lfs* "$pm_src" "$(dirname "$LFS_TOOL")"/blfs "$_sd"/*.sh 2>/dev/null)"
+[ -z "$_iwc" ] || _p="$_p;a tool calls iw: $(printf '%s ' $_iwc)"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "iw is not built by any stack and avoid.stack names it"
+fi
+
+# ---- lfs-backup 1.3.7: what waited is offered; --make-dirs  (1.14.483) ----- #
+# The 25 Wi-Fi files waited for /etc/sysconfig/wpa_supplicant/, which no
+# package makes, and a file that had waited for its directory was left
+# "merged before" by --missing-only although nobody had seen it.
+_p=""
+_bk="$(dirname "$LFS_TOOL")/lfs-backup"
+if [ -f "$_bk" ] && [ "$(id -u)" = 0 ]; then
+    _B="$T/bk483"; rm -rf "$_B"
+    for _t in old new; do
+        mkdir -p "$_B/$_t/etc/pkgusr" "$_B/$_t/home/bob" "$_B/$_t/root" "$_B/$_t/etc/sysconfig" "$_B/$_t/boot/efi"
+        printf 'root:x:0:0::/root:/bin/bash\nbob:x:1700:1700::/home/bob:/bin/bash\n' > "$_B/$_t/etc/passwd"
+        printf 'root:x:0:\nbob:x:1700:\n' > "$_B/$_t/etc/group"
+        printf 'main_user=bob\n' > "$_B/$_t/etc/pkgusr/packagemanager.conf"
+    done
+    mkdir -p "$_B/old/etc/ssh" "$_B/old/etc/sysconfig/wpa_supplicant" "$_B/old/boot/efi/EFI/refind" "$_B/old/etc/rc.d/init.d"
+    echo "my sshd" > "$_B/old/etc/ssh/sshd_config"
+    echo "key" > "$_B/old/etc/sysconfig/wpa_supplicant/home.conf"
+    echo "refind" > "$_B/old/boot/efi/EFI/refind/refind.conf"
+    echo "my fstab" > "$_B/old/etc/fstab"; echo "new fstab" > "$_B/new/etc/fstab"
+    echo "my bt" > "$_B/old/etc/rc.d/init.d/bluetooth"
+    printf '[system]\n/etc/fstab\n/etc/ssh/sshd_config\n/etc/sysconfig/wpa_supplicant/*\n/boot/efi/EFI/refind/refind.conf\n[system:init]\n/etc/rc.d/init.d/*\n' > "$_B/conf"
+    LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/old" bash "$_bk" create --run "$_B/a.tgz" >/dev/null 2>&1 \
+        || _p="$_p;create failed"
+    _lr() { LFS_BACKUP_ROOT="$_B/new" bash "$_bk" restore "$_B/a.tgz" --run "$@" 2>&1; }
+    # first pass: init skipped, sshd and the Wi-Fi keys wait for their dirs
+    _lr --skip init >/dev/null
+    [ -f "$_B/new/etc/fstab.new" ] || _p="$_p;the first pass gave a differing file no .new"
+    rm -f "$_B/new/etc/fstab.new"            # merged: kept the live one
+    # the build makes /etc/ssh (with the package's sshd_config) and init.d
+    mkdir -p "$_B/new/etc/ssh" "$_B/new/etc/rc.d/init.d"
+    echo "stock sshd" > "$_B/new/etc/ssh/sshd_config"; echo "stock bt" > "$_B/new/etc/rc.d/init.d/bluetooth"
+    _o="$(_lr --missing-only)"
+    [ ! -e "$_B/new/etc/fstab.new" ] || _p="$_p;--missing-only offered a merged file again"
+    grep -qx "my sshd" "$_B/new/etc/ssh/sshd_config.new" 2>/dev/null \
+        || _p="$_p;a file that had waited for its directory was not offered (.new)"
+    grep -qx "my bt" "$_B/new/etc/rc.d/init.d/bluetooth.new" 2>/dev/null \
+        || _p="$_p;a section skipped in the first pass was not offered later"
+    grep -qx "stock sshd" "$_B/new/etc/ssh/sshd_config" || _p="$_p;--missing-only replaced a live file"
+    [ ! -e "$_B/new/etc/sysconfig/wpa_supplicant" ] || _p="$_p;a directory was made without --make-dirs"
+    printf '%s' "$_o" | grep -q 'not seen before' || _p="$_p;the report does not say why the .new files came"
+    rm -f "$_B/new/etc/ssh/sshd_config.new" "$_B/new/etc/rc.d/init.d/bluetooth.new"
+    _lr --missing-only >/dev/null
+    [ ! -e "$_B/new/etc/ssh/sshd_config.new" ] || _p="$_p;a file seen and merged was offered a third time"
+    # --make-dirs: one level, root's, never under /boot
+    _o="$(_lr --missing-only --make-dirs)"
+    grep -qx key "$_B/new/etc/sysconfig/wpa_supplicant/home.conf" 2>/dev/null \
+        || _p="$_p;--make-dirs did not make the directory no package makes"
+    [ "$(stat -c '%a %u' "$_B/new/etc/sysconfig/wpa_supplicant" 2>/dev/null)" = "755 0" ] \
+        || _p="$_p;the made directory is not root's 755"
+    [ "$(stat -c %a "$_B/new/etc/sysconfig/wpa_supplicant/home.conf" 2>/dev/null)" = 600 ] \
+        || _p="$_p;a Wi-Fi key is not 600"
+    [ ! -e "$_B/new/boot/efi/EFI" ] || _p="$_p;--make-dirs made a directory under /boot (an ESP that is not mounted)"
+    printf '%s' "$_o" | grep -q 'no package makes them' || _p="$_p;the made directories are not reported"
+    # no record (an archive restored by 1.3.6): the old rule
+    rm -rf "$_B/new/var/lib/lfs-backup"; echo "edited" > "$_B/new/etc/ssh/sshd_config"
+    _lr --missing-only >/dev/null
+    [ ! -e "$_B/new/etc/ssh/sshd_config.new" ] || _p="$_p;without a record --missing-only offered every difference"
+    rm -rf "$_B"
+fi
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "lfs-backup offers what waited for its directory, and makes the directories no package makes"
+fi
+
+# ---- the backup takes your cron jobs, the sway folder, the boot scripts -- #
+# (1.14.483) gitsync in /etc/cron.daily and ~/.config/sway/backgroundImg.jpg
+# were left behind; the boot scripts were not carried at all.  And the
+# host's backup.conf never got new entries: `make install` kept every
+# installed copy, edited or not.
+_p=""
+_bc="$(dirname "$LFS_TOOL")/backup.conf"
+for _w in '/etc/cron.daily/*' '/etc/cron.weekly/*' '/etc/cron.hourly/*' '/etc/cron.monthly/*' \
+          '~/.config/sway' '/etc/rc.d/init.d/*'; do
+    grep -qxF -- "$_w" "$_bc" || _p="$_p;backup.conf does not carry $_w"
+done
+awk '/^\[/ { s = $0 } $0 == "/etc/rc.d/init.d/*" { print s }' "$_bc" | grep -qx '\[system:init\]' \
+    || _p="$_p;the boot scripts are not their own [system:init] section (setup-system restores it after the build)"
+grep -qxF '/etc/rc.d/init.d/power-perms' "$_bc" && _p="$_p;power-perms is named twice (it is in init.d/*)"
+_D="$T/mk483"; rm -rf "$_D"; mkdir -p "$_D/etc/pkgusr"
+sed 's/^\(# AI-modified: .*(\)[0-9.]*)/\11.14.400)/' "$_bc" > "$_D/etc/pkgusr/backup.conf"; echo '# mine' >> "$_D/etc/pkgusr/backup.conf"
+( cd "$(dirname "$LFS_TOOL")" && make -s install DESTDIR="$_D" >/dev/null 2>&1 )
+cmp -s "$_bc" "$_D/etc/pkgusr/backup.conf" && grep -qx '# mine' "$_D/etc/pkgusr/backup.conf.bak" 2>/dev/null \
+    || _p="$_p;an older backup.conf is not updated (with the old one kept as .bak)"
+( cd "$(dirname "$LFS_TOOL")" && make -s install DESTDIR="$_D" >/dev/null 2>&1 )
+cmp -s "$_bc" "$_D/etc/pkgusr/backup.conf" && [ ! -e "$_D/etc/pkgusr/backup.conf.new" ] \
+    || _p="$_p;an unedited backup.conf is not kept current"
+echo '# edited' >> "$_D/etc/pkgusr/backup.conf"
+( cd "$(dirname "$LFS_TOOL")" && make -s install DESTDIR="$_D" >/dev/null 2>&1 )
+grep -qx '# edited' "$_D/etc/pkgusr/backup.conf" && [ -f "$_D/etc/pkgusr/backup.conf.new" ] \
+    || _p="$_p;an edited backup.conf was replaced"
+rm -rf "$_D"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "the backup carries cron jobs, the sway folder and the boot scripts; an unedited list stays current"
+fi
+
+# ---- setup-system: boot scripts and new directories after a clean 7  (1.14.483)
+# Restored in step 3, a boot script would be root's before blfs-bootscripts
+# installs it; --make-dirs before the build would make a package's directory.
+_p=""
+if [ "$(id -u)" = 0 ]; then
+    _S="$T/ss483"; rm -rf "$_S"; mkdir -p "$_S/state/progress" "$_S/state/scripts" "$_S/etc/pkgusr" "$_S/bin"
+    printf 'a\nb\n' > "$_S/state/progress/steporder"
+    printf 'a\nb\ninit-accounts\n' > "$_S/state/progress/steps-built"
+    printf 'root:$6$x:1::::::\n' > "$_S/etc/shadow"
+    printf 'main_user=root\n' > "$_S/etc/pkgusr/packagemanager.conf"
+    : > "$_S/a.tgz"; touch "$_S/k-done" "$_S/boot-done"
+    cat > "$_S/bin/packagemanager" <<'STUB'
+#!/bin/bash
+d="$(dirname "$0")/.."
+case "$*" in
+    bootstrap) for i in 1 2 3 4 5 6; do echo "  ok  $i. x"; done ;;
+    "stack system --run --yes -k") exit "$(cat "$d/stack-rc")" ;;
+esac
+STUB
+    printf '#!/bin/bash\n[ "$1" = verify ]\n' > "$_S/bin/lfs-kernel"
+    printf '#!/bin/bash\necho "backup $1 ${*:3}" >> "$(dirname "$0")/../log"\n' > "$_S/bin/lfs-backup"
+    chmod +x "$_S/bin/"*
+    mkdir -p "$_S/state/progress"; date > "$_S/state/progress/setup-system.kernel"
+    _ssr() { PATH="$_S/bin:$PATH" LFS_PKGUSR_DIR="$_S/state" LFS_ETC="$_S/etc" LFS_PKGUSR_ETC="$_S/etc/pkgusr" \
+             bash "$(dirname "$LFS_TOOL")/lfs-helper" setup-system "$_S/a.tgz" --run < /dev/null 2>&1; }
+    echo 1 > "$_S/stack-rc"; _o="$(_ssr)"
+    _l="$(cat "$_S/log")"
+    printf '%s\n' "$_l" | grep -qx 'backup restore --run --skip init' \
+        || _p="$_p;step 3 restores the boot scripts before the packages: $(printf '%s' "$_l" | head -1)"
+    printf '%s\n' "$_l" | grep -qx 'backup restore --run --missing-only --skip init' \
+        || _p="$_p;after a failed 7, step 8 does not keep the boot scripts back: $(printf '%s' "$_l" | tail -1)"
+    printf '%s\n' "$_l" | grep -q -- '--make-dirs' && _p="$_p;--make-dirs ran after a failed step 7"
+    printf '%s' "$_o" | grep -q 'wait for a clean step 7' || _p="$_p;step 8 does not say what waits"
+    : > "$_S/log"; echo 0 > "$_S/stack-rc"; _ssr >/dev/null
+    grep -qx 'backup restore --run --missing-only --make-dirs' "$_S/log" \
+        || _p="$_p;after a clean 7, step 8 does not take the boot scripts and make the directories: $(tail -1 "$_S/log")"
+    grep -n '_ss_merge' "$(dirname "$LFS_TOOL")/lfs-helper" | awk -F: '$1 > 0' | wc -l | grep -qv '^[012]$' \
+        || _p="$_p;step 8 does not merge what it offered"
+    rm -rf "$_S"
+fi
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "setup-system restores the boot scripts and makes new directories only after a clean build"
+fi
+
+# ---- bluetooth, sshd and Wi-Fi do not start at boot  (1.14.483) ----------- #
+# "i dont want bluetooth nor wifi nor ssh by default enabled".  The scripts
+# stay installed (your own script starts them); their start links go, and
+# net-wifi writes ONBOOT="no".  A conf from before the setting must not
+# switch anything back on.
+_p=""
+_bs="$(dirname "$LFS_TOOL")/stacks/bootscripts.sh"
+_bf="$(dirname "$LFS_TOOL")/stacks/bootscripts.conf"
+for _n in bluez openssh; do
+    awk -F'|' -v n="$_n" '{ gsub(/[[:space:]]/, "", $1); gsub(/[[:space:]]/, "", $5) } $1 == n && $5 == "no" { f = 1 } END { exit !f }' "$_bf" \
+        || _p="$_p;bootscripts.conf does not keep $_n from starting at boot"
+done
+awk -F'|' '{ gsub(/[[:space:]]/, "", $1); gsub(/[[:space:]]/, "", $5) } $1 == "dbus" && $5 == "yes" { f = 1 } END { exit !f }' "$_bf" \
+    || _p="$_p;dbus no longer starts at boot"
+_R="$T/bs483"; rm -rf "$_R"; mkdir -p "$_R/src" "$_R/rc.d/init.d" "$_R/rc.d/rc0.d" "$_R/rc.d/rc3.d" "$_R/rc.d/rc5.d"
+: > "$_R/src/Makefile"
+for _s in bluetooth dbus fcron; do
+    echo x > "$_R/rc.d/init.d/$_s"
+    ln -s ../init.d/$_s "$_R/rc.d/rc3.d/S30$_s"; ln -s ../init.d/$_s "$_R/rc.d/rc5.d/S30$_s"
+    ln -s ../init.d/$_s "$_R/rc.d/rc0.d/K30$_s"
+done
+cat > "$_R/conf" <<EOF
+package | proof | targets | creates | boot
+bt      | -     | install-bluetooth | $_R/rc.d/init.d/bluetooth | no
+db      | -     | install-dbus      | $_R/rc.d/init.d/dbus      | yes
+fc      | -     | install-fcron     | $_R/rc.d/init.d/fcron
+EOF
+_bsr() { BOOTSCRIPTS_CONF="$_R/conf" BOOTSCRIPTS_SRC="$_R/src" BOOTSCRIPTS_RCD="$_R/rc.d" BOOTSCRIPTS_IFCONFIG=no \
+         BOOTSCRIPTS_SVC_STATE="$_R/svc" bash "$_bs" "$@" 2>&1; }
+_bsr --check >/dev/null && _p="$_p;--check passes while bluetooth still has start links"
+_o="$(_bsr)"
+ls "$_R"/rc.d/rc?.d/S*bluetooth >/dev/null 2>&1 && _p="$_p;bluetooth's start links are still there"
+[ -f "$_R/rc.d/init.d/bluetooth" ] || _p="$_p;the bluetooth script itself was removed (your script starts it)"
+[ -L "$_R/rc.d/rc0.d/K30bluetooth" ] || _p="$_p;a stop link was removed"
+# the record `packagemanager service bluetooth enable` reads
+[ "$(sort "$_R/svc/bluetooth.links" 2>/dev/null | tr '\n' ' ')" = "$_R/rc.d/rc3.d/S30bluetooth $_R/rc.d/rc5.d/S30bluetooth " ] \
+    || _p="$_p;the removed links are not recorded for packagemanager service enable"
+grep -q 'SVC_STATE_DIR = "/var/lib/pkgusr/services"' "$pm_src" \
+    && grep -q 'BOOTSCRIPTS_SVC_STATE:-/var/lib/pkgusr/services' "$_bs" \
+    || _p="$_p;bootscripts.sh and packagemanager service keep the link record in different places"
+[ -L "$_R/rc.d/rc3.d/S30dbus" ] || _p="$_p;a boot=yes service lost its start link"
+[ -L "$_R/rc.d/rc3.d/S30fcron" ] || _p="$_p;a line without the boot column was taken as no"
+_bsr --check >/dev/null || _p="$_p;--check still fails after the links went"
+printf '%s' "$_o" | grep -q 'not started at boot' || _p="$_p;the step does not say what does not start at boot"
+grep -q 'bootscripts.sh" --check' "$(dirname "$LFS_TOOL")/stacks/services.stack" \
+    || _p="$_p;the stack does not re-run the step when a start link comes back"
+# net-wifi: ONBOOT from the conf, default no; ours follows, yours is left
+_nw="$(dirname "$LFS_TOOL")/stacks/net-wifi.sh"
+grep -qx 'ONBOOT=no' "$(dirname "$LFS_TOOL")/stacks/net-wifi.conf" || _p="$_p;net-wifi.conf does not say ONBOOT=no"
+_W="$_R/nw"; mkdir -p "$_W/sys/wlp1s0/wireless" "$_W/sys/wlp2s0/wireless" "$_W/sysconf" "$_W/udev"
+printf 'ONBOOT="yes"\nIFACE="wlp2s0"\nSERVICE="wpa"\n' > "$_W/sysconf/ifconfig.wlp2s0"
+_nwr() { NET_WIFI_CONF="$_W/conf" NET_WIFI_SYSCONF="$_W/sysconf" NET_WIFI_SYSFS="$_W/sys" NET_WIFI_UDEVDIR="$_W/udev" \
+         bash "$_nw" 2>&1; }
+printf 'WRITE=yes\n' > "$_W/conf"; _nwr >/dev/null
+grep -qx 'ONBOOT="no"' "$_W/sysconf/ifconfig.wlp1s0" 2>/dev/null \
+    || _p="$_p;a net-wifi.conf without ONBOOT brings Wi-Fi up at boot"
+printf 'WRITE=yes\nONBOOT=yes\n' > "$_W/conf"; _nwr >/dev/null
+grep -qx 'ONBOOT="yes"' "$_W/sysconf/ifconfig.wlp1s0" || _p="$_p;a file net-wifi wrote does not follow ONBOOT"
+printf 'WRITE=yes\nONBOOT=no\n' > "$_W/conf"; _o="$(_nwr)"
+grep -qx 'ONBOOT="no"' "$_W/sysconf/ifconfig.wlp1s0" || _p="$_p;ONBOOT=no is not applied to net-wifi's own file"
+grep -qx 'ONBOOT="yes"' "$_W/sysconf/ifconfig.wlp2s0" || _p="$_p;net-wifi edited a file of yours"
+printf '%s' "$_o" | grep -q 'ifup wlp1s0' || _p="$_p;it does not say how to bring Wi-Fi up by hand"
+rm -rf "$_R"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "bluetooth and sshd are installed without start links, Wi-Fi with ONBOOT=no"
+fi
+
+# ---- odd tags are not releases; the stack before the verb  (1.14.492) ----- #
+# The first real `stack update system`: libsrtp v2.6.0 -> cvsImport27Mar2013,
+# bash-completion 2.18.0 -> 20060301-alt06, xxhash v0.8.3 -> r42 -- by their
+# raw numbers, newer.  And `stack system update` was refused.
+_p=""
+_oo="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" 2>&1 <<'PYOT'
+import sys, types, argparse
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+L = lambda t, p=None: m._latest_tag("x%d" % id(t), p, tags=t)
+print("BC", L(["2.18.0", "2.17.0", "20060301-alt06"]))
+print("XX", L(["v0.8.3", "v0.8.2", "r42", "r41"]))
+print("SRTP", L(["v2.6.0", "v2.5.0", "cvsImport27Mar2013", "v3.0.0-rc1"]))
+print("LMS", L(["V3-6-2", "V3-6-1"]))
+print("DH", L(["v10.5.2", "dhcpcd-9.4.1", "dhcpcd-9.5.0"]))
+seen = []
+m._stack_update = lambda n, p, a: seen.append(n) or 0
+m._find_stack_file = lambda n: "/x/%s.stack" % n if n == "system" else None
+a = m._build_parser().parse_args(["stack", "system", "update"])
+print("ORDER", m.cmd_stack(a), seen)
+PYOT
+)"
+for _w in 'BC 2.18.0' 'XX v0.8.3' 'SRTP v2.6.0' 'LMS V3-6-2' 'DH v10.5.2' "ORDER 0 ['system']"; do
+    printf '%s\n' "$_oo" | grep -qxF "$_w" || _p="$_p;expected '$_w': $(printf '%s' "$_oo" | grep -m1 -E "^${_w%% *} |Error")"
+done
+grep -q 'and (_dotted(t) or not _dotted(ref))\]' "$pm_src" || _p="$_p;an undotted tag still counts as newer than a dotted release"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "odd undotted tags are not newer releases; stack <name> <verb> works too"
+fi
+
+# ---- the build book goes into the tree; the compared book is named  (1.14.492)
+# "LFS core: 30 newer in the book it was built from" -- inside the tree the
+# build book (13.1-sysv, made by lfs-sysvbook) was in the config, not in the
+# store, and lfs update compared with the development book without a word.
+_p=""
+_lb="$(dirname "$LFS_TOOL")/lfs"
+_S="$T/bb492"; rm -rf "$_S"; mkdir -p "$_S/store/books" "$_S/tree"
+for _f in LFS-BOOK-13.1-sysv-NOCHUNKS.html wget-list-13.1-sysv.txt md5sums-13.1-sysv.txt; do echo x > "$_S/store/books/$_f"; done
+printf '{"build_book": "13.1-sysv", "default": "development"}\n' > "$_S/store/config.json"
+_co="$(LFS_STORE="$_S/store" python3 - "$_lb" "$_S/tree" 2>&1 <<'PYBB'
+import sys, types
+m = types.ModuleType("lfsmod"); m.__file__ = sys.argv[1]
+src = open(sys.argv[1]).read().replace('if __name__ == "__main__":', 'if False:')
+exec(compile(src, sys.argv[1], "exec"), m.__dict__)
+print("ADDED", m._copy_build_book(sys.argv[2], quiet=True))
+print("AGAIN", m._copy_build_book(sys.argv[2], quiet=True))
+PYBB
+)"
+printf '%s\n' "$_co" | grep -qxF "ADDED ['LFS-BOOK-13.1-sysv-NOCHUNKS.html', 'wget-list-13.1-sysv.txt', 'md5sums-13.1-sysv.txt']" \
+    || _p="$_p;the build book is not copied into the tree: $(printf '%s' "$_co" | grep -m1 -E 'ADDED|Error')"
+printf '%s\n' "$_co" | grep -qxF "AGAIN []" || _p="$_p;a book the tree has is copied again"
+[ -f "$_S/tree/usr/share/lfs/books/LFS-BOOK-13.1-sysv-NOCHUNKS.html" ] || _p="$_p;the book is not in the tree's own store"
+rm -rf "$_S"
+grep -q '_copy_build_book(lfs, quiet=quiet)' "$_lb" || _p="$_p;the chroot refresh does not bring the build book"
+grep -q 'sys.stderr.write("compared-with: %s' "$_lb" || _p="$_p;lfs update --porcelain does not say which book it compared with"
+_lo="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" 2>&1 <<'PYLC'
+import sys, types, subprocess
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+m.shutil.which = lambda n: "/usr/bin/lfs"
+m.subprocess.run = lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="zlib\tZlib-1.3.2\tZlib-1.4\n",
+    stderr="compared-with: development (NOT the build book 13.1-sysv: it is not in /usr/share/lfs/books)\n")
+print(m._lfs_core_line())
+PYLC
+)"
+case "$_lo" in *"LFS core: 1 newer in development (NOT the build book 13.1-sysv"*) ;;
+    *) _p="$_p;the LFS core line does not name the book lfs compared with: $_lo" ;; esac
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "the build book is copied into the tree, and the LFS core line names the book it compared with"
+fi
+
+# ---- one update report; the LFS core against its own book  (1.14.491) ---- #
+# "seems like at one point we say nothing is there to update, but at the
+# other point we say there is something ... isnt the stable book stable?"
+# The stack report printed releases, then "Nothing to update from the BLFS
+# book", git, seventy "already current" lines, and lfs's report against the
+# DEVELOPMENT book with every BLFS package under "blfs update".
+_p=""
+_uo="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$T" 2>&1 <<'PYUP'
+import sys, types, os, argparse
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+rows = [["book", "foo", "1.0", "1.0", "13.1-systemd", "current"],
+        ["book", "bar", "2.0", "2.0", "13.1-systemd", "current"],
+        ["tar", "yt-dlp", "2026.08.19", "2026.11.23", "GitHub latest", "update available"],
+        ["tar", "openvpn", "v2.7.9", "v2.7.9", "GitHub latest", "current"],
+        ["tar", "dmidecode", "3.7", "3.7", "tarball", "installed"],
+        ["git", "seatd", "0.9.1", "0.9.3", "git latest", "update available"],
+        ["git", "vcam", "-", "HEAD", "git", "not installed"],
+        ["cfg", "cc", "", "", "script", "done"]]
+m._stack_rows = lambda path, remote: ([None] * len(rows), rows)
+m._lfs_core_line = lambda: "LFS core: current with the book it was built from"
+called = []
+m.cmd_update = lambda a: called.append((a.packages, a.run, a.yes)) or 0
+for run in (False, True):
+    print("=== RUN", run)
+    print("RC", m._stack_update("system", "/x", argparse.Namespace(run=run, yes=True, select=False)))
+print("CALLED", called)
+# a tarball built before it followed: the release from the URL it downloaded
+m._installed_var = lambda n, v: "" if v == "tar_tag" else "https://github.com/OpenVPN/openvpn/releases/download/v2.7.9/openvpn-2.7.9.tar.gz"
+print("REL", m._installed_release("openvpn"), m._same_release("v2.7.9", "2.7.9"), m._same_release("v2.7.9", "v2.8.0"))
+m._installed_var = lambda n, v: "" if v == "tar_tag" else "https://github.com/cisco/openh264/archive/refs/tags/v2.6.0.tar.gz"
+print("ARCH", m._installed_release("openh264"))
+PYUP
+)"
+_dry="$(printf '%s\n' "$_uo" | sed -n '/^=== RUN False/,/^=== RUN True/p')"
+printf '%s\n' "$_dry" | grep -qE '^  tar +yt-dlp +2026\.08\.19 +2026\.11\.23 +GitHub latest +update available$' \
+    || _p="$_p;the update table does not show a release with a newer version: $(printf '%s' "$_uo" | grep -m1 -E 'Error|error')"
+printf '%s\n' "$_dry" | grep -qE '^  git +seatd ' || _p="$_p;a git package with a newer release is not in the update table"
+printf '%s\n' "$_dry" | grep -qE '^  (book|tar|cfg) +(foo|bar|openvpn|dmidecode|cc) ' \
+    && _p="$_p;the update table lists what is current"
+printf '%s\n' "$_dry" | grep -q '2 update(s): 1 git, 1 releases' || _p="$_p;the summary does not count the updates"
+printf '%s\n' "$_dry" | grep -q 'current: 2 with the book (13.1-systemd), 1 git/releases at their newest' \
+    || _p="$_p;the summary does not say what is current, and with which book"
+printf '%s\n' "$_dry" | grep -q 'fixed version, no release list to ask: dmidecode' || _p="$_p;pinned tarballs are not named"
+printf '%s\n' "$_dry" | grep -q 'LFS core: current with the book it was built from' || _p="$_p;the LFS core is not summed up in one line"
+printf '%s\n' "$_dry" | grep -qiE 'nothing to update|already current|blfs update' && _p="$_p;the report still contradicts itself"
+printf '%s\n' "$_uo" | grep -qxF "CALLED [(['yt-dlp', 'seatd'], True, True)]" || _p="$_p;--run does not update exactly the listed packages"
+printf '%s\n' "$_uo" | grep -qxF 'REL v2.7.9 True False' || _p="$_p;a tarball built before it followed reads as an update"
+printf '%s\n' "$_uo" | grep -qxF 'ARCH v2.6.0' || _p="$_p;a GitHub tag archive's release is not read"
+# lfs update: the book the system was built from
+_lf="$(dirname "$LFS_TOOL")/lfs"
+_slice_py() { python3 - "$1" "$2" <<'PYS'
+import sys, re
+s = open(sys.argv[1]).read(); i = s.index("def %s(" % sys.argv[2]); j = s.find("\ndef ", i + 1)
+print(s[i:j])
+PYS
+}
+_bb="$(_slice_py "$_lf" _built_from_book)"
+_R="$T/bb491"; rm -rf "$_R"; mkdir -p "$_R/usr/src/a" "$_R/usr/src/b" "$_R/usr/src/c"
+printf '1.0\n# from: 13.1-sysv\n' > "$_R/usr/src/a/VERSION"; printf '2.0\n# from: 13.1-sysv\n' > "$_R/usr/src/b/VERSION"
+printf '3.0\n# from: development\n' > "$_R/usr/src/c/VERSION"
+_bo="$(python3 -c "import os
+$_bb
+print(_built_from_book('$_R'))" 2>&1)"
+[ "$_bo" = 13.1-sysv ] || _p="$_p;the book the system was built from is not found from its packages: $_bo"
+rm -rf "$_R"
+_su="$(_slice_py "$_lf" cmd_update)"
+printf '%s' "$_su" | grep -q 'load_config().get("build_book") or _built_from_book(lfs)' \
+    || _p="$_p;lfs update does not compare with the book the system was built from"
+printf '%s' "$_su" | grep -q 'the book this system is built from' || _p="$_p;lfs update does not say which book it compared with"
+grep -q 'out = re.split(r"\\n\\s\*\\n(?=In the BLFS book|In neither book)", out)\[0\]' "$pm_src" \
+    || _p="$_p;packagemanager still relays lfs's 'In the BLFS book -- blfs update ...' list"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "stack update gives one table and one summary; lfs update compares with the build book"
+fi
+
+# ---- nothing pinned: git and release tarballs follow the newest  (1.14.490) #
+# "if possible dont pin git repos so i can easily update them! (or search
+# for most recent stable)".  ref=latest[:glob] and url=...{tag}/{version}:
+# a build takes the newest stable release and records it; update asks again;
+# no stack file is edited.  And `needs=unzip` asked for a package the books
+# no longer have.
+_p=""
+_fo="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$T" 2>&1 <<'PYFO'
+import sys, types, os
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+tags = ["v1.0", "v1.10", "v1.9", "v2.0-rc1", "v2.0.0-beta.1", "prerelease-3.1.0", "release-3.4.20",
+        "release-2.32.10", "preview-3.1.6", "evtest-1.35", "evtest-1.34", "1.11", "1.12-rc2"]
+L = lambda p=None, t=tags: m._latest_tag("x" + str(p) + str(len(t)), p, tags=t)
+print("ALL", L(None, ["v1.0", "v1.10", "v1.9", "v2.0-rc1", "v2.0.0-beta.1"]))
+print("SDL3", L("release-3.*"))
+print("EVTEST", L(None, ["evtest-1.35", "evtest-1.34"]))
+print("SWAY", L("1.1*", ["1.11", "1.12-rc2", "1.10.1"]))
+print("NONE", repr(L("nothing-*")))
+print("FILL", m._tar_fill("https://x/download/{tag}/openvpn-{version}.tar.gz", "v2.7.9"),
+      m._tar_fill("{tag}.tar.gz {version}", "jq-1.8.2"))
+d = os.path.join(sys.argv[2], "fo490"); os.makedirs(d, exist_ok=True)
+e = {"kind": "git", "target": "gg", "opts": {"url": "https://example.org/gg.git", "ref": "latest:v*", "prog": "gg"}}
+m.collector_prefix = lambda: "x_"
+m._latest_tag = lambda link, pattern=None, tags=None: "v2.0" if pattern == "v*" else ""
+s = open(m._stack_git_script(e, d)[0]).read()
+print("GEN", m._script_var(s, "git_ref"), m._script_var(s, "git_follow"))
+m._latest_tag = lambda link, pattern=None, tags=None: ""
+m._installed_var = lambda n, v: "v1.9" if v == "git_ref" else ""
+s = open(m._stack_git_script(e, d)[0]).read()
+print("OFFLINE", m._script_var(s, "git_ref"))
+m._stack_source_map = lambda: {"gg": e}
+print("STALE", m._stack_ref_stale("gg"))
+st = {"name": "gg", "ref": "v1.9", "local": "abc", "kind": "tag", "remote": "", "newer_tags": ["v2.0"], "follow": "latest"}
+print("VIEW", m._git_view_from_state(st, "latest"))
+PYFO
+)"
+for _w in 'ALL v1.10' 'SDL3 release-3.4.20' 'EVTEST evtest-1.35' 'SWAY 1.11' "NONE ''" \
+          'FILL https://x/download/v2.7.9/openvpn-2.7.9.tar.gz jq-1.8.2.tar.gz 1.8.2' \
+          'GEN v2.0 latest:v*' 'OFFLINE v1.9' 'STALE None' \
+          "VIEW ('v1.9', 'v2.0', 'git latest', 'update available')"; do
+    printf '%s\n' "$_fo" | grep -qxF "$_w" || _p="$_p;expected '$_w': $(printf '%s' "$_fo" | grep -m1 -E "^${_w%% *}|Error")"
+done
+# the stacks: no git entry pinned to a release any more (book fallbacks aside)
+_pin="$(awk '/^git[[:space:]]/ { e = 1 } e && /ref=/ { if (match($0, /ref=[^ \\]+/)) print FILENAME ": " substr($0, RSTART, RLENGTH) }
+             !/\\$/ { e = 0 }' "$(dirname "$LFS_TOOL")"/stacks/*.stack | grep -vE 'ref=(latest|main|master)')"
+[ -z "$_pin" ] || _p="$_p;git entries still pinned: $(printf '%s' "$_pin" | tr '\n' ' ')"
+grep -lE 'url=https://github\.com/[^ ]*/(releases/download|archive/refs/tags)/v?[0-9]' "$(dirname "$LFS_TOOL")"/stacks/*.stack \
+    | grep -q . && _p="$_p;a GitHub release tarball is still pinned to a version"
+grep -q 'needs=unzip' "$(dirname "$LFS_TOOL")"/stacks/*.stack && _p="$_p;a stack still needs unzip, which no book has"
+_up="$(sed -n '/^    case "\$pkg" in$/,/^    esac/p' "$(dirname "$LFS_TOOL")/lfs-phases")"
+case "$_up" in *bsdtar*"python3 -m zipfile"*) ;; *) _p="$_p;a zip still needs unzip to unpack" ;; esac
+grep -q 'follows the newest release: %s -> %s' "$pm_src" || _p="$_p;update does not move a following git package to the newest release"
+grep -q 'BUILT BEFORE ITS ENTRY FOLLOWED' "$pm_src" && grep -q 'st\["follow"\] = _se\["opts"\]\["ref"\]' "$pm_src" \
+    || _p="$_p;a package built at an old pin does not follow when its entry says ref=latest"
+grep -q '_ga.packages, _ga.stack, _ga.select = list(_git_now), None, False' "$pm_src" \
+    || _p="$_p;stack update --run does not build the git packages that are behind"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "git entries and release tarballs follow the newest stable release; nothing needs unzip"
+fi
+
+# ---- the manifest filter in batches; fstab's mount points  (1.14.488) ------ #
+# "# tracked 1802 file(s) for 'webkitgtk'" came after a long wait: five
+# forks per file.  And the new system's boot stopped in S40mountfs: the old
+# fstab named mount points the new disk did not have.
+_p=""
+_hl8="$(dirname "$LFS_TOOL")/lfs-helper"
+_df="$(_slice_fn "$_hl8" _drop_other_packages_files)"
+printf '%s\n' "$_df" | grep -q "xargs -d '\\\\n' -r -P" || _p="$_p;the manifest filter does not stat in parallel batches"
+printf '%s\n' "$_df" | sed -n '/^    while IFS= read -r p; do$/,/^    done < "\$tmp\/in"$/p' | grep -qE '\$\((stat|awk|grep|_setid_pkg_for|unprefix_pkg_user)' \
+    && _p="$_p;the manifest filter still forks per file"
+_slice_fn "$_hl8" cmd_build | grep -q "sed -n 's/^0|//p'" || _p="$_p;root's files are still found one stat per file"
+if [ "$(id -u)" = 0 ] && id nobody >/dev/null 2>&1; then
+    _F="$T/df488"; rm -rf "$_F"; mkdir -p "$_F"
+    for _x in mine theirs unknown setid; do echo x > "$_F/$_x"; done
+    chown nobody "$_F/theirs"; chown 4242 "$_F/unknown"
+    ln -s theirs "$_F/link-theirs"; ln -s mine "$_F/link-mine"
+    printf '%s | 4755 | root | - | someone-else\n' "$_F/setid" > "$_F/setid.conf"
+    _kept="$( eval "$_df"; eval "$(_slice_fn "$_hl8" unprefix_pkg_user)"; eval "$(_slice_fn "$_hl8" user_exists)"
+              eval "$(_slice_fn "$_hl8" _setid_conf)"; is_never_claimed() { return 1; }
+              ETC=/etc PKGUSR_PREFIX=p_ SETID_CONF="$_F/setid.conf"
+              printf '%s\n' "$_F"/mine "$_F"/theirs "$_F"/unknown "$_F"/setid "$_F"/link-theirs "$_F"/link-mine "$_F"/gone \
+                  | _drop_other_packages_files root | sort | tr '\n' ' ' )"
+    [ "$_kept" = "$_F/gone $_F/link-mine $_F/mine $_F/unknown " ] \
+        || _p="$_p;the batched filter decides differently: kept $_kept"
+    rm -rf "$_F"
+fi
+# mountpoints.sh
+_mp="$(dirname "$LFS_TOOL")/stacks/mountpoints.sh"
+grep -q 'mountpoints.sh" --check' "$(dirname "$LFS_TOOL")/stacks/services.stack" \
+    || _p="$_p;the services stack does not make fstab's mount points"
+if [ -f "$_mp" ] && [ "$(id -u)" = 0 ]; then
+    _R="$T/mp488"; rm -rf "$_R"; mkdir -p "$_R/home/bob" "$_R/dev/disk/by-uuid"; touch "$_R/dev/disk/by-uuid/aaaa"
+    chown 1700:1700 "$_R/home/bob"
+    printf 'root:x:0:0::/root:/bin/bash\nbob:x:1700:1700::/home/bob:/bin/bash\n' > "$_R/passwd"
+    cat > "$_R/fstab" <<'EOF'
+UUID=aaaa  /             ext4  defaults 1 1
+UUID=aaaa  /home/bob/nas/music  ext4  defaults 0 2
+UUID=aaaa  /media/usb\040stick  ext4  noauto 0 0
+UUID=cccc  /mnt/data     ext4  defaults 0 2
+UUID=aaaa  /mnt/data/sub ext4  defaults 0 2
+/swap/swapfile none swap defaults 0 0
+UUID=aaaa  /swap         btrfs subvol=swap 0 0
+proc       /proc         proc  defaults 0 0
+EOF
+    _mr() { MOUNTPOINTS_FSTAB="$_R/fstab" MOUNTPOINTS_PASSWD="$_R/passwd" MOUNTPOINTS_ROOT="$_R" bash "$_mp" "$@" 2>&1; }
+    _mr --check >/dev/null && _p="$_p;--check passes with mount points missing"
+    _o="$(_mr)"
+    [ "$(stat -c '%u:%g %a' "$_R/home/bob/nas" "$_R/home/bob/nas/music" 2>/dev/null | sort -u)" = "1700:1700 755" ] \
+        || _p="$_p;a mount point in a home is not that user's (with the directories on the way)"
+    [ "$(stat -c '%u %a' "$_R/media/usb stick" "$_R/media" 2>/dev/null | sort -u)" = "0 755" ] \
+        || _p="$_p;a mount point outside a home is not root's 755 (or \\040 is not a space)"
+    [ ! -e "$_R/mnt/data/sub" ] || _p="$_p;a mount point inside an unmounted fstab mount was made on the bare directory"
+    [ ! -e "$_R/proc" ] || _p="$_p;a virtual filesystem's mount point was made"
+    printf '%s' "$_o" | grep -q '/mnt/data: UUID=cccc is not here' || _p="$_p;a missing disk is not reported"
+    printf '%s' "$_o" | grep -q 'swap /swap/swapfile: on /swap' || _p="$_p;a swap file swapon -a cannot reach is not reported"
+    grep -q '^UUID=cccc  /mnt/data' "$_R/fstab" || _p="$_p;fstab was edited"
+    # the old system's /swapfile, while this one's is /swap/swapfile (1.14.489)
+    mkdir -p "$_R/etc/rc.d/init.d"; printf '#!/bin/sh\nF=/swap/swapfile\n' > "$_R/etc/rc.d/init.d/swapfile"
+    : > "$_R/swap/swapfile"; printf '/swapfile none swap defaults 0 0\n' >> "$_R/fstab"
+    _o="$(_mr)"
+    printf '%s' "$_o" | grep -q 'swap /swapfile: no such file' || _p="$_p;a swap file that is not there is not reported"
+    printf '%s' "$_o" | grep -qE '/swap/swapfile +none +swap +noauto +0 0' \
+        || _p="$_p;the report does not name the swap line this system needs"
+    _mr --check >/dev/null || _p="$_p;--check still fails after the mount points were made"
+    rm -rf "$_R"
+fi
+# Wi-Fi: the per-interface wpa_supplicant file is carried, as a secret
+grep -qxF '/etc/sysconfig/wpa_supplicant-*.conf' "$(dirname "$LFS_TOOL")/backup.conf" \
+    || _p="$_p;backup.conf does not carry /etc/sysconfig/wpa_supplicant-<iface>.conf"
+( eval "$(grep '^SECRET_RE=' "$(dirname "$LFS_TOOL")/lfs-backup")"
+  printf '%s\n' /etc/sysconfig/wpa_supplicant-wlan0.conf | grep -qE "$SECRET_RE" ) \
+    || _p="$_p;wpa_supplicant-<iface>.conf would come back readable by everyone"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "the manifest filter stats in batches; fstab's mount points are made, the rest reported"
+fi
+
+# ---- one table, one set of words for every list  (1.14.487) -------------- #
+# "i dont like the different list outputs ... list of all stacks, list of
+# the content of a stack (packages and versions and install status/update
+# status)".  stack list, stack show, the plan, list, git-status and
+# --status --full had columns and words of their own ("yes", "done (stack
+# cache)", "branch, up to date", "newer than this book").
+_p=""
+_vo="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$T" 2>&1 <<'PYVW'
+import sys, types, os, argparse
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+d = os.path.join(sys.argv[2], "vw487"); os.makedirs(d, exist_ok=True)
+sf = os.path.join(d, "t.stack")
+open(sf, "w").write("""# t.stack -- a test stack: one of each kind, with a description that
+# goes on in the next comment line.
+# stack-version: 1
+book   foo
+book   bar
+git    gg  url=https://example.org/gg.git  ref=v1  have=/
+tar    tt  url=https://github.com/o/tt/releases/download/v1.0/tt-1.0.tar.gz  pkg=tt-1.0.tar.gz  have=/
+cfg    cc
+""")
+U = {"foo": ("installed", "foo-1.0"), "gg": ("installed", "gg-git"), "tt": ("installed", "tt")}
+m.gather_user = lambda n: types.SimpleNamespace(state=U.get(n, ("not installed",))[0],
+                                               version=(U.get(n, (0, None)) + (None,))[1])
+m.book_versions_all = lambda b=None: {"foo": "foo-1.1", "bar": "bar-2.0"}
+m._book_override = lambda n: None
+m._default_book_file = lambda: "/x/13.1-systemd.html"
+m._book_label = lambda p: "13.1-systemd"
+m._svn_page_version = lambda n: None
+m._stacks_done_all = lambda: {"cfg cc"}
+m._built_here = lambda n: n in ("gg", "tt")
+m._is_git_package = lambda n: n == "gg"
+m._stack_ref_stale = lambda n: False
+m._git_pkg_state = lambda n, remote=True: {"name": n, "ref": "v1", "local": "abcdef0123", "kind": "tag" if remote else "?",
+                                           "remote": "", "newer_tags": ["v2"] if remote else [], "note": ""}
+m._github_latest_tag = lambda o, r: "v1.0"
+for off in (False, True):
+    print("OFFLINE", off)
+    m._stack_show("t", sf, argparse.Namespace(offline=off))
+print("DESC", m._stack_description(sf))
+src = open(sys.argv[1]).read()
+print("PLANHEAD", '_STACK_ROW_FMT % ("KIND", "NAME", "INSTALLED", "AVAILABLE",' in src)
+print("TABLES", src.count('_print_table(("NAME", "INSTALLED", "AVAILABLE", "SOURCE", "STATE")'))
+PYVW
+)"
+_on="$(printf '%s\n' "$_vo" | sed -n '/^OFFLINE False/,/^OFFLINE True/p')"
+_off="$(printf '%s\n' "$_vo" | sed -n '/^OFFLINE True/,/^DESC/p')"
+printf '%s\n' "$_on" | grep -qE '^  KIND +NAME +INSTALLED +AVAILABLE +SOURCE +STATE$' || _p="$_p;stack show has no header row: $(printf '%s' "$_vo" | grep -m1 -E 'Error|error')"
+printf '%s\n' "$_on" | grep -qE '^  book +foo +1\.0 +1\.1 +13\.1-systemd +update available$' || _p="$_p;a book package behind the book is not 'update available'"
+printf '%s\n' "$_on" | grep -qE '^  book +bar +- +2\.0 +13\.1-systemd +not installed$' || _p="$_p;a missing book package is not 'not installed' with the book's version"
+printf '%s\n' "$_on" | grep -qE '^  git +gg +v1 +v2 +git tag +update available$' || _p="$_p;a git package with a newer tag does not say so"
+printf '%s\n' "$_on" | grep -qE '^  tar +tt +v1\.0 +v1\.0 +GitHub +current$' || _p="$_p;a release at the latest tag is not 'current'"
+printf '%s\n' "$_on" | grep -qE '^  cfg +cc +script +done$' || _p="$_p;a done cfg step is not 'done'"
+printf '%s\n' "$_on" | grep -q '5 entries: 1 current, 2 update available, 1 not installed, 1 done' || _p="$_p;the counts are not summed up"
+printf '%s\n' "$_on" | grep -q 'packagemanager stack update t --run' || _p="$_p;it does not say how to update"
+printf '%s\n' "$_off" | grep -qE '^  git +gg +v1 +- +git +installed$' || _p="$_p;offline, a git package claims to know what is newest"
+printf '%s\n' "$_off" | grep -q 'offline: git and release versions were not asked for' || _p="$_p;offline is not said"
+printf '%s\n' "$_vo" | grep -qx 'DESC a test stack: one of each kind, with a description that goes on in the next comment line.' \
+    || _p="$_p;a stack's description stops at the end of its first line"
+printf '%s\n' "$_vo" | grep -qx 'PLANHEAD True' || _p="$_p;the plan's columns are not the ones stack show has"
+printf '%s\n' "$_vo" | grep -qx 'TABLES 2' || _p="$_p;list and git-status do not use stack show's table"
+grep -vE '^\s*#' "$pm_src" | grep -qE '"done \(stack cache\)" if|"newer than this book"' \
+    && _p="$_p;the plan still prints words the other lists do not use"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "stack list, stack show, the plan, list and git-status share one table and one set of words"
+fi
+
+# ---- dhcpcd from git: the newer books dropped it  (1.14.486) -------------- #
+# "ERROR: 'dhcpcd' not found" in `stack system --status`: the development
+# book has no dhcpcd page any more.  Upstream's repository at a release tag,
+# with the last book's configure line.
+_p=""
+_dg="$T/dh486"; rm -rf "$_dg"; mkdir -p "$_dg"
+_do="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$(realpath "$(dirname "$LFS_TOOL")")/stacks/network.stack" "$_dg" 2>&1 <<'PYDH'
+import sys, types
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+m.collector_prefix = lambda: "x_"
+es = [x for x in m._parse_stack_file(sys.argv[2]) if x["target"] == "dhcpcd"]
+print("N", len(es))
+e = es[0]
+print("KIND", e["kind"], e["opts"].get("url"), e["opts"].get("ref"), e["opts"].get("have"))
+# no network in a test: the newest release is given (1.14.490)
+m._tar_latest = lambda o: "1.32.0"; m._latest_tag = lambda l, p=None, tags=None: "v10.5.2"
+r = m._stack_git_script(e, sys.argv[3])
+print("SCRIPT", r[0] if isinstance(r, tuple) else r)
+PYDH
+)"
+printf '%s\n' "$_do" | grep -qx 'N 1' || _p="$_p;network.stack does not have exactly one dhcpcd entry: $(printf '%s' "$_do" | head -1)"
+printf '%s\n' "$_do" | grep -qE '^KIND git https://github.com/NetworkConfiguration/dhcpcd.git (latest|v[0-9]+\.[0-9.]+) /usr/sbin/dhcpcd$' \
+    || _p="$_p;dhcpcd is not built from its git repository at a release tag: $(printf '%s' "$_do" | grep -m1 -E 'KIND|Error')"
+_ds="$(printf '%s' "$_do" | sed -n 's/^SCRIPT //p')"
+if [ -f "$_ds" ] && bash -n "$_ds" 2>/dev/null; then
+    for _o in --sysconfdir=/etc --libexecdir=/usr/lib/dhcpcd --dbdir=/var/lib/dhcpcd --runstatedir=/run --disable-privsep; do
+        grep -q -- "$_o" "$_ds" || _p="$_p;the build lost the book's $_o"
+    done
+else
+    _p="$_p;the generated dhcpcd script is missing or does not parse"
+fi
+grep -qE '^book +dhcpcd' "$(dirname "$LFS_TOOL")"/stacks/*.stack && _p="$_p;a stack still asks the book for dhcpcd"
+rm -rf "$_dg"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "dhcpcd builds from its git repository at a release tag, with the book's options"
+fi
+
+# ---- stack verbs: list, show, status, build, update  (1.14.485) ----------- #
+# "i need a command to update a stack and list all stacks".  Both existed
+# (`stack` alone, `update --stack`), where nobody looked.  And update
+# --stack found a stack only in /etc/pkgusr/stacks, `stack` beside the tool.
+_p=""
+_so="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" 2>&1 <<'PYSV'
+import sys, types, argparse
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+P = m._build_parser()
+def ns(*a): return P.parse_args(["stack"] + list(a))
+seen = []
+m.cmd_update = lambda a: seen.append((a.stack, a.run, a.yes, a.select, a.packages)) or None
+# (1.14.491: stack update has its own report, which hands names to update)
+m._stack_update = lambda n, p, a: seen.append((n, a.run, a.yes, a.select)) or 0
+m._list_stacks = lambda: seen.append("LIST") or 0
+orig = m.cmd_stack
+m.cmd_stack = lambda a: seen.append(("STACK", a.name, a.status, a.run)) or None
+a = ns("update", "vision", "--run", "--yes", "--select"); print("UPD", m._stack_verb(a), seen[-1])
+a = ns("list"); print("LIST", m._stack_verb(a), seen[-1])
+a = ns("status", "vision"); print("STATUS", m._stack_verb(a), seen[-1])
+a = ns("build", "vision", "--run"); print("BUILD", m._stack_verb(a), seen[-1])
+a = ns("status"); print("NONAME", m._stack_verb(a))
+m.cmd_stack = orig
+a = ns("sway", "vision"); print("TWO", m.cmd_stack(a))
+f = m._find_stack_file; m._find_stack_file = lambda n: "/x/list.stack" if n == "list" else f(n)
+a = ns("list"); print("FILEWINS", m._stack_verb(a))
+m._find_stack_file = f
+t = m._stack_targets("vision"); print("TARGETS", t)
+PYSV
+)"
+printf '%s\n' "$_so" | grep -qxF "UPD 0 ('vision', True, True, True)" \
+    || _p="$_p;stack update <name> does not run update --stack <name> with --run/--yes/--select: $(printf '%s' "$_so" | grep -m1 -E 'UPD|Error')"
+printf '%s\n' "$_so" | grep -qx "LIST 0 LIST" || _p="$_p;stack list does not list the stacks"
+printf '%s\n' "$_so" | grep -qx "STATUS 0 ('STACK', 'vision', True, False)" || _p="$_p;stack status <name> is not --status"
+printf '%s\n' "$_so" | grep -qx "BUILD 0 ('STACK', 'vision', False, True)" || _p="$_p;stack build <name> --run does not build"
+printf '%s\n' "$_so" | grep -qx "NONAME 2" || _p="$_p;a verb without a stack does not ask which"
+printf '%s\n' "$_so" | grep -qx "TWO 2" || _p="$_p;two stack names are not refused"
+printf '%s\n' "$_so" | grep -qx "FILEWINS None" || _p="$_p;a stack file called like a verb is taken as the verb"
+printf '%s\n' "$_so" | grep -qx "TARGETS \['opencv', 'onnxruntime', 'vcam'\]" \
+    || _p="$_p;update --stack does not find a stack where stack does: $(printf '%s' "$_so" | grep -m1 TARGETS)"
+grep -q 'stack update <name> --run' "$pm_src" || _p="$_p;the stack list does not say how to update one"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "stack list / show / status / build / update <name> do what their names say"
+fi
+
+# ---- onnxruntime: the newest from NuGet, without a pin  (1.14.484, .490) --- #
+# "it would be best if we could easily pick the newest" -- and then "dont
+# pin".  The url carries {version}; a build asks NuGet's index for the
+# newest STABLE version (1.28.0-rc.1 is not one), `update` compares it with
+# what was built and rebuilds.  The stack file is never edited.
+_p=""
+_ng="$T/ng484"; rm -rf "$_ng"; mkdir -p "$_ng"
+_vs="$(realpath "$(dirname "$LFS_TOOL")")/stacks/vision.stack"
+grep -q 'microsoft.ml.onnxruntime/{version}/microsoft.ml.onnxruntime.{version}.nupkg' "$_vs" \
+    || _p="$_p;onnxruntime's url is pinned to a version"
+awk '/^tar +onnxruntime/,/expect=/' "$_vs" > "$_ng/v.stack"
+cp "$_ng/v.stack" "$_ng/v.orig"
+_no="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$_ng" 2>&1 <<'PYNG'
+import sys, types, io, json, os, argparse
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+d = sys.argv[2]; sf = os.path.join(d, "v.stack")
+import urllib.request
+class R(io.BytesIO):
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+asked = []
+def fake_open(req, timeout=None):
+    asked.append(req.full_url)
+    return R(json.dumps({"versions": ["1.9.0", "1.10.0", "1.11.0-rc.1"]}).encode())
+urllib.request.urlopen = fake_open
+print("LATEST", m._nuget_latest_version("Microsoft.ML.OnnxRuntime"), asked[0])
+m._nuget_latest_version = lambda pid: "1.99.0"
+m._installed_var = lambda n, v: "1.32.0" if v == "tar_tag" else ""
+m._stack_git_entry = lambda n, with_file=False: (
+    [e for e in m._parse_stack_file(sf) if e["target"] == n][0], sf)
+m.gather_user = lambda n: types.SimpleNamespace(version="onnxruntime-1.32.0", state="installed")
+m.apply_machine_opts = lambda *a, **k: None
+built = []
+m.install_local = lambda name, script, *a, **k: built.append(open(script).read())
+for run in (False, True):
+    ns = argparse.Namespace(packages=["onnxruntime"], run=run, yes=True, test=False, clean=False)
+    m._update_tar_packages(ns)
+    print("RUN", run, "BUILT", len(built))
+s = built[0] if built else ""
+print("URL", m._script_var(s, "link")); print("PKG", m._script_var(s, "pkg")); print("TAG", m._script_var(s, "tar_tag"))
+m._installed_var = lambda n, v: "1.99.0"
+m._update_tar_packages(argparse.Namespace(packages=["onnxruntime"], run=True, yes=True, test=False, clean=False))
+print("AGAIN", len(built))
+PYNG
+)"
+case "$_no" in *"LATEST 1.10.0 https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/index.json"*) ;;
+    *) _p="$_p;NuGet's newest stable version is not what is picked: $(printf '%s' "$_no" | grep -m1 -E 'LATEST|Error|error')" ;; esac
+printf '%s\n' "$_no" | grep -qx 'RUN False BUILT 0' || _p="$_p;without --run, update built something"
+printf '%s\n' "$_no" | grep -qx 'RUN True BUILT 1' || _p="$_p;update --run did not build the newest release"
+printf '%s\n' "$_no" | grep -qx 'URL https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.99.0/microsoft.ml.onnxruntime.1.99.0.nupkg' \
+    || _p="$_p;the build's URL is not the newest release's: $(printf '%s' "$_no" | grep -m1 URL)"
+printf '%s\n' "$_no" | grep -qx 'PKG microsoft.ml.onnxruntime.1.99.0.zip' || _p="$_p;the build would reuse the old download"
+printf '%s\n' "$_no" | grep -qx 'TAG 1.99.0' || _p="$_p;the build does not record which release it is"
+printf '%s\n' "$_no" | grep -qx 'AGAIN 1' || _p="$_p;update rebuilt a package already at the newest release"
+cmp -s "$_ng/v.stack" "$_ng/v.orig" && [ ! -e "$_ng/v.stack.bak" ] || _p="$_p;update edited the stack file"
+rm -rf "$_ng"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "update onnxruntime takes NuGet's newest stable release, and leaves the stack file alone"
+fi
+
+# ---- onnxruntime from NuGet, the layout vcam expects  (1.14.480) ---------- #
+# Since 2026-11-17 github.com answers 404 / "Repository not found" for
+# microsoft/onnxruntime for everyone (release downloads and 1.14.479's
+# source build alike).  The
+# prebuilt comes from Microsoft's NuGet package instead: a zip with
+# runtimes/linux-x64/native/libonnxruntime.so and the headers.  vcam reads
+# ORT_HOME/include/onnxruntime_c_api.h and ORT_HOME/lib.
+_p=""
+_og="$T/ort480"; rm -rf "$_og"; mkdir -p "$_og"
+_oo="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$(realpath "$(dirname "$LFS_TOOL")")/stacks/vision.stack" "$_og" 2>&1 <<'PYOG'
+import sys, types
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+m.collector_prefix = lambda: "x_"
+e = [x for x in m._parse_stack_file(sys.argv[2]) if x["target"] == "onnxruntime"][0]
+print("KIND", e["kind"], e["opts"].get("pkg"), e["opts"].get("needs"))
+print("URL", e["opts"].get("url"))
+# no network in a test: the newest release is given (1.14.490)
+m._tar_latest = lambda o: "1.32.0"; m._latest_tag = lambda l, p=None, tags=None: "v10.5.2"
+r = m._stack_git_script(e, sys.argv[3])
+print("SCRIPT", r[0] if isinstance(r, tuple) else r)
+PYOG
+)"
+case "$_oo" in *"KIND tar microsoft.ml.onnxruntime."*".zip None"*) ;; *) _p="$_p;onnxruntime is not the NuGet zip (needing nothing to unpack it): $(printf '%s' "$_oo" | head -1)" ;; esac
+case "$_oo" in *"URL https://api.nuget.org/"*) ;; *) _p="$_p;onnxruntime still comes from github.com" ;; esac
+_os="$(printf '%s' "$_oo" | sed -n 's/^SCRIPT //p')"
+if [ -f "$_os" ] && bash -n "$_os" 2>/dev/null; then
+    # the package's shape, and the two phases run against it
+    _ot="$_og/tree"; mkdir -p "$_ot/runtimes/linux-x64/native" "$_ot/runtimes/win-x64/native" "$_ot/build/native/include"
+    echo '//' > "$_ot/build/native/include/onnxruntime_c_api.h"; echo x > "$_ot/runtimes/win-x64/native/onnxruntime.dll"
+    echo 'int f(void){return 1;}' > "$_og/x.c"
+    if cc -shared -fPIC -Wl,-soname,libonnxruntime.so.1 -o "$_ot/runtimes/linux-x64/native/libonnxruntime.so" "$_og/x.c" 2>/dev/null; then
+        _fn="$(sed -n '/^build_pkg() {/,/^configure_pkg() {/p' "$_os" | sed '$d' | sed "s|/opt/onnxruntime|$_og/opt|g")"
+        ( cd "$_ot" && eval "$_fn" && build_pkg && install_pkg ) >/dev/null 2>&1 \
+            || _p="$_p;the NuGet package's phases fail on its own layout"
+        [ -f "$_og/opt/include/onnxruntime_c_api.h" ] || _p="$_p;the headers are not where vcam looks"
+        [ -x "$_og/opt/lib/libonnxruntime.so" ] && [ -L "$_og/opt/lib/libonnxruntime.so.1" ] \
+            || _p="$_p;the library or its SONAME link is missing"
+        [ ! -e "$_og/opt/lib/onnxruntime.dll" ] || _p="$_p;another platform's library was installed"
+    fi
+else
+    _p="$_p;the generated onnxruntime script is missing or does not parse"
+fi
+rm -rf "$_og"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "onnxruntime from NuGet installs the linux-x64 library and headers in the release's layout"
 fi
 
 #@@ SUMMARY @@ -- everything below runs whichever blocks were selected

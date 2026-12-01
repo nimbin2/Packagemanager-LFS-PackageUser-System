@@ -70,7 +70,7 @@ lfs build-system session      # the interview: partition, prefixes, locale, logi
 lfs run                       # everything up to the chroot, then enter it
 lfs-helper build-all          # inside: chapters 7-9
 packagemanager bootstrap --run   # wget, Python modules, BLFS book, certificates
-packagemanager stack            # list the stacks
+packagemanager stack list       # the stacks there are
 packagemanager stack system --run -k  # everything: sway, network, services, apps, tools, diag, dev, vision
 lfs-kernel --run              # the kernel, from /etc/pkgusr/kernel.conf
 ```
@@ -127,6 +127,10 @@ lfs-helper setup-system --run        # accounts, restore, merge, tools, kernel, 
 
 It stops at a failure; run the same command again after fixing it. Done steps
 are skipped. `lfs-helper setup-system -h` lists the steps and the bootloader.
+
+Your boot scripts come back once the whole system has built: your own are
+created, one that differs from the package's is asked about in the merge.
+So do the directories no package makes (`/etc/sysconfig/wpa_supplicant/`).
 
 Swap: `lfs_swap` is a partition (`/dev/nvme0n1p3`), `lfs_swapfile` a size
 (`16G`). No swap partition? `lfs config lfs_swapfile 16G` (or answer the
@@ -226,6 +230,7 @@ anything; it does only what is left.
 ```sh
 packagemanager install <pkg> --recursive --run   # missing deps only; installed ones are left alone
 packagemanager update <pkg> --run
+packagemanager update onnxruntime    # a release (GitHub, NuGet, git tag): the newest; --run builds it
 packagemanager install <gitpkg> --reinstall --clean --run   # git packages: no book lookup
 packagemanager which-package /usr/bin/foo
 blfs order <pkg>                     # build order, dependencies first
@@ -264,9 +269,31 @@ packagemanager rename minibrowser browser --run
 `packagemanager dev` shows per project: installed commit, pushed commit,
 unpushed commits, uncommitted files. Only pushed commits are ever installed.
 
-`packagemanager stack <name>` shows, per entry: installed version, book
-version, which book, and the verdict. `--run` builds only what is **not
-installed**; **update available** is `packagemanager update --stack <name> --run`.
+Stacks:
+
+```sh
+packagemanager stack list                # the stacks: DONE, UPDATES, DESCRIPTION
+packagemanager stack show <name>         # its entries: INSTALLED, AVAILABLE, SOURCE, STATE
+packagemanager stack status <name>       # how far it has got, what is next
+packagemanager stack build <name> --run  # build what is not installed
+packagemanager stack update <name>       # what has a newer version: one table, one summary; --run builds them
+packagemanager list                      # every package, same columns as stack show
+```
+
+`lfs update` compares the LFS packages with the book the system was built
+from -- a stable book does not change, so it finds nothing until you pick a
+newer one (`lfs update --book <version>`).
+
+Nothing is pinned: a git entry follows the newest stable release tag
+(`ref=latest`, or `ref=latest:release-3.*` within one series), a GitHub or
+NuGet download the newest release (`url=.../{tag}/...`). A build takes the
+newest once; `update` takes a newer one; the stack file is never edited.
+
+`show` asks git remotes and release sites (GitHub, NuGet) what is newest;
+`--offline` does not. STATE is one of: current, update available, not
+installed, installed (nothing to compare with), newer than book, not in
+book, done / not run (config steps). `build` never updates; `update` takes
+newer book versions and releases, and says which git packages are behind.
 `--keep-going` (`-k`) goes on past a failed entry and lists every failure at
 the end, so one run shows all problems. On SysV, the plan adds a systemd switch
 the SysV (svn) book's page has and the systemd page lacks, before building.
@@ -375,6 +402,18 @@ per service. `packagemanager stack services --only bootscripts --run` installs
 the ones whose package is here and whose script is not, from the mapping in
 `/etc/pkgusr/stacks/bootscripts.conf`.
 
+Mount points: every one `/etc/fstab` names is made by the services stack
+(`cfg mountpoints`); inside a home it belongs to that user. It also reports
+what would stop the boot: a disk that is not there, a type the kernel lacks,
+a swap file `swapon -a` reaches before it is mounted. Run it alone:
+`packagemanager stack services --only mountpoints --run`.
+
+Not started at boot here: **bluetooth** and **sshd** (`boot` column of
+bootscripts.conf: `no`), and **Wi-Fi** (`ONBOOT=no` in net-wifi.conf). Start
+them yourself: `packagemanager service bluetooth start`, `ifup <iface>`. To
+start one at boot after all, set `yes`, then `packagemanager service <name>
+enable`.
+
 Sound: `/etc/sysconfig/audio` says `AUDIO=alsa` (no server, the default),
 `pipewire` or `pulse` — asked by `lfs build-system session` (`lfs config
 audio`) and written into the built system. pipewire and pulseaudio stay installed for the apps
@@ -421,6 +460,7 @@ Everything is dry-run by default. `--run` applies.
 | `lfs-backup restore <archive> [--skip accounts,ssh] [--run]` | Put them on a new system: creates missing files, writes `.new` for the rest |
 | `lfs-backup plan <archive> [file]` | A restore plan to edit: skip files, or send them elsewhere |
 | `lfs-backup restore <archive> --plan <file> [--run]` | Restore by that plan |
+| `lfs-backup restore <archive> --missing-only [--make-dirs] [--run]` | A later pass: adds what is missing, offers what waited for its directory; `--make-dirs` once the system is built |
 | `lfs-backup merge <archive>` | Go through the `.new` files: diff, keep live, take backup, or edit |
 | `lfs-backup clean <archive> [--run]` | Remove those `.new` files after merging (edited ones are kept) |
 

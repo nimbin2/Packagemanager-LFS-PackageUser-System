@@ -1,6 +1,6 @@
 # network.stack -- wired and wireless networking, for a SysV system.
-# stack-version: 1.14.471
-# AI-modified: Claude Opus 5.5 (1.14.446)
+# stack-version: 1.14.492
+# AI-modified: Claude Opus 5.5 (1.14.490)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -28,7 +28,9 @@ cfg    accounts
 book   libnl                    # netlink, what wpa_supplicant talks to the kernel with
 book   wpa_supplicant           # wpa_supplicant, wpa_cli, wpa_passphrase
 book   wireless_tools           # iwconfig/iwlist, if you want them
-book   iw                       # iw dev / iw dev <if> link / iw reg get -- nl80211, what a Wi-Fi 7 card speaks
+# iw is NOT built: you do not want it (1.14.73).  It came back unnoticed
+# in a later rewrite of this file; avoid.stack now names it, and the suite
+# fails if a stack builds it again.  wpa_supplicant does the work.
 
 book   libmnl                   # minimal netlink library; libnftnl needs it
 
@@ -65,7 +67,22 @@ book   net-tools                # ifconfig, route, netstat
 # no static interface files on purpose and says a DHCP client comes from BLFS
 # afterwards -- and this stack did not have one, so a joined wireless link sat
 # there with no address and `ifup` had no service to hand off to.
-book   dhcpcd                   # the DHCP client; SERVICE=dhcpcd in ifconfig.*
+#
+# FROM GIT (1.14.486).  The newer books dropped dhcpcd's page, so
+# `stack system --status` said "'dhcpcd' not found" and a fresh run had
+# nothing to build it from.  Upstream's repository at the release tag, with
+# the last book's commands (dhcpcd-10.5.2): no privilege separation, its
+# database in /var/lib/dhcpcd, hooks in /usr/lib/dhcpcd.  make install
+# keeps an existing /etc/dhcpcd.conf.  A newer tag: `packagemanager stack
+# update network` names it, `packagemanager git-ref dhcpcd <tag> --run`
+# moves to it.
+git    dhcpcd \
+       url=https://github.com/NetworkConfiguration/dhcpcd.git \
+       ref=latest \
+       have=/usr/sbin/dhcpcd \
+       build="./configure --prefix=/usr --sysconfdir=/etc --libexecdir=/usr/lib/dhcpcd --dbdir=/var/lib/dhcpcd --runstatedir=/run --disable-privsep && make" \
+       install="make install" \
+       expect="command -v dhcpcd >/dev/null"
 
 # openssh lives HERE, not in services.stack and not anywhere near sway: it
 # is networking.  Its bootscript comes from blfs-bootscripts
@@ -95,13 +112,13 @@ book   nmap expect="command -v ncat >/dev/null"
 # for compression (lz4 is LFS).  libcap-ng has no BLFS page either, and its
 # GitHub releases carry no tarball -- so it is a git entry, ahead of openvpn.
 book   lzo
-git    libcap-ng url=https://github.com/stevegrubb/libcap-ng.git ref=v0.9.5 \
+git    libcap-ng url=https://github.com/stevegrubb/libcap-ng.git ref=latest \
        have=/usr/lib/pkgconfig/libcap-ng.pc \
        build="./autogen.sh && ./configure --prefix=/usr --disable-static --without-python3 && make" \
        install="make install"
 tar    openvpn \
-       url=https://github.com/OpenVPN/openvpn/releases/download/v2.7.9/openvpn-2.7.9.tar.gz \
-       pkg=openvpn-2.7.9.tar.gz \
+       url=https://github.com/OpenVPN/openvpn/releases/download/{tag}/openvpn-{version}.tar.gz \
+       pkg=openvpn-{version}.tar.gz \
        prog=openvpn \
        build="./configure --prefix=/usr --sysconfdir=/etc && make" \
        install="make install" \
@@ -111,7 +128,7 @@ tar    openvpn \
 # A plain Makefile in src/; systemd units off, bash completion on.  wg-quick
 # is a bash script: it uses ip (LFS), nft or iptables for its routing rules
 # (above), and resolvconf only if a config has a DNS= line.
-git    wireguard-tools url=https://git.zx2c4.com/wireguard-tools ref=v1.0.20260223 \
+git    wireguard-tools url=https://git.zx2c4.com/wireguard-tools ref=latest \
        prog=wg \
        build="make -C src" \
        install="make -C src PREFIX=/usr WITH_BASHCOMPLETION=yes WITH_WGQUICK=yes WITH_SYSTEMDUNITS=no install" \

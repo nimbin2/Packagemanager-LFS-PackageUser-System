@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.471)
+# AI-modified: Claude Opus 5.5 (1.14.492)
 # lfs-phases -- the shared phase runner sourced by every generated install
 # script.  The script holds what is specific to the package: its variables at
 # the top and its commands in build_pkg / install_pkg / configure_pkg /
@@ -35,7 +35,7 @@
 # scripts are also SOURCED by lfs-helper to read their metadata, and this file
 # comes along -- it must not shadow anything in the sourcing shell.
 
-PKGUSR_LIB_VERSION="1.14.471"
+PKGUSR_LIB_VERSION="1.14.492"
 
 _pp_build_id() {
     local f="${BASH_SOURCE[0]}"
@@ -581,8 +581,14 @@ _pp_unpack() {
     # same-named dir.  --no-same-owner: as root, tar would restore the uids
     # recorded in the archive.
     rm -rf .pkgusr-tmp && mkdir .pkgusr-tmp && cd .pkgusr-tmp || return 1
+    # A ZIP WITHOUT unzip (1.14.490).  The books dropped UnZip, so
+    # `needs=unzip` asked for a package nothing can build.  bsdtar (libarchive,
+    # in the book) reads zip, and python3 (LFS itself) always can.
     case "$pkg" in
-        *.zip) unzip -q ../"$pkg" ;;
+        *.zip) if command -v unzip >/dev/null 2>&1; then unzip -q ../"$pkg"
+               elif command -v bsdtar >/dev/null 2>&1; then bsdtar -xf ../"$pkg"
+               else python3 -m zipfile -e ../"$pkg" .
+               fi ;;
         *)     tar --no-same-owner -xf ../"$pkg" ;;
     esac || { cd ..; rm -rf .pkgusr-tmp; return 1; }
     local n; n="$(ls -A | wc -l)"

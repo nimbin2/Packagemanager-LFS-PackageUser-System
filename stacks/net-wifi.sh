@@ -1,6 +1,6 @@
 #!/bin/bash
 # net-wifi.sh -- REPORT what is still missing to bring a wireless link up.
-# AI-modified: Claude Opus 5.5 (1.14.461)
+# AI-modified: Claude Opus 5.5 (1.14.483)
 # Builds nothing, and writes nothing unless net-wifi.conf asks for it
 # (WRITE=yes, COPY_WPA=yes, USB_RENAME=yes, DISABLE_MISSING=yes -- all off
 # by default).  Every line names a file or a binary and says whether it is
@@ -36,6 +36,11 @@ CONF="${NET_WIFI_CONF:-/etc/pkgusr/stacks/net-wifi.conf}"
 : "${WRITE:=no}"; : "${PREFER:=}"; : "${COPY_WPA:=no}"
 : "${METRIC_PREFERRED:=100}"; : "${METRIC_OTHER:=300}"
 : "${USB_RENAME:=no}"; : "${USB_NAME:=wl-ext}"
+# NOT AT BOOT unless asked (1.14.483): Wi-Fi is started by your own script
+# (`ifup <iface>`).  A net-wifi.conf from before this setting has no line
+# for it, and that must not switch Wi-Fi back on at boot.
+: "${ONBOOT:=no}"
+case "$ONBOOT" in yes|no) ;; *) note "ONBOOT=$ONBOOT in $CONF is neither yes nor no -- using no"; ONBOOT=no ;; esac
 SYSCONF="${NET_WIFI_SYSCONF:-/etc/sysconfig}"
 NETSYS="${NET_WIFI_SYSFS:-/sys/class/net}"
 UDEVDIR="${NET_WIFI_UDEVDIR:-/etc/udev/rules.d}"
@@ -215,8 +220,8 @@ $MARKER
 # $i -- what ifup reads.  No SSID and no key are in here; those live in
 # $SYSCONF/wpa_supplicant/wpa_supplicant-$i.conf, which nothing writes for
 # you.  -m <metric> decides which link the machine prefers when two are up:
-# the lower number wins.
-ONBOOT="yes"
+# the lower number wins.  ONBOOT follows net-wifi.conf; no: \`ifup $i\`.
+ONBOOT="$ONBOOT"
 IFACE="$i"
 SERVICE="wpa"
 ${_chain_var:-WPA_SERVICE}="dhcpcd"
@@ -236,7 +241,7 @@ IFCFG
         _chain_var="$(printf '%s' "${chain:-WPA_SERVICE}" | awk '{print $1}')"
         note "   it has no SSID and no key in it -- this is the whole file:"
         echo "       cat > $f << \"EOF\""
-        echo "       ONBOOT=\"yes\""
+        echo "       ONBOOT=\"$ONBOOT\""
         echo "       IFACE=\"$i\""
         echo "       SERVICE=\"wpa\""
         echo "       ${_chain_var:-WPA_SERVICE}=\"dhcpcd\""
@@ -261,8 +266,23 @@ IFCFG
             && note "$f: SERVICE $s -> $svcdir/$s" \
             || warn "$f names service '$s', which is not in $svcdir"   # ours
     done
-    grep -qE '^[[:space:]]*ONBOOT=.?yes' "$f" \
-        || note "$f: ONBOOT is not yes, so boot will not bring it up"
+    # ONBOOT: a file this step wrote follows the setting; yours is reported
+    if grep -qE '^[[:space:]]*ONBOOT=.?yes' "$f"; then _ob=yes; else _ob=no; fi
+    if [ "$_ob" != "$ONBOOT" ] && grep -qF "$MARKER" "$f" 2>/dev/null && [ "$WRITE" = yes ]; then
+        cp -p "$f" "$f.bak-$(date +%Y%m%d-%H%M%S)"
+        if grep -qE '^[[:space:]]*ONBOOT=' "$f"; then
+            sed -i "s/^[[:space:]]*ONBOOT=.*/ONBOOT=\"$ONBOOT\"/" "$f"
+        else
+            printf 'ONBOOT="%s"\n' "$ONBOOT" >> "$f"
+        fi
+        did "$f: ONBOOT=$ONBOOT, as $CONF says"
+        _ob="$ONBOOT"
+    elif [ "$_ob" != "$ONBOOT" ]; then
+        note "$f: ONBOOT=$_ob, net-wifi.conf says $ONBOOT -- your file, left alone"
+    fi
+    if [ "$_ob" = no ]; then
+        note "$f: not up at boot -- start it with:  ifup $i"
+    fi
     # THE HAND-OFF IS OPTIONAL, AND WITHOUT IT THERE IS NO ADDRESS.
     # services/wpa runs the next service only `if [ -n "${WPA_SERVICE}" ]`.
     # A file with SERVICE="wpa" alone associates perfectly and never starts
@@ -372,8 +392,9 @@ if command -v iptables >/dev/null 2>&1; then
         note "     packagemanager update iptables --reinstall --regenerate --run --yes"
     elif [ "$_ipt_kind" = nft ] && [ "$_k_nft" = no ]; then
         warn "an nft iptables on a kernel with no nf_tables: every rule will fail"
-        note "   add CONFIG_NF_TABLES (and NFT_COMPAT) to the kernel, or build"
-        note "   iptables legacy-only by dropping --enable-nftables"
+        note "   the kernel needs nf_tables -- one name, then a kernel build:"
+        note "     lfs-kernel enable nftables && lfs-kernel --run"
+        note "   (or build iptables legacy-only by dropping --enable-nftables)"
     elif [ "$_ipt_kind" = unknown ]; then
         todo "cannot tell which iptables this is: $_ipt"
     else

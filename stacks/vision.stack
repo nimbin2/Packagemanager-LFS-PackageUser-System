@@ -1,5 +1,6 @@
 # vision.stack -- computer vision, kept out of the desktop stack.
-# stack-version: 1.14.471
+# stack-version: 1.14.492
+# AI-modified: Claude Opus 5.5 (1.14.490)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -50,20 +51,27 @@ include avoid
 # by other packages.  The repair asks which group to share and retries.
 git    opencv \
        url=https://github.com/opencv/opencv.git \
-       ref=5.0.0 \
+       ref=latest:5.* \
        prog=opencv_version \
        have=/usr/bin/opencv_version \
-       build="cmake -S . -B build -D OPENCV_GENERATE_PKGCONFIG=ON -D CMAKE_INSTALL_PREFIX=/usr -D CMAKE_BUILD_TYPE=Release -D CMAKE_SKIP_INSTALL_RPATH=ON; cmake --build build" \
+       build="cmake -S . -B build -D OPENCV_GENERATE_PKGCONFIG=ON -D CMAKE_INSTALL_PREFIX=/usr -D CMAKE_BUILD_TYPE=Release -D CMAKE_SKIP_INSTALL_RPATH=ON -D WITH_FFMPEG=OFF -D BUILD_TESTS=OFF -D BUILD_PERF_TESTS=OFF -D BUILD_EXAMPLES=OFF && cmake --build build" \
        install="cmake --install build" \
        expect="opencv_version | grep -q '^5'"
 
+# WITH_FFMPEG=OFF (1.14.477).  5.0.0's videoio still reads AVCodec.pix_fmts
+# and .supported_framerates, which FFmpeg 9 removed:
+#     cap_ffmpeg_hw.hpp:760: error: 'AVCodec' has no member named 'pix_fmts'
+# Capture keeps its V4L2 and GStreamer backends; vcam does its own FFmpeg.
+# Tests, perf tests and examples are off: hundreds of targets nobody runs.
+# `&&`, not `;`: a configure that fails is not followed by a build.
+#
 # WHAT THE FIRST REAL BUILD SHOWED (5.0.0, this machine):
 #
 #   Unavailable: java python3          <- no numpy, so no cv2 for python
 #   Eigen: NO                          <- Posegraph optimization stays off
 #   OpenEXR: NO
 #   Lapack: built-in libclapack        <- no system BLAS/LAPACK
-#   FFMPEG: YES, GStreamer: YES, v4l2: YES, GTK3 highgui, OpenCL: YES
+#   FFMPEG: YES (now off, see above), GStreamer: YES, v4l2: YES, GTK3 highgui, OpenCL: YES
 #
 # The python bindings are the one most people miss: cmake reports
 #     ModuleNotFoundError: No module named 'numpy'
@@ -98,15 +106,43 @@ git    opencv \
 # in ORT_HOME, default ~/.local/share/vcam/onnxruntime of whoever builds --
 # for a package that is a folder in the package user's home, and the binary
 # would load libonnxruntime from there for ever (the Makefile sets an rpath
-# to ORT_HOME/lib).  So: Microsoft's prebuilt CPU release, unpacked to
-# /opt/onnxruntime, and vcam built against that.  Nothing to compile.
-# `packagemanager update onnxruntime` moves it to a newer release.
+# to ORT_HOME/lib).  So it lives in /opt/onnxruntime, and vcam builds
+# against that.
+#
+# FROM NUGET (1.14.480).  Since 2026-11-17 github.com answers "404" /
+# "Repository not found" for microsoft/onnxruntime -- the repository, its
+# release downloads and a clone -- for everyone, not just this machine
+# (checked from a second network, 1.14.481; widely reported, no word yet
+# from Microsoft or GitHub).  The package registries stayed up, so the
+# prebuilt comes from Microsoft's other channel: the NuGet package
+# Microsoft.ML.OnnxRuntime, "native shared library artifacts for all
+# supported platforms" -- a zip with runtimes/linux-x64/native/*.so and the
+# C/C++ headers.  Saved as .zip; the runner unpacks it (unzip, bsdtar or
+# python3 -- the books dropped UnZip, 1.14.490).
+# Only the linux-x64 library and the headers are taken; the rest of the
+# 150 MB (Windows, macOS, Android) is left in the build directory.
+#
+# The headers go straight into include/ and the library gets its SONAME
+# link (libonnxruntime.so.1): the layout of the release tarball, which is
+# what vcam's ORT_HOME expects.  Found with find, not a fixed path, so a
+# package that moves them still installs -- or says what it did not find.
+#
+# THE NEWEST, WITHOUT A PIN (1.14.490).  {version} is NuGet's newest stable
+# release, asked when it is built; `packagemanager update onnxruntime --run`
+# rebuilds when a newer one is out.  No version is written here, so nothing
+# goes stale.  vcam needs no rebuild: the library keeps its SONAME,
+# libonnxruntime.so.1.
+#
+# Where GitHub works, the source build is Arch's onnxruntime-git:
+#   git clone --recursive https://github.com/microsoft/onnxruntime -b v<version>
+#   cmake -S cmake -B build -D onnxruntime_BUILD_SHARED_LIB=ON ...
 tar    onnxruntime \
-       url=https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-linux-x64-1.31.1.tgz \
-       pkg=onnxruntime-linux-x64-1.31.1.tgz \
-       have=/opt/onnxruntime/include/onnxruntime_c_api.h \
-       build="true" \
-       install="install -d /opt/onnxruntime && cp -a include lib /opt/onnxruntime/"
+       url=https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/{version}/microsoft.ml.onnxruntime.{version}.nupkg \
+       pkg=microsoft.ml.onnxruntime.{version}.zip \
+       have=/opt/onnxruntime/lib/libonnxruntime.so \
+       build="test -n \"$(find . -path '*runtimes/linux-x64/native/libonnxruntime.so*' -print -quit)\" || { echo 'no runtimes/linux-x64/native/libonnxruntime.so in the package'; return 1; }" \
+       install="h=$(dirname \"$(find . -name onnxruntime_c_api.h -print -quit)\"); test -f \"$h/onnxruntime_c_api.h\" || { echo 'no onnxruntime_c_api.h in the package'; return 1; }; install -d /opt/onnxruntime/include /opt/onnxruntime/lib; cp -a \"$h\"/*.h /opt/onnxruntime/include/; for f in $(find . -path '*runtimes/linux-x64/native/*.so*'); do install -m 755 \"$f\" /opt/onnxruntime/lib/; done; so=$(readelf -d /opt/onnxruntime/lib/libonnxruntime.so 2>/dev/null | sed -n 's/.*(SONAME).*\[\(.*\)\].*/\1/p'); [ -z \"$so\" ] || [ \"$so\" = libonnxruntime.so ] || ln -sf libonnxruntime.so /opt/onnxruntime/lib/\"$so\"" \
+       expect="test -e /opt/onnxruntime/include/onnxruntime_c_api.h && test -e /opt/onnxruntime/lib/libonnxruntime.so"
 
 # The program itself.  OPENCV=1 needs opencv above (it probes opencv5 first);
 # ORT=1 needs ORT=1's runtime above.  The same variables on `make install`,
@@ -118,6 +154,6 @@ tar    onnxruntime \
 git    vcam \
        url=https://git.christianimmanuel.de/linux-system/webcam-loopback-manipulation-screensharing-and-stuff.git \
        prog=vcam \
-       needs=ffmpeg,libpng \
+       needs=ffmpeg,libpng,opencv,onnxruntime \
        build="make OPENCV=1 ORT=1 ORT_HOME=/opt/onnxruntime PREFIX=/usr" \
        install="make OPENCV=1 ORT=1 ORT_HOME=/opt/onnxruntime PREFIX=/usr install"
