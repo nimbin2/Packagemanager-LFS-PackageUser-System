@@ -1,6 +1,6 @@
 # wayland.stack -- the base a Wayland desktop stands on, whichever compositor.
 # AI-modified: Claude Opus 5.5 (1.14.490)
-# stack-version: 1.14.496
+# stack-version: 1.14.501
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.

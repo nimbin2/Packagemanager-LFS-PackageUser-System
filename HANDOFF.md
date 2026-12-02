@@ -11,16 +11,16 @@ book, because BLFS published no SysV edition for 13.0.  CORRECTED
 reads it (`from-book svn`), which for this machine is the better match: its
 pages carry SysV commands, not systemctl.
 
-    all six tools at 1.14.496  (lfs-backup has its own: 1.3.8)
-    lfs               771953e
-    lfs-helper        d1f7a53
-    packagemanager    f2e889b
-    blfs              506b326
-    lfs-phases        1a61b61
+    all six tools at 1.14.501  (lfs-backup has its own: 1.3.8)
+    lfs               9fc84c3
+    lfs-helper        250f005
+    packagemanager    ec9a4f4
+    blfs              c818c3e
+    lfs-phases        b4f2313
     lfs-kernel        38efa69   (no version line of its own)
     lfs-backup        7651268   (1.3.8; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             851 PASS, 0 FAIL  (make check, with both books)
+    suite             856 PASS, 0 FAIL  (make check, with both books)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -246,6 +246,88 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.501 -- every application account is an `app` line
+
+"make sure we have one clear point to set up the shared users ... the same
+for all of my shared users."  All 22 app-users.conf lines are `app` lines
+now (field-for-field identical, checked): sway.stack after gitsync (browser
+x4, the sites, dokus x3), media.stack after `book mpv` (orchester, lieder),
+apps.stack libreoffice (new: display, dir, no {} -- a read-only copy cannot
+be saved) and claws-mail.  apps.stack's header is the options reference
+(name run share dir desktop launcher groups icon setup).  app-users.conf
+ships empty but is still read.  Several launchers per account: done key
+`app <account>/<name>` (_entry_key, _app_label); the runner runs
+app-users.sh once per account per stack run (_app_ran).  setup= becomes an
+@setup line in `user app-lines` (--names for the check).  cfg app-users:
+expect is `app-users.sh --check` (accounts from the stacks + conf); with no
+accounts yet the step does the shared parts and exits 0.
+
+## 1.14.500 -- `app` stack entries; application accounts leave install
+
+"claws-mail should have been a shared user ... within the stack file".
+New entry kind `app <account> run= share= dir= desktop= launcher= groups=
+icon= name=` (the app-users.conf columns; _app_entry_check rejects unknown
+keys, '|', bad names).  The runner runs stacks/app-users.sh with
+APP_USERS_ONLY=<account> at the entry's place; app-users.sh reads its conf
+plus `packagemanager user app-lines` (all stacks' app entries; --account,
+--existing) and filters to ONLY, so an account is the union of its lines
+everywhere.  A full cfg app-users run reads stack lines of existing
+accounts only.  Done record keeps md5 of the line (_app_sum); re-run when
+the account is gone or the line changed.  apps.stack: app claws-mail
+(display, dir).  The 16 web-app/personal accounts stay in app-users.conf.
+
+`user list` (old host) showed every account in `install`: add_package_user
+adds it.  _setup_application_user step 0: _leave_install_group.  cfg
+app-users expect fails while a managed account is in install.
+
+## 1.14.499 -- claws-mail 4.4.0 vs libical 4
+
+The first claws-mail build stopped in src/plugins/vcalendar (invalid
+initializer, icaltime_subtract undeclared): 4.4.0 (March 2026) predates
+libical 4 (BLFS 13.1); upstream fixed it in git (bug 4942, June-July 2026:
+HAVE_LIBICAL_V4), no release yet.  The build line passes
+--disable-vcalendar-plugin only when libical >= 4 is installed AND
+vcal_folder.c has no HAVE_LIBICAL_V4 -- the next release builds it again.
+git.claws-mail.org and claws-mail.org are not reachable from the sandbox,
+so no backported patch (the fix is several commits with configure.ac).
+
+## 1.14.498 -- info bash is quick; webkitgtk's chosen build; claws-mail
+
+`info bash` waited for `lfs update --porcelain --include-current`, whose
+loop called _find_lfs_package per installed manifest (BLFS ones too, each
+walking the book twice before failing).  cmd_update now indexes the one
+section walk it already did (_lookup); info passes the package name.
+
+webkitgtk "missing: program WebKitWebDriver" was true: the script runs the
+page's GTK-3 build (it alone passes ENABLE_WEBDRIVER=OFF) and machine.conf's
+USE_GTK4=ON made it a GTK-4 build.  _take_chosen_variant: a machine.conf -D
+value that matches a skipped variant block (one carrying most of the active
+build's options) makes the active build that variant -- options only the
+active build has go, the variant's values come in.  Takes effect when the
+script is regenerated (next update, or --reinstall --regenerate).
+
+apps.stack: libetpan (git, latest:1.* -- 2.0 is a new major; it is claws'
+IMAP/NNTP) and claws-mail (tar, claws-mail.org/releases/{version},
+needs=gtk3,gnutls, --disable-manual --disable-fancy-plugin).  Not in any
+BLFS book any more.
+
+## 1.14.497 -- info: readable, newest version and its source
+
+"make the output better layouted ... if its newest or can get upgrade (to
+which version) and where it is coming from ... the need attention part is
+trash ... the coloring is not working".  print_package_info: header
+`name  <state>` in the list's words (current / update available / not
+installed / broken), rows installed, newest (+ where from: BLFS book
+<label>, BLFS svn, LFS book via `lfs update --porcelain --include-current`,
+git ref spec, release tarball), update command, stack (defining stacks;
+"not built yet" when the stack is in use), account, check (verify verdict,
+only when not fine), about (first paragraph only -- the stored text has the
+book's dependency notes leaked in), download, deps wrapped (lists from
+blfs debug parsed, not Python reprs; blfs debug prints `info` now).  No
+"need attention" for not-installed packages.  Colours: two dicts were both
+_STATE_COLOR; the verdict one is _VERIFY_COLOR (info -s, verify).  assess
+fills $VAR in targets from the script (LibreOffice's $LO_PREFIX).
 
 ## 1.14.496 -- clean-old cleans (it updated); no pinned tarballs
 

@@ -2,7 +2,7 @@
 #
 # blfs -- offline BLFS book parser / install-script generator.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.496)
+# AI-modified: Claude Opus 5.5 (1.14.501)
 #
 # This program is free software; you can redistribute it and/or modify it under
 # the terms of the GNU General Public License as published by the Free Software
@@ -131,7 +131,7 @@ CACHE_VERSION = 56   # v56: a skipped build variant does not keep its install st
 # tool + generated-script format versions.  Bump SCRIPT_VERSION when the shape
 # of generated install scripts changes (phases, dispatcher, ...), and
 # CACHE_VERSION when the parsed/cached data structure changes.
-BLFS_VERSION = "1.14.496"
+BLFS_VERSION = "1.14.501"
 
 
 def _build_id():
@@ -4556,6 +4556,11 @@ def cmd_debug(args):
     print(f"is_module      : {data['is_module']}  group={data['group']}")
     print(f"link           : {data['link']}")
     print(f"md5            : {data['md5']}")
+    # the page's description, first paragraph (1.14.497): `packagemanager
+    # info` shows it for a package that is not installed yet
+    _about = str(data.get("info") or "").replace('\\"', '"').split("\\n")[0].strip()
+    if _about:
+        print(f"info           : {_about}")
     print(f"required       : {[d['title'] for d in data['deps'] if d['kind']=='required']}")
     print(f"recommended    : {[d['title'] for d in data['deps'] if d['kind']=='recommended']}")
     print(f"optional       : {[d['title'] for d in data['deps'] if d['kind']=='optional']}")

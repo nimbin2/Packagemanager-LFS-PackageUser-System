@@ -1,6 +1,6 @@
 # system.stack -- the whole machine in one run: desktop, network, services,
 # your accounts, applications and tools.
-# stack-version: 1.14.496
+# stack-version: 1.14.501
 # AI-modified: Claude Opus 5.5 (1.14.463)
 #
 #   packagemanager stack system --run --keep-going
@@ -21,12 +21,11 @@ include sway
 # 2. wired and wireless networking (net-wifi.conf for the interface)
 include network
 
-# 3. boot services, mytools, PAM -- and the application accounts.
-#    `cfg app-users` comes after sway on purpose: the launchers it writes
-#    run browser-mini and mpv, which sway.stack has built by then.  It
-#    makes the accounts, the shared directories, the session groups
-#    (<prefix>xdg-runtime, -share-display, -share-audio) and joins you to
-#    what app-users.conf says.
+# 3. boot services, mytools, PAM -- and what the application accounts share.
+#    The accounts are `app` lines in their stacks (sway.stack made the
+#    browser's and mpv's above, apps.stack makes its own below).
+#    `cfg app-users` here adds what needs PAM, built in this stack: su
+#    without a password for each account, and re-applies every account.
 include services
 
 # 4. applications and everyday command-line tools

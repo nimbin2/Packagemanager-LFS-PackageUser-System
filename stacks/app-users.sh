@@ -1,6 +1,12 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.463)
-# app-users.sh -- create the application accounts declared in app-users.conf.
+# AI-modified: Claude Opus 5.5 (1.14.501)
+# app-users.sh -- create the application accounts the stacks declare.
+#
+# THE STACKS ARE THE ONE PLACE (1.14.501).  Every account is an `app` line
+# after the package whose program it runs (sway.stack after `git browser`,
+# media.stack after `book mpv`, apps.stack for claws-mail and libreoffice).
+# app-users.conf ships empty; lines in it are still read, so nothing a
+# machine kept there by hand stops working.
 #
 # Everything here goes through `packagemanager user setup`, which is
 # idempotent and already knows how to join the session group, make the home
@@ -24,7 +30,58 @@ fail=0
 note() { echo "#  $*"; }
 warn() { echo "!! $*"; fail=1; }
 
-[ -r "$CONF" ] || { warn "no $CONF to read"; exit 1; }
+# app-users.conf ships empty now -- a missing one is no error
+[ -r "$CONF" ] || CONF=/dev/null
+
+# --check: WHAT THIS STEP KEEPS TRUE, for the stack's expect= (1.14.501).
+# It was one 900-character line in services.stack that read the account
+# names out of app-users.conf with awk -- and the accounts are in the
+# stacks now.  Accounts not made yet are not this step's business: their
+# stacks make them.
+if [ "${1:-}" = --check ]; then
+    _pfx="${PKGUSR_SYS_USER_PREFIX:-}"
+    [ -n "$_pfx" ] || _pfx="$($PM config --show user-prefix 2>/dev/null | tr -d ' ')"
+    [ -n "$_pfx" ] || _pfx="u_"
+    [ -x "${APP_USERS_XRS:-/usr/bin/xdg-runtime-share}" ] || exit 1
+    _inst=",$(getent group install 2>/dev/null | cut -d: -f4),"
+    for _a in $( { $PM user app-lines --names 2>/dev/null
+                   awk -F'|' '$1 !~ /^[[:space:]]*(#|@|account[[:space:]]|name[[:space:]]|user[[:space:]]|$)/ { gsub(/[[:space:]]/, "", $1); print $1 }' "$CONF"
+                 } | sort -u ); do
+        _h="$(getent passwd "$_pfx$_a" | cut -d: -f6)"
+        [ -n "$_h" ] || continue
+        case "$_h" in /home/*/*) ;; /home/*) exit 1 ;; esac        # not directly in /home
+        case "$_inst" in *",$_pfx$_a,"*) exit 1 ;; esac             # not in install
+    done
+    _su="${APP_USERS_PAM_SU:-/etc/pam.d/su}"
+    [ ! -f "$_su" ] || grep -qE '^[[:space:]]*auth[[:space:]]+sufficient[[:space:]]+pam_exec[.]so.*su_u_user' "$_su" || exit 1
+    if [ -e "$PAM_FILE" ]; then
+        [ "$(stat -c %U:%a "$PAM_FILE")" = root:755 ] || exit 1
+        ! grep -qF -e '=~ "$PAM_USER"' "$PAM_FILE" || exit 1
+    fi
+    _m="${PKGUSR_SYS_MAIN_USER:-}"
+    [ -n "$_m" ] || _m="$($PM config --show main-user 2>/dev/null | tr -d ' ')"
+    _mh="$(getent passwd "$_m" 2>/dev/null | cut -d: -f6)"
+    [ -z "$_mh" ] || [ ! -d "$_mh/Shared" ] || [ -L "$_mh/Shared" ] || exit 1
+    exit 0
+fi
+
+# ONE ACCOUNT, FROM A STACK'S `app` ENTRY (1.14.500).  A stack can declare
+# the account its package runs as, next to the package:
+#     app    claws-mail run=claws-mail share=display dir=yes
+# The stack runs this script for that account alone (APP_USERS_ONLY), at
+# that point of the stack.  Its lines come from `packagemanager user
+# app-lines`, and are read together with this file's lines for the same
+# account, so an account's access is the union of all of them wherever they
+# are written.  A full run (cfg app-users) reads the stack lines of the
+# accounts that already exist: it keeps them right, and leaves creating one
+# to its stack, after the package it runs is there.
+ONLY="${APP_USERS_ONLY:-}"
+case "$ONLY" in ""|[a-z0-9_-]*) ;; *) warn "APP_USERS_ONLY='$ONLY' is not an account"; exit 1 ;; esac
+if [ -n "$ONLY" ]; then
+    STACK_LINES="$($PM user app-lines --account "$ONLY" 2>/dev/null || true)"
+else
+    STACK_LINES="$($PM user app-lines --existing 2>/dev/null || true)"
+fi
 
 # ASK, DO NOT GUESS.  `packagemanager env --system` writes these facts to
 # /etc/profile.d/pkgusr-system.sh precisely so that three scripts stop
@@ -94,6 +151,7 @@ while IFS= read -r raw || [ -n "$raw" ]; do
                 \*|[a-z0-9_-]*) ;;
                 *) warn "line '$raw': '$sacct' is not an account -- skipped"; continue ;;
             esac
+            [ -z "$ONLY" ] || [ "$sacct" = "$ONLY" ] || [ "$sacct" = "*" ] || continue
             [ -n "$scmd" ] || { warn "line '$raw': @setup without a command -- skipped"; continue; }
             S_ACCT+=("$sacct"); S_CMD+=("$scmd")
             continue ;;
@@ -116,6 +174,7 @@ while IFS= read -r raw || [ -n "$raw" ]; do
         groups="$(trim "$f8")"; icon="$(trim "$f9")"
     fi
     case "$acct" in *[!a-z0-9_-]*|"") warn "line '$raw': account '$acct' is not a plain name -- skipped"; continue ;; esac
+    [ -z "$ONLY" ] || [ "$acct" = "$ONLY" ] || continue
     [ -n "$lname" ] && [ "$lname" != - ] || lname="$acct"
     case "$lname" in *[!a-zA-Z0-9_.-]*) warn "$acct: launcher name '$lname' is not a plain name -- skipped"; continue ;; esac
     share="${share:-slim}"; dir="${dir:-yes}"; desktop="${desktop:-yes}"; launcher="${launcher:-yes}"
@@ -148,7 +207,7 @@ while IFS= read -r raw || [ -n "$raw" ]; do
     case "$app" in -|"") continue ;; esac
     L_ACCT+=("$acct"); L_NAME+=("$lname"); L_APP+=("$app")
     L_DESK+=("$desktop"); L_LAUNCH+=("$launcher"); L_ICON+=("$icon")
-done < "$CONF"
+done < <(cat "$CONF"; [ -z "$STACK_LINES" ] || printf '\naccount | name\n%s\n' "$STACK_LINES")
 
 names=""
 for name in $accounts; do
@@ -185,7 +244,15 @@ for i in "${!L_NAME[@]}"; do
 done
 echo
 
-[ -n "$names" ] || { warn "no usable lines in $CONF"; exit 1; }
+# NO ACCOUNT YET IS NO ERROR: on a new machine this step can come before
+# the stacks that declare them.  What follows (su, the session group, the
+# shell variables) is wanted either way.  Accounts that all FAILED are one.
+if [ -z "$names" ]; then
+    if [ -n "$accounts" ]; then
+        warn "no account could be set up${ONLY:+ ($ONLY)}"; exit 1
+    fi
+    note "no application accounts yet -- the stacks' \`app\` lines make them"
+fi
 
 # ---- 1a. @setup: the account's own extra steps ------------------------------
 # A command, a local script or a URL to a bash script, run AS the account
@@ -676,9 +743,11 @@ if [ "$fail" = 0 ]; then
     # $names is built by appending " $n", so it starts with a space and
     # ${names%% *} was empty -- the hint read `su - u_`.
     set -- $names
-    echo "# app-users: done.  accounts:$names"
-    echo "#   what they can reach:  packagemanager user list"
-    echo "#   try one:              su - ${PREFIX}${1}   # no password"
+    echo "# app-users: done.  accounts:${names:- none yet}"
+    if [ $# -gt 0 ]; then
+        echo "#   what they can reach:  packagemanager user list"
+        echo "#   try one:              su - ${PREFIX}${1}   # no password"
+    fi
 else
     echo "# the !! lines above need attention; everything else was applied."
 fi

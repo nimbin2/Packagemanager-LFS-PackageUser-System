@@ -1,6 +1,6 @@
 # apps.stack -- desktop applications: a document viewer, an image viewer, a
-# partition editor and an office suite.
-# stack-version: 1.14.496
+# partition editor, an office suite and a mail client.
+# stack-version: 1.14.501
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -12,6 +12,41 @@ include avoid
 # Programs you open, not the desktop they open on.  Run it AFTER sway.stack:
 # they need GTK and wayland from it, and nothing there needs them.  They
 # were the tail of sway.stack until 1.14.320.
+#
+# ----------------------------------------------------------------------------
+# SHARED USERS: `app` LINES -- the one place they are declared (1.14.501)
+# ----------------------------------------------------------------------------
+# A program you want to run as its own account gets an `app` line AFTER the
+# entry that builds it.  The stack makes the account there, once the
+# program exists, and keeps it right on every later run.  The same line for
+# every account; sway.stack has the browser's, media.stack mpv's.
+#
+#   app  <account> [name=<launcher>] share=... dir=... run="..." [icon=...]
+#
+#   <account>  u_<account>; its shared directory /home/Shared/<Account>
+#   name=      the launcher: ~/bin/<name> and a menu entry.  Default: the
+#              account.  Several launchers, one account: one line each
+#   run=       the command line; its first word must be on PATH
+#                {}          what you type, as arguments
+#                ...?q={}    what you type as a search term
+#                ...?q={URL} the same; with nothing typed, URL
+#                ~/          the ACCOUNT's home (--download-dir ~/Shared)
+#   share=     what it may reach of YOUR session: display, audio, camera,
+#              comma separated; slim = display, full = all three, no
+#   dir=       yes: /home/Shared/<Account>, linked as ~/Shared in both
+#              homes.  no: what it downloads stays in the account
+#   desktop=   yes|no   a menu entry              (default yes)
+#   launcher=  yes|no   ~/bin/<name>              (default yes)
+#   groups=    extra groups, comma separated      (default none)
+#   icon=      empty: simpleicons.org/<name>; a slug; a URL (quote it if it
+#              has a #); - for the program's own
+#   setup=     a command, script or URL run ONCE as the account (again when
+#              the line changes)
+#
+# Removing one: take the line out, then
+#   packagemanager user remove-launcher <name> --run     one launcher
+#   packagemanager user delete <account> --run           the account
+# ----------------------------------------------------------------------------
 
 # VIEWERS: a document one and an image one.  Neither is in the BLFS book.
 #
@@ -134,3 +169,63 @@ book   gparted \
 # page's <PREFIX> (/usr).  Languages: --with-lang there (en-US is always in).
 book   libreoffice \
        expect="command -v libreoffice >/dev/null"
+
+# ...run as u_libreoffice.  A document it may open has to be where the
+# account can reach it: /home/Shared/Libreoffice (your ~/Shared/Libreoffice).
+# No {} in run=: a file passed on the command line is handed over as a
+# READ-ONLY copy, and an office suite saving into a copy it cannot write is
+# worse than opening the file from ~/Shared inside LibreOffice.  Its own menu
+# entries (Writer, Calc, ...) still start it as you; `libreoffice` and this
+# launcher's menu entry start it as the account.
+app    libreoffice                share=display       dir=yes run=libreoffice icon=-
+
+# CLAWS MAIL -- the mail client.  Not a BLFS page (the book dropped it), so
+# both entries are ours.  4.x is the GTK-3 port.
+#
+# libetpan FIRST: it is Claws Mail's IMAP and NNTP.  Without it configure
+# quietly builds a client that can only do POP3 and local mail.  Its newest
+# tag is 2.0.1, a new major version; Claws Mail is built and tested against
+# 1.x, so this follows the newest 1.* release (1.10.1 when written).
+# autogen.sh runs configure itself and passes --enable-debug first; the
+# --disable-debug after it wins.  TLS: OpenSSL, from LFS.
+git    libetpan url=https://github.com/dinhvh/libetpan.git ref=latest:1.* \
+       have=/usr/lib/pkgconfig/libetpan.pc \
+       build="./autogen.sh --prefix=/usr --disable-static --disable-debug; make" \
+       install="make install" \
+       expect="pkg-config --exists libetpan"
+
+# claws-mail: {version} is the newest release in claws-mail.org/releases
+# (4.4.0 when written).  Plugins build when their libraries are present --
+# pdf_viewer (poppler), archive (libarchive), rssyl and libravatar (curl)
+# are here; fancy wants the GTK-3 WebKit (webkit2gtk-4.1), which this
+# machine does not build, and litehtml wants gumbo, which no book has.
+# --disable-manual: the manual needs docbook-utils.  For PGP/MIME, put
+# `book gnupg2` and `book gpgme` above this entry before building it.
+#
+# THE CALENDAR PLUGIN AND libical 4.  BLFS 13.1 ships libical 4, whose API
+# changed (icaltime_subtract gone, icalproperty_get_rrule returns a
+# pointer, ...).  4.4.0 (March 2026) predates it, and its vcalendar plugin
+# stopped the build:
+#     vcal_folder.c:2437:51: error: invalid initializer
+# Upstream fixed it in git in June 2026 (bug 4942: the sources test
+# HAVE_LIBICAL_V4), after 4.4.0.  So: with libical 4 installed and sources
+# that do not know it, the plugin is left out; the first release with the
+# fix builds it again, with nothing to edit here.
+tar    claws-mail \
+       url=https://www.claws-mail.org/releases/claws-mail-{version}.tar.xz \
+       pkg=claws-mail-{version}.tar.xz \
+       needs=gtk3,gnutls \
+       prog=claws-mail \
+       build='v=; if pkg-config --atleast-version=4 libical 2>/dev/null && ! grep -q HAVE_LIBICAL_V4 src/plugins/vcalendar/vcal_folder.c; then echo "libical 4 and a claws-mail that predates it: no calendar plugin"; v=--disable-vcalendar-plugin; fi; ./configure --prefix=/usr --disable-static --disable-manual --disable-fancy-plugin $v && make' \
+       install="make install" \
+       expect="test -x /usr/bin/claws-mail && ldd /usr/bin/claws-mail | grep -q libetpan"
+
+# ...AND THE ACCOUNT IT RUNS AS.  Mail is the program that opens what
+# strangers send, so it runs as u_claws-mail: its mail, its keys and its
+# settings in that account's home, nothing of yours readable from it.
+#   share=display      draw windows; no audio, no camera
+#   dir=yes            /home/Shared/Claws-mail -- attachments in and out
+# The launcher is `claws-mail` in your ~/bin, ahead of /usr/bin on your PATH.
+# Moving mail over from an old ~/.claws-mail: copy it into the account's
+# home (getent passwd u_claws-mail) and chown -R u_claws-mail: the copy.
+app    claws-mail                 share=display       dir=yes run=claws-mail icon=-

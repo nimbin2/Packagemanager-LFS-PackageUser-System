@@ -1,25 +1,19 @@
-1.14.496: clean-old cleans instead of updating; pinned tarballs follow the newest
+1.14.501: every application account is an `app` line in a stack -- one place, one format
 
-- packagemanager clean-old: was `update <names> --reinstall --install-only`,
-  so `clean-old --stack system` fetched and rebuilt git packages, asked for
-  newer tarballs and planned 67 book "reinstalls" with regenerated scripts.
-  Now each package's install step runs again from the build that is
-  installed, then the careful clean; no download, no compile, no version
-  change; one failure does not stop the rest.
-- An update whose clean was undone or skipped (--no-clean) is recorded in
-  the package's home; `clean-old` with no names cleans exactly those.
-- _install_script_of: the installed build's script first (also for the
-  clean's reapply).
-- Tarballs in plain download directories follow the newest release
-  (url=...-{version}.tar.xz): dmidecode, libnftnl, blfs-bootscripts.
-  DejaVu from GitHub (version_2_37 -> 2.37).
-- fonts.sh: newest Nerd Fonts and Font Awesome 6.x, recorded per set and
-  replaced when a newer release is out.
-- Follow globs may name an installed version ({pc:vulkan}, {pc:libva:2}):
-  vulkan-tools and libva-utils follow releases instead of branches.
-  gst-plugins-rs follows 0.15.* (GStreamer 1.28's series) instead of main;
-  a package built from a branch is judged by the newest allowed release.
-- Tests: new block; three old ones adapted (851 PASS, 0 FAIL).
+- All application accounts moved from app-users.conf into the stacks, after
+  the package whose program each runs: the browser and every site it opens
+  (sway.stack), mpv's playlists (media.stack), LibreOffice and Claws Mail
+  (apps.stack).  Field for field the same as before.  app-users.conf ships
+  empty and is still read.
+- apps.stack's header documents every option of an `app` line.
+- New: u_libreoffice (display, shared directory).
+- An account may have several launchers (one `app` line each); the stack
+  sets the account up once per run and records each launcher.
+- `app ... setup=...` runs a command once as the account.
+- cfg app-users checks itself with app-users.sh --check, which reads the
+  accounts from the stacks; with no accounts yet it still does the shared
+  parts (su, session group, shell variables).
+- Tests: new block, composition tests count app lines apart (856 PASS, 0 FAIL).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011fX6Wu4ytSyonAjwWr4mSA

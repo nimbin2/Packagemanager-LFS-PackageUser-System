@@ -4234,7 +4234,8 @@ PYIT
         || _p="$_p;a routine verdict is still printed as a reason"
     # _slice_def stops at the first line starting with a letter, and
     # print_user_details has one before this point -- grep the file
-    grep -q '_label = "note" if state == "installed"' "$pm_src" \
+    # (1.14.497: an installed package's note is a `check  ok -- ...` row)
+    grep -q '_info_row("check", "ok -- " + why)' "$pm_src" \
         || _p="$_p;an installed package's note is still labelled why"
     grep -q 'docs not built (no doxygen/texlive here)' "$pm_src" \
         || _p="$_p;it does not say WHY the doc directory is absent"
@@ -4330,17 +4331,18 @@ PYHC
                 timeout 120 python3 "$pm_src" info zzwk 2>&1)"
         printf '%s' "$_io2" | grep -q 'looking up p_' \
             && _p="$_p;info still spawns a book lookup for a prefixed name"
-        printf '%s' "$_io2" | grep -q 'version     : 1.2.3' \
+        printf '%s' "$_io2" | grep -qE '^  installed +1\.2\.3' \
             || _p="$_p;info does not show the bare version number"
     fi
     # the label column: {colors.normal:<9} padded the ESCAPE SEQUENCE
     printf '%s' "$_pd" | grep -q "colors.normal:<9" \
         && _p="$_p;the why label pads a colour code instead of the word"
     # and info must PRINT the version, both the installed one and the book's
-    _pd="$(_slice_def "$pm_src" print_user_details)"
-    printf '%s' "$_pd" | grep -q '("version"' \
+    # (1.14.497: print_package_info, rows `installed` and `newest`)
+    _pd="$(sed -n '/^def print_package_info(/,/^def /p' "$pm_src")"
+    printf '%s' "$_pd" | grep -q '_info_row("installed"' \
         || _p="$_p;info does not print the installed version as a field"
-    printf '%s' "$_pd" | grep -q '("book"' \
+    printf '%s' "$_pd" | grep -q '_info_row("newest"' \
         || _p="$_p;info does not say what the book carries"
     printf '%s' "$_pd" | grep -q 'name_version' \
         || _p="$_p;info has no answer when the version was not recorded"
@@ -5371,8 +5373,10 @@ PYAV
 import sys, types
 mod = types.ModuleType("pm"); mod.__file__ = sys.argv[1]
 exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), mod.__dict__)
-sw = [r["target"] for r in mod._parse_stack_file(sys.argv[2])]
-me = [r["target"] for r in mod._parse_stack_file(sys.argv[3])]
+# (1.14.501: `app` lines name accounts, not packages -- mpv's launchers
+#  share the package's name; they are not a second mpv build)
+sw = [r["target"] for r in mod._parse_stack_file(sys.argv[2]) if r["kind"] != "app"]
+me = [r["target"] for r in mod._parse_stack_file(sys.argv[3]) if r["kind"] != "app"]
 problems = []
 # every media entry appears in the composed sway plan, exactly once
 for t in me:
@@ -5493,8 +5497,9 @@ if [ -f "$pm_src" ]; then
     [ -n "$_ci" ] || _p="$_p;cmd_info cannot be read"
     printf '%s' "$_ci" | grep -q '_states\[name\]' \
         && _p="$_p;cmd_info still assigns _states[name], which does not exist"
-    printf '%s' "$_ci" | grep -q 'counts, _states = {}, {}' \
-        || _p="$_p;_states is used in cmd_info without being initialised"
+    # (1.14.497: no _states any more -- the states come from print_package_info)
+    printf '%s' "$_ci" | grep -q '_states' \
+        && _p="$_p;_states is used in cmd_info without being initialised"
     # and it RUNS: a name error only shows up when the line executes
     rm -rf "$T/ib"; mkdir -p "$T/ib/pkgusr/p_zzdemo"
     printf "name='zzdemo'\nname_version='zzdemo-1'\n" \
@@ -5504,7 +5509,7 @@ if [ -f "$pm_src" ]; then
     case "$_io" in
         *Traceback*|*NameError*) _p="$_p;info still crashes: $(printf '%s' "$_io" | tail -1)" ;;
     esac
-    printf '%s' "$_io" | grep -q 'Total:' \
+    printf '%s' "$_io" | grep -qE '^zzdemo ' \
         || _p="$_p;info does not reach its own summary line"
 fi
 if [ -n "$_p" ]; then
@@ -26265,7 +26270,8 @@ PYHUB
         case "$_hb" in *"$_k True"*) ;; *) _p="$_p;shared hub: $_k failed" ;; esac
     done
     _sv="$(dirname "$LFS_TOOL")/stacks/services.stack"
-    grep -q '\[ -L "\$h/Shared" \]' "$_sv" \
+    # (1.14.501: the check is app-users.sh --check)
+    grep -q '\[ -L "\$_mh/Shared" \]' "$(dirname "$LFS_TOOL")/stacks/app-users.sh" \
         || _p="$_p;a machine with the old ~/Shared never re-runs cfg app-users"
     # 1.14.315: the DATA lives in /home/Shared, the homes are 0700.  0750
     # let the main user -- a member of every account's group, for the
@@ -26876,7 +26882,8 @@ d = sys.argv[1]
 m = types.ModuleType("pm"); exec(compile(open(d + "/packagemanager").read(), "pm", "exec"), m.__dict__)
 m.STACK_DIR = d + "/stacks"
 e = m._parse_stack_file(d + "/stacks/system.stack")
-tg = [x["kind"] + ":" + x["target"] for x in e if x["kind"] != "avoid"]
+tg = [x["kind"] + ":" + (m._app_label(x) if x["kind"] == "app" else x["target"])
+      for x in e if x["kind"] != "avoid"]
 dup = [k for k, v in collections.Counter(tg).items() if v > 1]
 cfg = [x["target"] for x in e if x["kind"] == "cfg"]
 pos = {k: i for i, k in enumerate(tg)}
@@ -27920,6 +27927,363 @@ if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
     ok "clean-old cleans each package from its own build and never updates; pinned tarballs, fonts and branch builds follow releases"
+fi
+
+# ---- info: readable, with what is newest and where it comes from  (1.14.497)
+# "maybe we can make the output better layouted, readable.  also maybe add
+# if its newest or can get upgrade (to which version) and where it is coming
+# from ... the 'need attention' part is trash ... the coloring for
+# installed / not installed is not working".  [greeninstalled]: two dicts
+# called _STATE_COLOR, the later one (colour names) replacing the first.
+_p=""
+_in6="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$T" 2>&1 <<'PYIN'
+import sys, types, os, io
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+for c, v in (("green", "<G>"), ("yellow", "<Y>"), ("cyan", "<C>"), ("red", "<R>"), ("dim", ""), ("normal", "</>")):
+    setattr(m.colors, c, v)
+base = os.path.join(sys.argv[2], "in496"); os.makedirs(base, exist_ok=True)
+m.pkgusr_home = lambda n: os.path.join(base, m.pkgusr_name(n))
+class U:
+    def __init__(s, n, state="installed", version=None, meta=None):
+        s.search = s.name = n; s.state = state; s.version = version
+        s.meta = meta or {}; s.uid = 10377; s.gid = 10377
+        s.home = m.pkgusr_home(n) if state == "installed" else None
+        s.has_user = state == "installed"; s.pkg_list = None
+users = {
+  "libreoffice": U("libreoffice", version="LibreOffice-26.2.5", meta={"name": "libreoffice",
+      "info": "LibreOffice is a full-featured office suite.\\n\\nAbseil-cpp-20260526.0, Avahi-0.9-rc5, BeanShell, box2d",
+      "required": ["Archive::Zip-1.68", "Zip-3.0"], "link": "https://x/libreoffice-26.2.5.2.tar.xz", "md5_sum": "cde5"}),
+  "gtk4": U("gtk4", version="GTK-4.22.4", meta={"name": "gtk4", "info": "GTK 4."}),
+  "thunderbird": U("thunderbird", state="not installed"),
+  "foot": U("foot", state="not installed"),
+  "bash": U("bash", version="Bash-5.3", meta={"name": "bash"}),
+}
+m.gather_user = lambda n: users[n]
+m.assess = lambda u, expected=None, run_cmd=True: ("installed", "recorded files present")
+views = {"libreoffice": ("26.2.5", "26.2.5", "13.1-systemd", "current"),
+         "gtk4": ("4.22.4", "4.24.2", "svn", "update available"),
+         "thunderbird": ("-", "153.2.0esr", "13.1-systemd", "not installed")}
+m._book_view = lambda n, vmaps: views[n]
+m._is_git_package = lambda n: False
+m._stacks_defining = lambda n: {"libreoffice": [("apps", True)], "foot": [("sway", True)]}.get(n, [])
+m.book_info = lambda n: {"title": "Thunderbird-153.2.0esr", "link": "https://x/tb.tar.xz", "md5": "2397",
+                         "info": "Thunderbird is a mail client.", "required": ["Cbindgen-0.29.4", "GTK-3.24.52"]} \
+    if n == "thunderbird" else {}
+os.makedirs(m.pkgusr_home("bash"), exist_ok=True)
+open(os.path.join(m.pkgusr_home("bash"), "install_bash"), "w").write("# script format v17 origin=lfs\n")
+m._install_script_of = lambda n: os.path.join(m.pkgusr_home(n), "install_" + n) if n == "bash" else None
+m._lfs_versions = lambda n=None: ({"bash": ("Bash-5.3", "Bash-5.3")}, "13.1-sysv (the build book)")
+foot_e = {"kind": "git", "target": "foot", "opts": {"url": "https://codeberg.org/dnkl/foot", "ref": "latest"}}
+m._git_view = lambda n, remote, ref, ok: ("-", "1.25.0", "git latest", "not installed")
+out = io.StringIO(); so = sys.stdout; sys.stdout = out
+m.cmd_info(m._build_parser().parse_args(["info", "libreoffice", "gtk4", "thunderbird", "bash", "--offline"]))
+for n in ("foot",):
+    m.print_package_info(users[n], {"foot": foot_e}, {}, remote=False)
+sys.stdout = so
+print(out.getvalue())
+# $LO_PREFIX in a verify target
+m2 = types.ModuleType("pm2"); m2.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m2.__dict__)
+os.makedirs(os.path.join(base, "lo", "lib", "libreoffice"), exist_ok=True)
+sp = os.path.join(base, "install_lo"); open(sp, "w").write("build_pkg() {\n    export LO_PREFIX=%s/lo\n}\n" % base)
+m2._install_script_of = lambda n: sp
+print("LO", m2._expand_target_vars(["$LO_PREFIX/lib/libreoffice", "${NOPE}/x", "/usr/lib"], m2._script_assignments("lo")) ==
+      [base + "/lo/lib/libreoffice", "/usr/lib"])
+PYIN
+)"
+_n6="$(printf '%s\n' "$_in6" | sed 's/  */ /g')"
+_r6="$(printf '%s\n' "$_n6" | sed 's#</>##g; s#<[GYCR]>##g')"
+for _w in "<C>libreoffice</> <G>current</>" "<C>gtk4</> <C>update available</>" "<C>thunderbird</> <Y>not installed</>" \
+          "<C>bash</> <G>current</>" "update </><C>packagemanager update gtk4 --run</>"; do
+    printf '%s\n' "$_n6" | grep -qF -- "$_w" || _p="$_p;expected '$_w': $(printf '%s' "$_n6" | grep -m1 -E "Error|Traceback")"
+done
+for _w in "installed 26.2.5" "newest 26.2.5 (BLFS book 13.1-systemd)" \
+          "stack apps" "about LibreOffice is a full-featured office suite." "required Archive::Zip-1.68, Zip-3.0" \
+          "download https://x/libreoffice-26.2.5.2.tar.xz md5 cde5" \
+          "newest 4.24.2 (BLFS svn (the SysV edition))" \
+          "newest 153.2.0esr (BLFS book 13.1-systemd)" \
+          "about Thunderbird is a mail client." "required Cbindgen-0.29.4, GTK-3.24.52" \
+          "get it packagemanager install thunderbird --run --recursive" \
+          "newest 5.3 (LFS book 13.1-sysv (the build book))" \
+          "stack sway -- not built yet: packagemanager stack sway --only foot --run" \
+          "newest 1.25.0 (git, newest release)" "LO True"; do
+    printf '%s\n' "$_r6" | grep -qF -- "$_w" || _p="$_p;expected '$_w': $(printf '%s' "$_r6" | grep -m1 -E "Error|Traceback")"
+done
+printf '%s\n' "$_n6" | grep -qiE "need attention|Total:|\['|greeninstalled|yellownot|Avahi" \
+    && _p="$_p;info still says: $(printf '%s\n' "$_n6" | grep -m1 -iE "need attention|Total:|\['|greeninstalled|yellownot|Avahi")"
+grep -q 'color = _STATE_COLOR.get(st, "")' "$pm_src" && _p="$_p;verify still reads colour names as colours"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "info: state, newest version and its source in the list's words; no 'need attention' for packages nobody installs; colours work"
+fi
+
+# ---- info bash is quick; webkitgtk's other build; claws-mail  (1.14.498) ---
+# "looking up bash takes like forever... and something seems to be missing
+# for webkitgtk?  or are we testing wrongly..  also i think we should add
+# claws-mail to a stack".  `lfs update` walked the whole book once per
+# installed package (every BLFS one included, twice); info asked it about
+# all of them.  And machine.conf's USE_GTK4=ON turned the page's GTK-3
+# build -- which alone passes ENABLE_WEBDRIVER=OFF -- into the GTK-4 one.
+_p=""
+_lu7="$(sed -n '/^def cmd_update(args):/,/^def /p' "$(dirname "$LFS_TOOL")/lfs")"
+printf '%s\n' "$_lu7" | grep -q '_find_lfs_package(args, name)' && _p="$_p;lfs update still walks the book once per package"
+printf '%s\n' "$_lu7" | grep -q 'sid, title, sec = _lookup(name)' || _p="$_p;lfs update does not look packages up in its one pass"
+grep -q '+ (\[name\] if name else \[\])' "$pm_src" || _p="$_p;info asks lfs about every package, not the one"
+_v7="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$T" 2>&1 <<'PYV7'
+import sys, types, os, io
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+body = """build_pkg() {
+## ENABLED HERE: If you want to install the GTK-3 version, run the following commands:
+cmake -D CMAKE_BUILD_TYPE=Release \\\\
+-D CMAKE_INSTALL_PREFIX=/usr \\\\
+-D PORT=GTK \\\\
+-D ENABLE_WEBDRIVER=OFF \\\\
+-D USE_GTK4=OFF \\\\
+-D ENABLE_MINIBROWSER=ON \\\\
+-W no-author -G Ninja .. &&
+ninja
+}
+install_pkg() {
+ninja install
+## SKIPPED -- the book says: If you want to install the GTK-4 version, run the following commands:
+# cmake -D CMAKE_BUILD_TYPE=Release \\\\
+#       -D CMAKE_INSTALL_PREFIX=/usr \\\\
+#       -D PORT=GTK \\\\
+#       -D USE_GTK4=ON \\\\
+#       -D ENABLE_MINIBROWSER=ON \\\\
+#       -W no-author -G Ninja .. &&
+# ninja
+ninja install
+}
+"""
+sys.stdout = io.StringIO()
+out = m._take_chosen_variant("webkitgtk", body, {"USE_GTK4": "ON", "USE_WOFF2": "ON"})
+same = m._take_chosen_variant("webkitgtk", body, {"USE_WOFF2": "ON"})
+b2 = body.replace("-D USE_GTK4=ON", "-D USE_GTK4=ON -D X=1").replace(
+    "#       -D CMAKE_INSTALL_PREFIX=/usr \\\\\n#       -D PORT=GTK \\\\\n", "")
+docs = m._take_chosen_variant("x", b2, {"USE_GTK4": "ON"})
+sys.stdout = sys.__stdout__
+act = [l for l in out.splitlines() if not l.lstrip().startswith("#")]
+print("DROPPED", not any("ENABLE_WEBDRIVER" in l for l in act), sum("ENABLE_MINIBROWSER" in l for l in act) == 1)
+print("UNCHOSEN", same == body)
+print("PARTIAL", docs == b2 and b2 != body)
+import subprocess
+f = os.path.join(sys.argv[2], "wk497.sh"); open(f, "w").write(out)
+print("SYNTAX", subprocess.run(["bash", "-n", f]).returncode)
+PYV7
+)"
+for _w in "DROPPED True True" "UNCHOSEN True" "PARTIAL True" "SYNTAX 0"; do
+    printf '%s\n' "$_v7" | grep -qxF "$_w" || _p="$_p;expected '$_w': $(printf '%s' "$_v7" | grep -m1 -E "^${_w%% *}|Error")"
+done
+grep -q '    new = _take_chosen_variant(anchor, body, opts)' "$pm_src" || _p="$_p;machine.conf does not take the variant it picks"
+# claws-mail: libetpan (IMAP) first, both following releases
+_ap7="$(dirname "$LFS_TOOL")/stacks/apps.stack"
+_le="$(grep -n '^git    libetpan ' "$_ap7" | cut -d: -f1)"; _cm="$(grep -n '^tar    claws-mail' "$_ap7" | cut -d: -f1)"
+[ -n "$_le" ] && [ -n "$_cm" ] && [ "$_le" -lt "$_cm" ] || _p="$_p;claws-mail is not in apps.stack after libetpan"
+grep -q 'url=https://www.claws-mail.org/releases/claws-mail-{version}.tar.xz' "$_ap7" || _p="$_p;claws-mail does not follow its releases"
+grep -q 'needs=gtk3,gnutls' "$_ap7" || _p="$_p;claws-mail does not name its book dependencies"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "lfs update reads the book once; info asks it about one package; machine.conf's chosen build is the book's; claws-mail in apps"
+fi
+
+# ---- claws-mail 4.4.0 and libical 4: the calendar plugin waits  (1.14.499)
+# The first build stopped in src/plugins/vcalendar: "invalid initializer",
+# "implicit declaration of function 'icaltime_subtract'" -- 4.4.0 predates
+# libical 4, which BLFS 13.1 ships; upstream's fix (bug 4942) is in git,
+# where the sources test HAVE_LIBICAL_V4.  The plugin is left out only
+# while both hold.
+_p=""
+_cb="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$(dirname "$LFS_TOOL")/stacks/apps.stack" 2>&1 <<'PYCB'
+import sys, types
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+print(next(e["opts"]["build"] for e in m._parse_stack_file(sys.argv[2]) if e["target"] == "claws-mail"))
+PYCB
+)"
+_cw="$T/cm498"; mkdir -p "$_cw/src/plugins/vcalendar" "$_cw/bin"
+printf '#!/bin/sh\necho "CONFIGURE $*"\n' > "$_cw/configure"; chmod +x "$_cw/configure"
+printf '#!/bin/sh\necho MAKE\n' > "$_cw/bin/make"; chmod +x "$_cw/bin/make"
+_cbrun() {   # <libical major> <fixed source: 0|1>
+    printf '#!/bin/sh\n[ "$1" = --atleast-version=4 ] && [ %s -ge 4 ]\n' "$1" > "$_cw/bin/pkg-config"; chmod +x "$_cw/bin/pkg-config"
+    if [ "$2" = 1 ]; then echo '#ifdef HAVE_LIBICAL_V4' > "$_cw/src/plugins/vcalendar/vcal_folder.c"
+    else echo 'struct icalrecurrencetype rrule = icalproperty_get_rrule(prop);' > "$_cw/src/plugins/vcalendar/vcal_folder.c"; fi
+    (cd "$_cw" && PATH="$_cw/bin:$PATH" bash -c "$_cb" 2>&1)
+}
+_r1="$(_cbrun 4 0)"; _r2="$(_cbrun 4 1)"; _r3="$(_cbrun 3 0)"
+printf '%s\n' "$_r1" | grep -q 'CONFIGURE .*--disable-vcalendar-plugin' && printf '%s\n' "$_r1" | grep -qx MAKE \
+    || _p="$_p;libical 4 with 4.4.0's sources does not leave the calendar plugin out: $(printf '%s' "$_r1" | head -2 | tr '\n' ' ')"
+printf '%s\n' "$_r2" | grep -q 'disable-vcalendar' && _p="$_p;a claws-mail that knows libical 4 still loses its calendar plugin"
+printf '%s\n' "$_r3" | grep -q 'disable-vcalendar' && _p="$_p;libical 3 loses the calendar plugin"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "claws-mail: the calendar plugin is left out only for libical 4 with sources that predate it"
+fi
+
+# ---- an application account declared in the stack, next to its package (1.14.500)
+# "claws-mail should have been a shared user ... maybe within the stack file
+# we can somehow tell if its a shared user, so that we dont need that extra
+# setup for the sharedusers anymore".  And `user list` showed all sixteen
+# accounts in `install`: add_package_user makes every account a member.
+_p=""
+_ap5="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$T" 2>&1 <<'PYAP'
+import sys, types, os, io
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+d = os.path.join(sys.argv[2], "ap500"); os.makedirs(d, exist_ok=True)
+open(os.path.join(d, "mail.stack"), "w").write(
+    'tar    mail url=https://x/mail-{version}.tar.xz pkg=mail-{version}.tar.xz\n'
+    'app    mail run="mail {}" share=display,audio dir=yes\n')
+open(os.path.join(d, "desk.stack"), "w").write('include mail\napp    viewer name=view run=viewer dir=no\n')
+m._stack_dirs = lambda: [d]
+es = m._parse_stack_file(os.path.join(d, "desk.stack"))
+print("KINDS", [e["kind"] for e in es])
+print("LINE", m._app_line(es[1]))
+for bad in ('app    Mail run=x\n', 'app    mail runs=x\n', 'app    mail run="a | b"\n', 'app    mail dir=maybe\n'):
+    open(os.path.join(d, "bad.stack"), "w").write(bad)
+    try:
+        m._parse_stack_file(os.path.join(d, "bad.stack")); print("ACCEPTED", bad.strip())
+    except ValueError:
+        pass
+os.unlink(os.path.join(d, "bad.stack"))
+m._user_exists = lambda u: u == "u_viewer"
+for a in (["user", "app-lines"], ["user", "app-lines", "--account", "mail"], ["user", "app-lines", "--existing"]):
+    out = io.StringIO(); sys.stdout = out
+    m.cmd_user_app_lines(m._build_parser().parse_args(a)); sys.stdout = sys.__stdout__
+    print("AL", " ".join(a[2:]) or "-", "/".join(l.split(" | ")[0] for l in out.getvalue().splitlines()))
+e = es[2]
+print("VIEW", m._entry_view(e, {"app viewer/view"}, {}, False)[4:], m._entry_view(e, set(), {}, False)[5])
+# leaving install
+import grp
+class G: gr_mem = ["p_x", "u_viewer"]
+grp.getgrnam = lambda n: G
+ran = []
+m._run = lambda cmd, show_output=False: ran.append(" ".join(cmd)) or True
+sys.stdout = io.StringIO(); m._leave_install_group("u_viewer"); m._leave_install_group("u_other"); sys.stdout = sys.__stdout__
+print("INSTALL", ran)
+PYAP
+)"
+for _w in "KINDS ['tar', 'app', 'app']" "LINE mail |  | mail {} | display,audio | yes | yes | yes | - | " \
+          "AL - mail/viewer" "AL --account mail mail" "AL --existing viewer" \
+          "VIEW ['account', 'done'] not run" "INSTALL ['gpasswd -d u_viewer install']"; do
+    printf '%s\n' "$_ap5" | grep -qxF "$_w" || _p="$_p;expected '$_w': $(printf '%s' "$_ap5" | grep -m1 -E "^${_w%% *}|Error")"
+done
+printf '%s\n' "$_ap5" | grep -q '^ACCEPTED' && _p="$_p;a malformed app entry is accepted: $(printf '%s\n' "$_ap5" | grep -m1 '^ACCEPTED')"
+# app-users.sh: one account, the union of its lines in the conf and the stacks
+_aw="$T/au500"; mkdir -p "$_aw"
+cat > "$_aw/app-users.conf" <<'CONF'
+account | name | app | share | dir | desktop | launcher | groups | icon
+mail    |      | mail | audio | no | yes | yes | - |
+web     |      | browser-mini https://x | display | yes | yes | yes | - |
+@setup web echo hi
+CONF
+cat > "$_aw/pm" <<'PM'
+#!/bin/bash
+case "$*" in
+    "user setup --help") exit 0 ;;
+    "config --show user-prefix") echo u_ ;;
+    "env --system"*) exit 0 ;;
+    "user app-lines --account mail") echo "mail |  | mail {} | display | yes | yes | yes | - | " ;;
+    "user app-lines --existing") exit 0 ;;
+    "user create "*|"user setup "*) echo "CALL $*" >> "$(dirname "$0")/calls"; exit 1 ;;
+esac
+exit 0
+PM
+chmod +x "$_aw/pm"
+: > "$_aw/calls"
+APP_USERS_ONLY=mail APP_USERS_CONF="$_aw/app-users.conf" APP_USERS_PM="$_aw/pm" PKGUSR_SYS_MAIN_USER=me \
+    APP_USERS_PAM="$_aw/pam" APP_USERS_PROFILE_D="$_aw/prof" \
+    bash "$(dirname "$LFS_TOOL")/stacks/app-users.sh" >/dev/null 2>&1
+_c1="$(cat "$_aw/calls")"
+: > "$_aw/calls"
+APP_USERS_CONF="$_aw/app-users.conf" APP_USERS_PM="$_aw/pm" PKGUSR_SYS_MAIN_USER=me \
+    APP_USERS_PAM="$_aw/pam" APP_USERS_PROFILE_D="$_aw/prof" \
+    bash "$(dirname "$LFS_TOOL")/stacks/app-users.sh" >/dev/null 2>&1
+_c2="$(cat "$_aw/calls")"
+[ "$_c1" = "CALL user create mail --access audio,display --share-dir" ] \
+    || _p="$_p;one account from a stack is not its conf and stack lines together: '$_c1'"
+printf '%s\n' "$_c2" | grep -qx 'CALL user create mail --access audio' \
+    && printf '%s\n' "$_c2" | grep -qx 'CALL user create web --access display --share-dir' \
+    || _p="$_p;a full run does not set up every account of the conf: '$(printf '%s' "$_c2" | tr '\n' ';')'"
+grep -q '    _leave_install_group(u)' "$pm_src" || _p="$_p;an application account stays in install"
+# (1.14.501: the check is app-users.sh --check; claws-mail's line is in the stacks' common layout)
+grep -q 'case "$_inst" in \*",$_pfx$_a,"\*) exit 1 ;; esac' "$(dirname "$LFS_TOOL")/stacks/app-users.sh" \
+    || _p="$_p;cfg app-users does not notice an account in install"
+grep -qE '^app +claws-mail +share=display +dir=yes +run=claws-mail' "$(dirname "$LFS_TOOL")/stacks/apps.stack" \
+    || _p="$_p;claws-mail has no account of its own"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "an app entry makes its account at its place in the stack, with all its lines; app accounts leave install"
+fi
+
+# ---- every application account is an `app` line in a stack  (1.14.501) ----
+# "what is with all the other shared users? ... make sure we have one clear
+# point to set up the shared users ... it shall be the same for all of my
+# shared users."  claws-mail was an `app` line; the sixteen others were in
+# app-users.conf.  Now all are `app` lines, after the package each runs.
+_p=""
+_sd1="$(dirname "$LFS_TOOL")/stacks"
+_a1="$(PKGUSR_CONFIG=/dev/null PM_STACK_DIR="$_sd1" python3 - "$(realpath "$pm_src")" "$_sd1" 2>&1 <<'PYA1'
+import sys, types, os, collections
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+d = sys.argv[2]
+m._stack_dirs = lambda: [d]
+apps = m._app_entries_all()
+print("ACCOUNTS", " ".join(sorted({e["target"] for e in apps})))
+print("LAUNCHERS", len(apps))
+keys = [m._entry_key(e) for e in apps]
+print("KEYS-UNIQUE", len(keys) == len(set(keys)))
+# each after the entry that builds its program
+def after(stack, build_kind, build_target, acct):
+    es = m._parse_stack_file(os.path.join(d, stack + ".stack"))
+    ib = next((i for i, e in enumerate(es) if e["kind"] == build_kind and e["target"] == build_target), None)
+    ia = [i for i, e in enumerate(es) if e["kind"] == "app" and e["target"] == acct]
+    return ib is not None and ia and min(ia) > ib
+print("ORDER", after("sway", "git", "browser", "browser"), after("sway", "git", "browser", "claude"),
+      after("media", "book", "mpv", "mpv"), after("apps", "book", "libreoffice", "libreoffice"),
+      after("apps", "tar", "claws-mail", "claws-mail"))
+conf = [l for l in open(os.path.join(d, "app-users.conf"))
+        if l.strip() and not l.lstrip().startswith("#") and l.split("|")[0].strip() != "account"]
+print("CONF-LINES", len(conf))
+g = next(e for e in apps if e["opts"].get("name") == "google")
+print("GOOGLE", m._app_line(g))
+PYA1
+)"
+for _w in "ACCOUNTS browser chatgpt claude claws-mail codeberg deepseek discord dokus gemini git github grok libreoffice mercury mpv nrwgpt reddit youtube" \
+          "LAUNCHERS 24" "KEYS-UNIQUE True" "ORDER True True True True True" "CONF-LINES 0" \
+          "GOOGLE browser | google | browser-mini https://www.google.com/search?q={https://www.google.com/} --download-dir ~/Shared | display,audio | yes | yes | yes | - | "; do
+    printf '%s\n' "$_a1" | grep -qxF "$_w" || _p="$_p;expected '$_w': $(printf '%s' "$_a1" | grep -m1 -E "^${_w%% *}|Error")"
+done
+# app-users.sh --check: what the step keeps true, from the stacks' accounts
+_cw1="$T/chk501"; mkdir -p "$_cw1/bin"
+printf '#!/bin/sh\ncase "$*" in "user app-lines --names") echo mail ;; "config --show user-prefix") echo u_ ;; esac\n' > "$_cw1/pm"
+printf '#!/bin/sh\n' > "$_cw1/xrs"; chmod +x "$_cw1/pm" "$_cw1/xrs"
+printf '#!/bin/sh\ncase "$1 $2" in "passwd u_mail") echo "u_mail:x:1:1::/home/shared_user/u_mail:/bin/bash" ;; "group install") echo "install:x:9999:p_a,$(cat %s/inst)" ;; *) exit 2 ;; esac\n' "$_cw1" > "$_cw1/bin/getent"
+chmod +x "$_cw1/bin/getent"
+printf 'auth sufficient pam_exec.so quiet /etc/pam.d/su_u_user\n' > "$_cw1/su"
+_chk1() { PATH="$_cw1/bin:$PATH" APP_USERS_PM="$_cw1/pm" APP_USERS_XRS="$1" APP_USERS_PAM_SU="$_cw1/su" \
+          APP_USERS_PAM="$_cw1/none" APP_USERS_CONF="$_sd1/app-users.conf" PKGUSR_SYS_MAIN_USER=nobody-here \
+          bash "$_sd1/app-users.sh" --check >/dev/null 2>&1; echo $?; }
+echo p_b > "$_cw1/inst"; _k1="$(_chk1 "$_cw1/xrs")"
+echo u_mail > "$_cw1/inst"; _k2="$(_chk1 "$_cw1/xrs")"
+echo p_b > "$_cw1/inst"; _k3="$(_chk1 "$_cw1/missing")"
+[ "$_k1 $_k2 $_k3" = "0 1 1" ] || _p="$_p;app-users.sh --check: fine/in-install/no-session-script gave $_k1 $_k2 $_k3, not 0 1 1"
+grep -q "expect='bash \"\${PM_STACK_DIR:-/etc/pkgusr/stacks}/app-users.sh\" --check'" "$_sd1/services.stack" \
+    || _p="$_p;cfg app-users does not use app-users.sh --check"
+grep -q 'note "no application accounts yet' "$_sd1/app-users.sh" || _p="$_p;a machine with no accounts yet fails cfg app-users"
+sed -n '/^def cmd_stack/,$p' "$pm_src" | grep -q 'elif kind == "app" and target in _app_ran:' \
+    || _p="$_p;an account with four launchers is set up four times in one run"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "all 18 accounts are app lines after their programs; app-users.conf ships empty; the check reads the stacks"
 fi
 
 # ---- late-deps in the table every list uses  (1.14.494) ------------------- #

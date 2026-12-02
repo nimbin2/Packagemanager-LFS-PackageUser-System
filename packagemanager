@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.496)
+# AI-modified: Claude Opus 5.5 (1.14.501)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -189,7 +189,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.496"
+TOOL_VERSION = "1.14.501"
 
 
 def _build_id():
@@ -1561,104 +1561,14 @@ def count_pkg_files(pkg_list):
         return None
 
 
-_STATE_COLOR = {"installed": colors.green,
-                "unvalidated": colors.cyan,
-                "not installed": colors.yellow,
-                "broken": colors.red}
-
-
-def print_user_details(u):
-    m = u.meta
-    expected = book_version(u.name or u.search)
-    state, why = assess(u, expected)
-    head = f"{u.name or u.search}"
-    if u.version:
-        head += f"  ({u.version})"
-    print(f"\n{colors.cyan}{head}{colors.normal}  "
-          f"[{_STATE_COLOR.get(state, '')}{state}{colors.normal}]")
-    # `why` EXISTS TO EXPLAIN A VERDICT THAT NEEDS EXPLAINING.
-    #
-    # For an installed package it was printing the routine sentence every
-    # time -- "recorded files present (the page names no targets to verify
-    # against)" above the very fields it is talking about -- so the one line
-    # that ever matters was indistinguishable from noise.  Routine reasons
-    # are dropped; anything unusual is kept and labelled `note`, because for
-    # an installed package it is a note, not a justification.
-    _routine = ("all installed_* targets present",
-                "recorded files present",
-                "its script names no verifiable target")
-    _dull = any(r in (why or "") for r in _routine)
-    if why and not (state == "installed" and _dull):
-        _label = "note" if state == "installed" else "why"
-        print(f"  {colors.dim}{_label:<12}{colors.normal}: {why}")
-    # THE VERSION IS THE FIRST THING ANYONE WANTS, and it was only in the
-    # header -- shown when `u.version` happened to be set, and silent
-    # otherwise.  webkitgtk printed uid, home, 1727 files and every
-    # dependency, and not which webkitgtk.
-    #
-    # `name_version` is in the install script itself (WebKitGTK-2.50.2), so
-    # when the recorded version is missing there is still an answer; it just
-    # has to say which answer it is.  And the BOOK's version belongs beside
-    # it: "is this current" is the question behind the question.
-    # JUST THE NUMBER.  The header already says WebKitGTK-2.50.5, so
-    # repeating the name in the field made the two lines look like two
-    # different facts.
-    def _ver_only(nv):
-        m2 = re.search(r"-([0-9][0-9A-Za-z.\-_+]*)$", nv or "")
-        return m2.group(1) if m2 else (nv or "")
-    _nv = m.get("name_version") or ""
-    _inst = _ver_only(u.version or "")
-    if not _inst and _nv:
-        _inst = _ver_only(_nv)
-        if _inst:
-            _inst += "  (from the install script, not recorded)"
-    _book = _ver_only(expected or "")
-    rows = [
-        ("version", _inst or "not recorded, and the script does not name one"),
-        ("book", _book if _book and _book not in _inst else None),
-        ("uid/gid", f"{u.uid}/{u.gid}" if u.has_user else None),
-        ("home", u.home),
-        ("link", m.get("link")),
-        ("md5", m.get("md5_sum")),
-        ("info", m.get("info")),
-        ("required", ", ".join(m.get("required", [])) or None),
-        ("recommended", ", ".join(m.get("recommended", [])) or None),
-        ("optional", ", ".join(m.get("optional", [])) or None),
-        ("groups", ", ".join(m.get("install_groups", [])) or None),
-        ("files", count_pkg_files(u.pkg_list)),
-    ]
-    for label, value in rows:
-        if value is None or value == "":
-            continue
-        if label == "info":
-            lines = [ln.strip() for ln in str(value).replace("\\n", "\n").split("\n")
-                     if ln.strip()]
-            # THE BOOK'S BLURB REPEATS THE DEPENDENCY LISTS, which are three
-            # rows further down: webkitgtk printed 18 required packages
-            # twice, in different spellings, and the description they were
-            # attached to scrolled away.  Keep the prose, drop the lines that
-            # are just a dependency list.
-            _deps = set()
-            for _k in ("required", "recommended", "optional"):
-                for _d in m.get(_k, []):
-                    _deps.add(_d.split("-")[0].lower())
-            def _is_dep_list(ln):
-                parts = [x.strip() for x in ln.replace(" and ", ", ").split(",")
-                         if x.strip()]
-                if len(parts) < 3:
-                    return False
-                hit = sum(1 for x in parts
-                          if x.split("-")[0].lower().replace(" ", "-") in _deps
-                          or x.split("-")[0].lower() in _deps)
-                return hit >= max(2, len(parts) // 2)
-            lines = [ln for ln in lines if not _is_dep_list(ln)]
-            if not lines:
-                continue
-            print(f"  {label:<12}: {lines[0]}")
-            for extra in lines[1:]:
-                print(f"  {'':<12}  {extra}")
-        else:
-            print(f"  {label:<12}: {value}")
+# THE VERIFY VERDICT'S COLOURS -- a separate name since 1.14.497.  The
+# shared table's _STATE_COLOR (colour NAMES, read with getattr) was defined
+# later in this file under the same name and replaced this one, so `info`
+# and `verify` printed "[greeninstalled]" and "[yellownot installed]".
+_VERIFY_COLOR = {"installed": colors.green,
+                 "unvalidated": colors.cyan,
+                 "not installed": colors.yellow,
+                 "broken": colors.red}
 
 
 def print_user_short(users, versions=None):
@@ -1668,39 +1578,248 @@ def print_user_short(users, versions=None):
         name = (u.name or u.search)
         anchor = u.meta.get("name") or name
         st, _ = assess(u, versions.get(anchor), run_cmd=False)
-        color = _STATE_COLOR.get(st, "")
+        color = _VERIFY_COLOR.get(st, "")
         print(f"{name.ljust(width)}  {color}{st:<12}{colors.normal} "
               f"{u.version or ''}".rstrip())
 
 
 def book_info(anchor):
     """Parse `blfs debug <anchor>` into a dict (works for any book package,
-    installed or not)."""
+    installed or not).  The dependency fields come back as lists."""
     rc, out, _ = run_blfs(["debug", anchor])
-    if rc != 0 or "resolve" in out and "not an installable" in out:
-        # still return whatever fields parsed (title may be absent)
-        pass
     info = {}
     for line in (out or "").splitlines():
         m = re.match(r"^([\w /]+?)\s*:\s*(.*)$", line)
         if m:
             info[m.group(1).strip()] = m.group(2).strip()
+    # blfs prints the dependency lists as Python lists; `info thunderbird`
+    # showed them that way: ['Cbindgen-0.29.4', 'GTK-3.24.52', ...]
+    import ast
+    for k in ("required", "recommended", "optional"):
+        v = info.get(k)
+        if v and v.startswith("["):
+            try:
+                info[k] = [str(x) for x in ast.literal_eval(v)]
+            except (ValueError, SyntaxError):
+                pass
     return info or None
 
 
-def print_book_info(anchor):
-    """Show the book's view of a package (version, link, deps, description) --
-    useful when the package isn't installed yet."""
-    bi = book_info(anchor)
-    if not bi or not bi.get("title"):
+# =========================================================================== #
+# info: one package, readable                                     (1.14.497)
+# =========================================================================== #
+#
+# "maybe we can make the output better layouted, readable.  also maybe add
+# if its newest or can get upgrade (to which version) and where it is coming
+# from".  `info` printed the verify verdict as the state, the version without
+# what the book has, a description with three dependency lists pasted into
+# it, and for a package not installed the lists as Python lists -- and then
+# called a package nobody asked for "in need of attention".
+#
+# Now it speaks the words of `list` and `stack show` (current, update
+# available, not installed, ...) from the same views, says where the newest
+# version comes from (which book, git ref, release site) and which stacks
+# carry the package, and keeps the verify verdict to one `check` line that
+# appears only when there is something to check.
+
+_INFO_LABEL = 12
+
+
+def _info_row(label, value, colour=""):
+    if value is None or value == "" or value == []:
         return
-    print(f"  {colors.dim}(from the BLFS book){colors.normal}")
-    for label, key in (("book version", "title"), ("link", "link"),
-                       ("md5", "md5"), ("required", "required"),
-                       ("recommended", "recommended"), ("optional", "optional")):
-        val = bi.get(key)
-        if val and val not in ("[]", ""):
-            print(f"  {label:<12}: {val}")
+    import textwrap
+    width = max(60, min(shutil.get_terminal_size((100, 20)).columns, 110))
+    pad = " " * (2 + _INFO_LABEL)
+    text = ", ".join(value) if isinstance(value, (list, tuple)) else str(value)
+    lines = textwrap.wrap(text, width=width - len(pad), break_long_words=False,
+                          break_on_hyphens=False) or [""]
+    print("  %s%-*s%s%s%s" % (colors.dim, _INFO_LABEL, label, colors.normal,
+                              colour, lines[0]) + (colors.normal if colour else ""))
+    for ln in lines[1:]:
+        print(pad + colour + ln + (colors.normal if colour else ""))
+
+
+def _about_text(info):
+    """The page's description: its first paragraph.  The rest of the stored
+    text is where the book's dependency notes leaked in."""
+    for ln in str(info or "").replace("\\n", "\n").split("\n"):
+        if ln.strip():
+            return ln.strip()
+    return ""
+
+
+def _stacks_defining(name):
+    """[(stack, in_use)] -- the stacks whose OWN file has an entry for this
+    package (not the ones that only include it); in_use when that stack has
+    been run here."""
+    out, seen = [], set()
+    pat = re.compile(r"(?mi)^(?:book|git|tar|cfg|check)[ \t]+%s(?=[ \t\\]|$)"
+                     % re.escape(name))
+    for d in _stack_dirs():
+        for f in sorted(glob.glob(os.path.join(d, "*.stack"))):
+            b = os.path.basename(f)[:-len(".stack")]
+            if b in seen:
+                continue
+            seen.add(b)
+            try:
+                t = open(f, encoding="utf-8", errors="replace").read()
+            except OSError:
+                continue
+            if pat.search(t):
+                try:
+                    used = bool(_stack_done_set(f))
+                except Exception:
+                    used = False
+                out.append((b, used))
+    return out
+
+
+_LFS_PORCELAIN = {}
+
+
+def _lfs_versions(name=None):
+    """({name: (installed, book)}, the book it compared with) from
+    `lfs update --porcelain --include-current [name]`; ({}, '') without lfs.
+    With a name lfs looks up that one package (1.14.498: `info bash` asked
+    about all of them)."""
+    key = (name or "").lower() or "*"
+    if key in _LFS_PORCELAIN:
+        return _LFS_PORCELAIN[key]
+    lfs_bin = shutil.which("lfs") or ("/usr/bin/lfs" if os.access(
+        "/usr/bin/lfs", os.X_OK) else None)
+    rows, book = {}, ""
+    if lfs_bin:
+        try:
+            r = subprocess.run([lfs_bin, "update", "--porcelain", "--include-current"]
+                               + ([name] if name else []),
+                               capture_output=True, text=True, timeout=600)
+            for ln in (r.stdout or "").splitlines():
+                parts = ln.split("\t")
+                if len(parts) == 3 and parts[0]:
+                    rows[parts[0].lower()] = (parts[1], parts[2])
+            m = re.search(r"^compared-with: (.+)$", r.stderr or "", re.M)
+            book = m.group(1).strip() if m else ""
+        except Exception:
+            pass
+    _LFS_PORCELAIN[key] = (rows, book)
+    return rows, book
+
+
+def _info_source(n, u, entry, vmaps, remote):
+    """(installed, newest, state, where-from, url) for `info`, from the same
+    views `list` and `stack show` use."""
+    ok = u.state == "installed"
+    if entry and entry["kind"] == "tar":
+        i, a, s, st = _tar_view(entry, remote, ok or _stack_entry_installed(entry))
+        how = ("newest release on " + s.split()[0]) if _tar_follows(entry["opts"]) \
+            else "a fixed release (%s)" % s
+        if s.startswith("tarball"):
+            how = ("newest release in its download directory"
+                   if _tar_follows(entry["opts"]) else "a fixed tarball")
+        return i, a, st, "release tarball, " + how, entry["opts"].get("url")
+    if (entry and entry["kind"] == "git") or _is_git_package(n):
+        ref = entry["opts"].get("ref") if entry else None
+        i, a, s, st = _git_view(n, remote, ref, ok)
+        f, g = _follow_spec(ref)
+        how = (("git, newest release" + (" matching %s" % g if g else ""))
+               if f else ("git, branch %s" % ref) if ref else "git")
+        url = (entry["opts"].get("url") if entry else "") or \
+            (gather_user(n).meta.get("link") if ok else "")
+        return i, a, st, how, url
+    script = _install_script_of(n) if ok else None
+    try:
+        lfs_built = bool(script) and _is_lfs_book_script(
+            open(script, encoding="utf-8", errors="replace").read(4000))
+    except OSError:
+        lfs_built = False
+    if lfs_built:
+        rows, book = _lfs_versions(n)
+        inst = _nv_version(u.version) if u.version else "?"
+        row = rows.get(n.lower())
+        if row:
+            # lfs answers with name-versions (Bash-5.3): the number only
+            have, bv = _nv_version(row[0]), _nv_version(row[1])
+            st = "current" if _same_version(bv, have) else (
+                "newer than book" if _vsort_key(have) > _vsort_key(bv)
+                else "update available")
+            return have or inst, bv, st, "LFS book " + (book or "?"), u.meta.get("link")
+        return inst, "-", "installed", "LFS book (lfs update did not answer)", u.meta.get("link")
+    i, a, s, st = _book_view(n, vmaps)
+    lbl = "BLFS book " + s if s not in ("book", "?") else "BLFS book"
+    if s == "svn":
+        lbl = "BLFS svn (the SysV edition)"
+    if st == "not in book" or a in ("-", ""):
+        lbl = "in no book"
+    return i, a, st, lbl, u.meta.get("link")
+
+
+def print_package_info(u, entries, vmaps, remote=True, book=True):
+    """One package, labelled rows.  Returns (state, verify-verdict, why)."""
+    n = u.name or u.search
+    n = unprefix_pkgusr(n) if n else n
+    m = u.meta or {}
+    i, a, st, how, url = _info_source(n, u, entries.get(n), vmaps, remote)
+    # BROKEN IS STILL SOMETHING THAT IS HERE: a home without its account (or
+    # the reverse) has a version, a home and a reason to show
+    present = u.state != "not installed"
+    vst, why = assess(u, book_version(m.get("name") or n)) if present \
+        else (u.state, "")
+    head_state = "broken" if vst == "broken" else st
+    col = getattr(colors, _STATE_COLOR.get(head_state, ""), "") \
+        if head_state in _STATE_COLOR else (colors.red if head_state == "broken" else "")
+    print()
+    print("%s%s%s  %s%s%s" % (colors.cyan, n, colors.normal, col, head_state, colors.normal))
+    bi = None
+    if not present and book:
+        bi = book_info(n) or {}
+    installed = present
+    if installed and i in ("-", "?", "", None):
+        if u.version:
+            i = _nv_version(u.version)
+        elif m.get("name_version"):
+            # not recorded: the install script names it -- and says so
+            i = _nv_version(m["name_version"]) + "  (from the install script, not recorded)"
+    if installed:
+        _info_row("installed", i)
+    if a and a not in ("-", "?"):
+        _info_row("newest", "%s  (%s)" % (a, how))
+    elif how:
+        _info_row("from", how)
+    if st == "update available":
+        _info_row("update", "packagemanager update %s --run" % n, colors.cyan)
+    stk = _stacks_defining(n)
+    if stk:
+        used = [s for s, on in stk if on]
+        txt = ", ".join(s for s, _on in stk)
+        if not installed and used:
+            txt += "  -- not built yet:  packagemanager stack %s --only %s --run" % (used[0], n)
+        _info_row("stack", txt)
+    if installed:
+        files = count_pkg_files(u.pkg_list)
+        _info_row("account", "%s, %s, %s%s" % (
+            pkgusr_name(n), ("uid %s" % u.uid) if u.has_user else "no account",
+            u.home or "no home", (", %d file(s)" % files) if files else ""))
+        _routine = ("all installed_* targets present", "recorded files present",
+                    "its script names no verifiable target")
+        if vst != "installed":
+            _info_row("check", "%s -- %s" % (vst, why), colors.yellow)
+            _info_row("", "packagemanager verify %s" % n)
+        elif why and not any(r in why for r in _routine):
+            _info_row("check", "ok -- " + why)
+    about = _about_text(m.get("info")) or _about_text((bi or {}).get("info"))
+    _info_row("about", about)
+    link = url or (bi or {}).get("link")
+    md5 = m.get("md5_sum") or (bi or {}).get("md5")
+    _info_row("download", (link + ("   md5 " + md5 if md5 else "")) if link else None)
+    for k in ("required", "recommended", "optional"):
+        v = m.get(k) if installed else (bi or {}).get(k)
+        _info_row(k, v if isinstance(v, list) else (v or None))
+    if installed and m.get("install_groups"):
+        _info_row("groups", m.get("install_groups"))
+    if not installed and not stk:
+        _info_row("get it", "packagemanager install %s --run --recursive" % n)
+    return head_state, vst, why
 
 
 def _script_name_version(path):
@@ -3116,7 +3235,7 @@ def _apply_machine_opts_inner(anchor, script_path):
                         ", ".join(sorted(opts)), anchor))
         printWarning("  (an autotools package takes configure_args instead)")
         return
-    new = body
+    new = _take_chosen_variant(anchor, body, opts)
     applied = []
     for k, v in opts.items():
         # `-D key=value` WITH A SPACE is how the book writes them.
@@ -3150,6 +3269,87 @@ def _apply_machine_opts_inner(anchor, script_path):
         with open(script_path, "w") as f:
             f.write(new)
         printInfo("  machine.conf [%s]: %s" % (anchor, ", ".join(applied)))
+
+
+_DOPT_RE = re.compile(r"-D\s*([A-Za-z0-9_.:-]+)\s*=\s*('[^']*'|[^\s\\]+)")
+
+
+def _take_chosen_variant(anchor, body, opts):
+    """machine.conf picked the page's OTHER build: take that build's options.
+
+    WebKitGTK's page gives two builds that differ in USE_GTK4 -- and in one
+    more option: the GTK-3 build passes -D ENABLE_WEBDRIVER=OFF ("because
+    the WebKitWebDriver from the GTK-3 build will be overwritten by the
+    GTK-4 build anyway"), the GTK-4 build does not.  The script runs the
+    first build; `[webkitgtk] USE_GTK4 = ON` turned it into a GTK-4 build
+    that still had WebDriver off, and `info webkitgtk` reported
+    "missing: program WebKitWebDriver" (1.14.498).
+
+    When a machine.conf -D value disagrees with the active build and agrees
+    with a skipped variant block of the same page, the active build becomes
+    that variant: options only the active build has are dropped, values the
+    variant sets differently are taken.  machine.conf is applied after, so
+    it still has the last word."""
+    lines = body.split("\n")
+    active = "\n".join(l for l in lines if not l.lstrip().startswith("#"))
+    act = dict(_DOPT_RE.findall(active))
+    if not act or not opts:
+        return body
+    blocks, i = [], 0
+    while i < len(lines):
+        st = lines[i].strip()
+        if st.startswith("## SKIPPED -- the book says:") or st.startswith("## OPTIONAL, skipped"):
+            j, txt = i + 1, []
+            while j < len(lines) and lines[j].lstrip().startswith("#") \
+                    and not lines[j].lstrip().startswith("##"):
+                txt.append(lines[j].lstrip()[1:])
+                j += 1
+            blocks.append((st, "\n".join(txt)))
+            i = j
+        else:
+            i += 1
+    for head, txt in blocks:
+        if not re.search(r"\b(cmake|meson)\b", txt):
+            continue
+        var = dict(_DOPT_RE.findall(txt))
+        chosen = [k for k, v in opts.items()
+                  if k in var and var[k] == str(v) and k in act and act[k] != str(v)]
+        if not chosen:
+            continue
+        # A WHOLE OTHER BUILD, not a block that sets one option ("for the
+        # documentation, add -D docs=true"): it must carry most of the
+        # active build's own options, or dropping the rest would gut it.
+        _base = [k for k in act if k not in opts]
+        if sum(1 for k in _base if k in var) < max(3, 0.6 * len(_base)):
+            continue
+        drop = [k for k in act if k not in var and k not in opts]
+        take = {k: var[k] for k in var if k in act and act[k] != var[k] and k not in opts}
+        if not drop and not take:
+            return body
+        out = []
+        for l in lines:
+            if l.lstrip().startswith("#"):
+                out.append(l)
+                continue
+            for k in drop:
+                if re.fullmatch(r"\s*-D\s*%s\s*=\s*\S+\s*\\?\s*" % re.escape(k), l):
+                    l = None
+                    break
+                l = re.sub(r"\s*-D\s*%s\s*=\s*(?:'[^']*'|[^\s\\]+)" % re.escape(k), "", l)
+            if l is None:
+                continue
+            for k, v in take.items():
+                l = re.sub(r"-D(\s*)%s(\s*)=(\s*)(?:'[^']*'|[^\s\\]+)" % re.escape(k),
+                           lambda m, k=k, v=v: "-D%s%s%s=%s%s" % (m.group(1), k, m.group(2), m.group(3), v), l)
+            out.append(l)
+        import textwrap
+        _what = textwrap.shorten(head.split("the book says:", 1)[-1].strip(), 60,
+                                 placeholder=" ...")
+        printInfo("  machine.conf [%s]: %s is the page's other build (%s) -- its options apply%s"
+                  % (anchor, ", ".join("%s=%s" % (k, opts[k]) for k in chosen), _what,
+                     ("; dropped " + ", ".join("%s=%s" % (k, act[k]) for k in drop)) if drop else ""))
+        return "\n".join(out)
+    return body
 
 
 def _which_program(prog):
@@ -3322,6 +3522,33 @@ def _version_number(name_version):
     return m.group(0) if m else None
 
 
+def _script_assignments(name):
+    """{VAR: value} of the plain assignments in the installed build's script
+    (VAR=x, export VAR=x, quoted or not)."""
+    try:
+        text = open(_install_script_of(name) or "", encoding="utf-8",
+                    errors="replace").read()
+    except OSError:
+        return {}
+    vals = {}
+    for mm in re.finditer(r"""(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"]*)"|'([^']*)'|([^\s;#]*))""",
+                          text):
+        vals[mm.group(1)] = next(g for g in mm.groups()[1:] if g is not None)
+    return vals
+
+
+def _expand_target_vars(paths, vals):
+    """$VAR / ${VAR} filled in from the script; a target that still has a
+    variable in it cannot be judged and is left out, not called missing."""
+    out = []
+    for p in paths:
+        q = re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?",
+                   lambda mm: vals.get(mm.group(1), mm.group(0)), p)
+        if "$" not in q:
+            out.append(q)
+    return out
+
+
 def assess(u, expected=None, run_cmd=True):
     """Layered install assessment.  Returns (status, reason):
       installed    -- evidence + validated (files exist / version confirmed)
@@ -3364,6 +3591,13 @@ def assess(u, expected=None, run_cmd=True):
 
     # 2) check the concrete targets the script says it installs
     progs, libs, dirs = install_targets(m)
+    # A TARGET WRITTEN WITH A VARIABLE (1.14.497).  LibreOffice's page names
+    # "$LO_PREFIX/lib/libreoffice", and that string was looked for as it
+    # stands -- "unvalidated: missing: dir $LO_PREFIX/lib/libreoffice" on a
+    # working install.  The script sets the variable; read it from there.
+    if any("$" in x for x in dirs + libs + progs):
+        _vals = _script_assignments(u.name or u.search)
+        progs, libs, dirs = (_expand_target_vars(x, _vals) for x in (progs, libs, dirs))
     missing = []
     for p in progs:
         if not _which_program(p):
@@ -3510,7 +3744,7 @@ def cmd_verify(args):
         st, why = assess(u, versions.get(anchor))
         counts[st] = counts.get(st, 0) + 1
         _states[name] = st
-        color = _STATE_COLOR.get(st, "")
+        color = _VERIFY_COLOR.get(st, "")
         print(f"  {name:<24} {color}{st:<12}{colors.normal} {why}")
         # A PIP MODULE INSTALLED BEFORE 1.14.37 HAS NO RECORD AT ALL.
         #
@@ -3526,7 +3760,7 @@ def cmd_verify(args):
             counts["not installed"] -= 1
             counts[st] = counts.get(st, 0) + 1
             _states[name] = st
-            color = _STATE_COLOR.get(st, "")
+            color = _VERIFY_COLOR.get(st, "")
             print(f"  {name:<24} {color}{st:<12}{colors.normal} {why}")
             continue
         if args.fix and st == "not installed" and u.has_user and u.home \
@@ -3600,43 +3834,44 @@ def cmd_info(args):
     else:
         short = args.packages == ["all"]
 
-    printHeader("Package-user info")
-    print()
-    versions = book_versions_all()
     if short:
-        print_user_short(users, versions)
-    else:
-        for u in users:
-            print_user_details(u)
-            st, _ = assess(u, versions.get(u.meta.get("name") or u.name or u.search),
-                           run_cmd=False)
-            if st in ("not installed", "unvalidated") and not args.no_book:
-                print_book_info(u.name or u.search)
-
-    # THREE BUGS IN TWO LINES, and `info` crashed after printing everything
-    # it was asked for:
-    #     NameError: name '_states' is not defined
-    # `_states` was never initialised here (it belongs to verify's loop,
-    # where this was copied from), `name` does not exist in this scope --
-    # `anchor` does -- and the line was there twice.  The dict is worth
-    # having: it is what names the packages that need attention.
-    counts, _states = {}, {}
-    for u in users:
-        anchor = u.meta.get("name") or u.name or u.search
-        st, _ = assess(u, versions.get(anchor), run_cmd=False)
-        counts[st] = counts.get(st, 0) + 1
-        _states[anchor] = st
-    print(f"\nTotal: {len(users)}   " +
-          "   ".join(f"{k}: {v}" for k, v in sorted(counts.items())))
-    # ...and say which ones, where the eye lands, rather than leaving the
-    # reader to match a count against the list above.
-    _act = [n for n, st in _states.items()
-            if st in ("not installed", "broken")]
-    if _act:
+        printHeader("Package-user info")
         print()
-        printWarning("%d of these need attention: %s"
-                     % (len(_act), ", ".join(sorted(_act))))
-        printInfo("  what and why:  packagemanager verify %s" % " ".join(sorted(_act)))
+        print_user_short(users, book_versions_all())
+        return
+
+    entries = {}
+    for d in _stack_dirs():
+        for f in sorted(glob.glob(os.path.join(d, "*.stack"))):
+            try:
+                for e in _parse_stack_file(f):
+                    if e["kind"] in ("git", "tar"):
+                        entries.setdefault(e["target"], e)
+            except (OSError, ValueError):
+                continue
+    vmaps, states, check = {}, [], []
+    _QUIET_BOOK_NOTES[0] = True
+    try:
+        for u in users:
+            st, vst, _why = print_package_info(
+                u, entries, vmaps, remote=not getattr(args, "offline", False),
+                book=not args.no_book)
+            states.append(st)
+            if vst in ("unvalidated", "broken"):
+                check.append(unprefix_pkgusr(u.name or u.search))
+    finally:
+        _QUIET_BOOK_NOTES[0] = False
+    # A PACKAGE THAT IS NOT INSTALLED IS NOT A PROBLEM.  "1 of these need
+    # attention: thunderbird" was said of a package nobody had asked to
+    # install; one that a stack in use still lacks says so on its own
+    # `stack` row.  What is listed here is what verify finds wrong with an
+    # INSTALLED package.
+    if len(users) > 1:
+        print()
+        printInfo("%d package(s): %s" % (len(users), _state_counts(states)))
+    if check and len(users) > 1:
+        printInfo("  installed, with something to check:  packagemanager verify %s"
+                  % " ".join(check))
 
 
 # =========================================================================== #
@@ -12364,6 +12599,17 @@ def _link_xdg_profile(main, u):
         printWarning(f"  could not link {target}: {e}")
 
 
+def _leave_install_group(u):
+    try:
+        import grp
+        members = grp.getgrnam("install").gr_mem
+    except (KeyError, ImportError):
+        return
+    if u in members and _run(["gpasswd", "-d", u, "install"]):
+        printInfo(f"  {u} left 'install' (it may not write install directories;"
+                  f" it is not a package user)")
+
+
 def _setup_application_user(u, args):
     """Make an application user actually usable from your own account.
 
@@ -12376,6 +12622,13 @@ def _setup_application_user(u, args):
     """
     home = _app_home(u)
     main = main_user()
+    # 0. AN APPLICATION ACCOUNT IS NOT A PACKAGE USER (1.14.500).  The
+    #    account is made by add_package_user, which puts every account it
+    #    makes in `install` -- the group that may create files in /usr/bin,
+    #    /usr/lib and the other install directories.  `user list` showed all
+    #    sixteen accounts in it: a browser tab that got out could have put a
+    #    program into /usr/bin.  Nothing an application runs needs it.
+    _leave_install_group(u)
     if not main:
         printWarning("\nNo main user is set, so this account cannot be reached "
                      "from your own.")
@@ -15623,7 +15876,7 @@ def _parse_stack_file(path):
     import shlex
     entries = []
     kinds = ("book", "git", "tar", "check", "cfg", "avoid", "include",
-             "from-book")
+             "from-book", "app")
     # `from-book svn`: the book entries of THIS file below it read that book
     # (an entry's own from-book= wins; `from-book default` ends it).  Not
     # inherited by an included file, and not passed up to the includer.
@@ -15750,6 +16003,8 @@ def _parse_stack_file(path):
                 # does not want either
                 entries.append({"kind": "avoid", "target": target, "opts": opts})
                 continue
+            if kind == "app":
+                _app_entry_check(path, n, target, opts)
             if kind == "git" and "url" not in opts:
                 raise ValueError("%s:%d: a git entry needs url=" % (path, n))
             if kind == "tar" and ("url" not in opts or "pkg" not in opts):
@@ -15765,6 +16020,127 @@ def _parse_stack_file(path):
         if _top_parse:
             _PARSE_TLS.spliced = None
     return entries
+
+
+# =========================================================================== #
+# app: an application account, declared where its package is   (1.14.500)
+# =========================================================================== #
+#
+# "claws-mail should have been a shared user ... maybe within the stack
+# file we can somehow tell if its a shared user, so that we dont need that
+# extra setup for the sharedusers anymore."  The accounts were declared in
+# app-users.conf, one file away from the package that needs them, so adding
+# claws-mail to apps.stack left it running as nobody in particular.
+#
+#     tar    claws-mail url=... pkg=...
+#     app    claws-mail run=claws-mail share=display dir=yes
+#
+# An `app` line is one app-users.conf line in a stack's key=value form, and
+# it is carried out at its place in the stack -- after the package it runs
+# is built, so the launcher has a program to point at -- by the same
+# app-users.sh, for that one account (APP_USERS_ONLY).  app-users.conf
+# stays for what is not a package: the web apps the browser opens.  An
+# account may have lines in both; every run reads both, so its access is
+# always the union of all of them.
+_APP_KEYS = {"name": None, "run": None, "share": "slim", "dir": "yes",
+             "desktop": "yes", "launcher": "yes", "groups": "-", "icon": "",
+             "setup": None, "when": None}
+
+
+def _entry_key(e):
+    """A stack entry's name in the done record.  An account may have several
+    launchers -- u_browser runs browser-mini, browser-big, google and
+    duckduckgo -- so an `app` entry is its account AND its launcher."""
+    if e["kind"] == "app":
+        return "app %s" % _app_label(e)
+    return "%s %s" % (e["kind"], e["target"])
+
+
+def _app_label(e):
+    n = e["opts"].get("name") or e["target"]
+    return e["target"] if n == e["target"] else "%s/%s" % (e["target"], n)
+
+
+def _app_entry_check(path, n, target, opts):
+    if not re.fullmatch(r"[a-z0-9_-]+", target):
+        raise ValueError("%s:%d: app %r: the account is a plain name (a-z 0-9 _ -),"
+                         " without the prefix" % (path, n, target))
+    bad = sorted(k for k in opts if k not in _APP_KEYS and k != "expect")
+    if bad:
+        raise ValueError("%s:%d: app %s: unknown option(s) %s (one of %s)"
+                         % (path, n, target, ", ".join(bad),
+                            ", ".join(k for k in _APP_KEYS if k != "when")))
+    for k, v in opts.items():
+        if "|" in v and k != "setup":
+            raise ValueError("%s:%d: app %s: %s= holds '|', which app-users.sh"
+                             " splits on" % (path, n, target, k))
+    if opts.get("name") and not re.fullmatch(r"[A-Za-z0-9_.-]+", opts["name"]):
+        raise ValueError("%s:%d: app %s: name=%s is not a plain launcher name"
+                         % (path, n, target, opts["name"]))
+    for k in ("dir", "desktop", "launcher"):
+        if opts.get(k, "yes") not in ("yes", "no"):
+            raise ValueError("%s:%d: app %s: %s= is yes or no"
+                             % (path, n, target, k))
+
+
+def _app_sum(e):
+    """What an app entry's done record remembers: its line."""
+    import hashlib
+    return hashlib.md5(_app_line(e).encode()).hexdigest()[:12]
+
+
+def _app_line(e):
+    """The app-users.conf line for an `app` entry."""
+    o = e["opts"]
+    f = lambda k: o.get(k) if o.get(k) not in (None, "") else (_APP_KEYS[k] or "")
+    run = o.get("run") or "-"
+    return " | ".join([e["target"], o.get("name") or "", run, f("share"),
+                       f("dir"), f("desktop"), f("launcher"), f("groups"),
+                       o.get("icon", "")])
+
+
+def _app_entries_all():
+    """Every `app` entry in the stack files, once each (an included stack's
+    entries would come back with every stack that includes it)."""
+    seen, out, names = set(), [], set()
+    for d in _stack_dirs():
+        for f in sorted(glob.glob(os.path.join(d, "*.stack"))):
+            b = os.path.basename(f)
+            if b in names:
+                continue
+            names.add(b)
+            try:
+                es = _parse_stack_file(f)
+            except (OSError, ValueError):
+                continue
+            for e in es:
+                if e["kind"] != "app":
+                    continue
+                k = (e["target"], e["opts"].get("name") or e["target"])
+                if k not in seen:
+                    seen.add(k)
+                    out.append(e)
+    return out
+
+
+def cmd_user_app_lines(args):
+    """`user app-lines`: the stacks' `app` entries as app-users.conf lines --
+    what app-users.sh reads besides its own file."""
+    setups = []
+    for e in _app_entries_all():
+        if args.account and e["target"] != args.account:
+            continue
+        if args.existing and not _user_exists(_user_prefixed(e["target"])):
+            continue
+        if getattr(args, "names", False):
+            print(e["target"])
+            continue
+        print(_app_line(e))
+        if e["opts"].get("setup"):
+            setups.append("@setup %s %s" % (e["target"], e["opts"]["setup"]))
+    for s in setups:
+        print(s)
+    return 0
 
 
 def _stack_git_script(entry, script_dir):
@@ -16313,6 +16689,10 @@ def _entry_view(e, done_all, vmaps, remote):
     if k in ("cfg", "check"):
         st = "done" if "%s %s" % (k, t) in done_all else "not run"
         return [k, t, "", "", "script", st]
+    if k == "app":
+        st = "done" if _user_exists(_user_prefixed(t)) and \
+            _entry_key(e) in done_all else "not run"
+        return [k, _app_label(e), "", "", "account", st]
     if k == "git":
         built = _built_here(t) and bool(_stack_entry_found(e)) and _is_git_package(t)
         return [k, t] + list(_git_view(t, remote, e["opts"].get("ref"), built))
@@ -16548,7 +16928,7 @@ def _list_stacks():
                 done_s, upd = "-", "-"
             else:
                 done = len(done_all
-                           & {"%s %s" % (e["kind"], e["target"]) for e in entries})
+                           & {_entry_key(e) for e in entries})
                 done_s = "%d/%d" % (done, len(entries))
                 upd = "-"
                 if _bv:
@@ -16614,11 +16994,12 @@ def _stack_row_view(e, state):
     # cache)"; for git and tar what was built (tag, commit, release) where
     # the plan said "yes".  Offline -- a plan asks no remote.
     _c = lambda v: getattr(colors, _STATE_COLOR.get(v, ""), "") if v in _STATE_COLOR else ""
-    if kind in ("check", "cfg"):
+    if kind in ("check", "cfg", "app"):
         if state == "MISSING SCRIPT":
             return ("", "", "script", "missing script", colors.red)
         v = "done" if "done" in state else "runs with --run"
-        return ("", "", "script", v, colors.dim if v == "done" else "")
+        return ("", "", "account" if kind == "app" else "script", v,
+                colors.dim if v == "done" else "")
     u = gather_user(target)
     inst = _nv_version(u.version) if u.state == "installed" and u.version \
         else ("?" if u.state == "installed" else "-")
@@ -17098,7 +17479,7 @@ def cmd_stack(args):
     rows = []
     _auto_svn = []      # book entries read from svn: the build book lacks them
     for e in entries:
-        e["_key"] = "%s %s" % (e["kind"], e["target"])
+        e["_key"] = _entry_key(e)
         # (entries are already filtered to --only above; the old `only`
         #  variable was removed with the duplicate implementation, and this
         #  reference outlived it -- NameError on every stack run.)
@@ -17119,6 +17500,17 @@ def cmd_stack(args):
             if not getattr(args, "status", False):
                 printWarning("  cfg %s is cached as done, but its check fails"
                              " now -- running it again" % e["target"])
+        if e["_key"] in donekeys and e["kind"] == "app":
+            # gone, or its line changed: run it again
+            if not _user_exists(_user_prefixed(e["target"])) or \
+                    _cfg_sums(path).get(e["_key"]) != _app_sum(e):
+                donekeys.discard(e["_key"])
+                if not getattr(args, "status", False):
+                    printWarning("  app %s is cached as done, but %s -- running it"
+                                 " again" % (e["target"],
+                                             "the account is not there"
+                                             if not _user_exists(_user_prefixed(e["target"]))
+                                             else "its line changed since"))
         if e["_key"] in donekeys and e["kind"] == "cfg":
             _now = _cfg_sum(e, stack_dir)
             _was = _cfg_sums(path).get(e["_key"])
@@ -17136,7 +17528,8 @@ def cmd_stack(args):
             if not getattr(args, "status", False):
                 _i, _b, _f, _v, _c = _stack_row_view(e, "done (stack cache)")
                 e["_verdict"] = _v
-                print(_STACK_ROW_FMT % (e["kind"], e["target"], _i, _b, _f,
+                print(_STACK_ROW_FMT % (e["kind"], _app_label(e) if e["kind"] == "app"
+                                        else e["target"], _i, _b, _f,
                                         _c + _v + colors.normal))
             continue
         if e["kind"] in ("git", "tar"):
@@ -17144,6 +17537,9 @@ def cmd_stack(args):
         elif e["kind"] in ("check", "cfg"):
             sp = _stack_root_script(e, stack_dir)
             state = "script" if os.path.isfile(sp) else "MISSING SCRIPT"
+        elif e["kind"] == "app":
+            state = "script" if os.path.isfile(os.path.join(stack_dir, "app-users.sh")) \
+                else "MISSING SCRIPT"
         else:
             # ASK THE BOOK.  A dry run that says "book" without looking is a
             # plan half-judged: sway and wlroots sat in a stack as book
@@ -17214,7 +17610,8 @@ def cmd_stack(args):
         if not getattr(args, "status", False):
             _i, _b, _f, _v, _c = _stack_row_view(e, state)
             e["_verdict"] = _v
-            print(_STACK_ROW_FMT % (e["kind"], e["target"], _i, _b, _f,
+            print(_STACK_ROW_FMT % (e["kind"], _app_label(e) if e["kind"] == "app"
+                                    else e["target"], _i, _b, _f,
                                     _c + _v + colors.normal))
 
     if _auto_svn and not getattr(args, "status", False):
@@ -17301,7 +17698,7 @@ def cmd_stack(args):
                         _done_any |= _stack_done_set(os.path.join(_sd, _sf))
         done_n = sum(1 for e, st in rows
                      if st == "done (stack cache)" or e.get("_key") in _done_any
-                     or ("%s %s" % (e["kind"], e["target"])) in _done_any)
+                     or _entry_key(e) in _done_any)
         _tags = {(a, v): install_tag(a, v) for a, v in done_pkgs}
         behind = [a for (a, v), t in _tags.items() if "book is newer" in t]
         printHeader("stack %s" % args.name)
@@ -17388,6 +17785,7 @@ def cmd_stack(args):
     # plan (PM_STACK_FAILED_FILE) -- that entry stops at once, naming it --
     # and the end lists every failure with the command to retry.
     _kg_failed = []
+    _app_ran = set()        # accounts app-users.sh did in this run
     if getattr(args, "keep_going", False):
         import tempfile as _tf
         _kgf = _tf.NamedTemporaryFile("w", prefix="pm-stack-failed.", delete=False)
@@ -17399,7 +17797,7 @@ def cmd_stack(args):
             done += 1
             continue
         # the entry's place in the file: with --keep-going, done + 1 repeats
-        printHeader("stack (%d/%d): %s %s" % (_pos, len(rows), kind, target))
+        printHeader("stack (%d/%d): %s %s" % (_pos, len(rows), kind, _app_label(e) if kind == "app" else target))
         # A BOOK ENTRY CAN BECOME A CLONE.  elogind is `book ... url=...`,
         # and its kind only turns into "git" when the judging finds it absent
         # from the book -- after the early --no-git filter has run.  So the
@@ -17568,8 +17966,16 @@ def cmd_stack(args):
                                % (kind, target, done, len(rows)))
                     _stack_fail(args, _kg_failed, kind, target)
                     continue
-        else:   # check / cfg -- a root script through the one runner
-            sp = _stack_root_script(e, stack_dir)
+        elif kind == "app" and target in _app_ran:
+            # app-users.sh already did this account in this run, and it
+            # does every launcher of an account at once
+            printInfo("  %s: set up with the account's other launchers above"
+                      % _app_label(e))
+        else:   # check / cfg / app -- a root script through the one runner
+            if kind == "app":
+                _app_ran.add(target)
+            sp = _stack_root_script(e, stack_dir) if kind != "app" \
+                else os.path.join(stack_dir, "app-users.sh")
             # THE SETTINGS COME FROM THE RESOLVER, NOT FROM EACH SCRIPT.
             # power.sh parsed packagemanager.conf itself, with the lfs
             # config's JSON syntax, on a key=value file -- so on the booted
@@ -17598,6 +18004,13 @@ def cmd_stack(args):
                     _cenv[_var] = str(load_config()[_key]).rstrip("_")
                 elif _key in _known:
                     _cenv[_var] = _known[_key][0]
+            if kind == "app":
+                # app-users.sh for THIS account: its app-users.conf lines and
+                # every stack's `app` lines for it (user app-lines)
+                _cenv["APP_USERS_ONLY"] = target
+                if os.path.isfile(os.path.join(stack_dir, "app-users.conf")):
+                    _cenv.setdefault("APP_USERS_CONF",
+                                     os.path.join(stack_dir, "app-users.conf"))
             rc = subprocess.run(["lfs-helper", "run-script", "--user", "root",
                                  "--as-root", "--script", sp,
                                  "--phase", "all", "--name", ""],
@@ -17720,6 +18133,9 @@ def cmd_stack(args):
             _st_now, _ = assess(_u_now, None, run_cmd=False)
             _installed_now = _st_now in ("installed", "unvalidated")
             _missing_what = "%s (%s)" % (target, _st_now)
+        elif e["kind"] == "app":
+            _installed_now = _user_exists(_user_prefixed(target))
+            _missing_what = "the account %s" % _user_prefixed(target)
         if not _expect_ok:
             pass
         elif not _installed_now:
@@ -17728,7 +18144,8 @@ def cmd_stack(args):
                          % (target, _missing_what))
         else:
             _stack_mark_done(path, e["_key"],
-                             _cfg_sum(e, stack_dir) if kind == "cfg" else None)
+                             _cfg_sum(e, stack_dir) if kind == "cfg"
+                             else _app_sum(e) if kind == "app" else None)
         done += 1
     if _kg_failed:
         _stack_keep_going_report(args, _kg_failed, len(rows))
@@ -18901,6 +19318,8 @@ def _build_parser():
                    help="force the detailed view (link, md5, info, deps, groups)")
     p.add_argument("--no-book", action="store_true",
                    help="don't look up book details for not-installed packages")
+    p.add_argument("--offline", action="store_true",
+                   help="do not ask git remotes and release sites what is newest")
     p.set_defaults(func=cmd_info)
 
     p = sub.add_parser("overview", aliases=["where"],
@@ -19470,6 +19889,15 @@ def _build_parser():
                    "instead of every one in app-users.conf")
     q.add_argument("--conf", help=f"read the account list here (default {APP_USERS_CONF})")
     q.set_defaults(func=cmd_user_purge)
+    q = usub.add_parser("app-lines", help="the stacks' `app` entries as "
+                        "app-users.conf lines (what cfg app-users reads besides "
+                        "its own file)")
+    q.add_argument("--account", help="only this account (without the prefix)")
+    q.add_argument("--existing", action="store_true",
+                   help="only accounts that exist already")
+    q.add_argument("--names", action="store_true",
+                   help="only the account names, one per launcher line")
+    q.set_defaults(func=cmd_user_app_lines)
     q = usub.add_parser("launcher", help="a launcher + menu entry for an existing "
                         "application account (one account can have several)")
     q.add_argument("account")

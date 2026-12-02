@@ -1,5 +1,5 @@
 # services.stack -- the boot-time services a SysV desktop needs.
-# stack-version: 1.14.496
+# stack-version: 1.14.501
 # AI-modified: Claude Opus 5.5 (1.14.490)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
@@ -163,27 +163,27 @@ book   linux-pam
 cfg    shadow-pam \
        expect='test -u /usr/bin/su && test "$(stat -c %U /usr/bin/su)" = root && { test ! -d /etc/pam.d || { test -f /etc/pam.d/login && test -f /etc/pam.d/passwd && test -f /etc/pam.d/system-auth; }; } && { ! ldd /usr/bin/su 2>/dev/null | grep -q libpam || test -f /etc/pam.d/su; }'
 
-# THE APPLICATION ACCOUNTS, from a file rather than a command line.
-#
-# Each line of app-users.conf becomes a `packagemanager user setup` call, and
-# this step also does the two things no per-account command can: merge
-# /etc/pam.d/su_u_user (one file listing every account that may be entered
-# without a password) and write /etc/profile.d/shared-dirs.sh (one file
-# exporting SHARED_<NAME> for each link in the hub,
-# /home/Shared -- your ~/Shared links there).
+# THE APPLICATION ACCOUNTS -- what they share.  The accounts themselves are
+# `app` lines in the stacks (1.14.501), after the package each one runs:
+# sway.stack (the browser and its sites), media.stack (mpv), apps.stack
+# (libreoffice, claws-mail, and the options).  Each stack makes its
+# accounts at that point.  This step does what no single account can:
+# merge /etc/pam.d/su_u_user (every account your login may become without
+# a password), write /etc/profile.d/shared-dirs.sh (SHARED_<NAME> for each
+# link in the hub, /home/Shared), the session group script, su's pam line
+# -- and it re-applies every account that exists, so a changed line in any
+# stack takes effect here too.
 #
 # Needs a main user: `packagemanager config --main-user <your-login>`.
 # Nothing of yours is edited -- no .bashrc, no .bash_profile -- and the PAM
 # file is backed up before it is touched.
 #
-# Re-checked on every run (see shadow-pam): the accounts IT MANAGES (the
-# names in app-users.conf -- not every u_*: a hand-made u_test is not its
-# business) are not directly in /home, su calls su_u_user, root owns it, and
-# it checks the caller, not the target.  And (1.14.312) your ~/Shared is
-# the link to the hub, not a directory of links: a machine set up before the
-# hub existed re-runs this step once and moves them.
+# Re-checked on every run, by app-users.sh --check: the session script is
+# there, no account's home is directly in /home, none is in `install`, su
+# calls su_u_user, root owns it 755 and it checks the caller, and your
+# ~/Shared is the link to the hub.
 cfg    app-users \
-       expect='test -x /usr/bin/xdg-runtime-share && ! awk -F"|" "\$1 !~ /^[[:space:]]*(#|name[[:space:]]|\$)/ { gsub(/[[:space:]]/, \"\", \$1); print \"u_\" \$1 }" /etc/pkgusr/stacks/app-users.conf | while read -r u; do getent passwd "$u" | cut -d: -f6; done | grep -qE "^/home/[^/]+\$" && { test ! -f /etc/pam.d/su || grep -qE "^[[:space:]]*auth[[:space:]]+sufficient[[:space:]]+pam_exec[.]so.*su_u_user" /etc/pam.d/su; } && { test ! -e /etc/pam.d/su_u_user || { test "$(stat -c %U:%a /etc/pam.d/su_u_user)" = root:755 && ! grep -qF -e "=~ \"\$PAM_USER\"" /etc/pam.d/su_u_user; }; } && { m="$(grep "^main_user=" /etc/pkgusr/packagemanager.conf 2>/dev/null | head -n1 | cut -d= -f2)"; h="$(getent passwd "$m" 2>/dev/null | cut -d: -f6)"; [ -z "$h" ] || [ ! -d "$h/Shared" ] || [ -L "$h/Shared" ]; }'
+       expect='bash "${PM_STACK_DIR:-/etc/pkgusr/stacks}/app-users.sh" --check'
 
 # WHO MAY TURN THE MACHINE OFF.  A package user owns files, not identity:
 # halt, poweroff and reboot have to BECOME root, so they stay root's and a

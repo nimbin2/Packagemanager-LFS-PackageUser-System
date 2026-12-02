@@ -278,6 +278,7 @@ packagemanager stack status <name>       # how far it has got, what is next
 packagemanager stack build <name> --run  # build what is not installed
 packagemanager stack update <name>       # what has a newer version: one table, one summary; --run builds them
 packagemanager list                      # every package, same columns as stack show
+packagemanager info <name>               # one package: state, newest version and its source, stacks, deps
 ```
 
 `lfs update` compares the LFS packages with the book the system was built
@@ -349,10 +350,24 @@ read-only for the account) and the copy is opened:
 `browser-mini Documents/page.html` works. Relative images of a page are not
 copied; put such a page in `~/Shared`. Copies are removed after a day.
 
-Many accounts at once come from `/etc/pkgusr/stacks/app-users.conf`, one line
-per launcher, applied by `packagemanager stack services --only app-users
---run`. A line `@setup <account|*> <command | URL | script>` runs extra
-setup as that account, once; a changed line runs again. Undoing them:
+Every application account is declared in a stack, as an `app` line after
+the package whose program it runs. The stack makes the account there, once
+the program exists:
+
+```
+book   libreoffice
+app    libreoffice  share=display dir=yes run=libreoffice icon=-
+app    browser      name=google share=display,audio dir=yes run="browser-mini https://www.google.com/search?q={} --download-dir ~/Shared"
+```
+
+The browser's accounts are in `sway.stack`, mpv's in `media.stack`,
+LibreOffice's and Claws Mail's in `apps.stack`, whose header lists every
+option (`name`, `run`, `share`, `dir`, `desktop`, `launcher`, `groups`,
+`icon`, `setup`). One line per launcher; an account with several launchers
+has several lines. `packagemanager stack services --only app-users --run`
+does what they share (su without a password, the session group, the shell
+variables) and re-applies every account. `app-users.conf` ships empty; old
+lines in it still work. Application accounts are never in `install`. Undoing them:
 
 | Command | Removes |
 |---|---|

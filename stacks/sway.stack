@@ -1,5 +1,5 @@
 # sway.stack -- the Sway desktop: the compositor, its tools, your programs.
-# stack-version: 1.14.496
+# stack-version: 1.14.501
 # AI-modified: Claude Opus 5.5 (1.14.490)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
@@ -241,6 +241,33 @@ git    swas        url=https://git.christianimmanuel.de/sway/SwAS     prog=swas
 # After the first run:  packagemanager dev gitsync --hub ~/Git/Git-Server --run
 #                       make -C ~/Git/Git-Server/gitsync config   (as you)
 git    gitsync     url=https://git.christianimmanuel.de/web-tools/Git-Server.git prog=gitsync needs=rsync,openssh build="true" install="make PREFIX=/usr install"
+
+# THE ACCOUNTS THE BROWSER RUNS AS.  Each site in its own account, so one
+# site's cookies, logins and downloads are nothing another can read -- and
+# none of them can read your home.  One `app` line per launcher; an account
+# with several launchers (browser, dokus) has several lines.  The options
+# are explained at the top of apps.stack.  --app-id gives each window its
+# own id, which is what sway and the taskbar tell them apart by.
+app    browser  name=browser-mini share=display,audio dir=yes run="browser-mini {} --download-dir ~/Shared" icon=-
+app    browser  name=browser-big  share=display,audio dir=yes run="browser-big {} --download-dir ~/Shared" icon=-
+app    browser  name=google       share=display,audio dir=yes run="browser-mini https://www.google.com/search?q={https://www.google.com/} --download-dir ~/Shared"
+app    browser  name=duckduckgo   share=display,audio dir=yes run="browser-big https://duckduckgo.com/?q={https://duckduckgo.com/} --download-dir ~/Shared"
+app    claude                     share=display       dir=yes run="browser-mini --app-id claude https://claude.ai/new --download-dir ~/Shared"
+app    chatgpt                    share=display       dir=yes run="browser-mini --app-id chatgpt https://chatgpt.com/ --download-dir ~/Shared" icon="https://commons.wikimedia.org/wiki/Special:FilePath/ChatGPT-Logo.svg"
+app    gemini                     share=display       dir=yes run="browser-mini --app-id gemini https://gemini.google.com/app --download-dir ~/Shared" icon=googlegemini
+app    nrwgpt                     share=display       dir=yes run="browser-mini --app-id nrwgpt https://chat.kiconnect.nrw/app --download-dir ~/Shared" icon="https://commons.wikimedia.org/wiki/Special:FilePath/ChatGPT-Logo.svg#38BDF8"
+app    grok                       share=display       dir=yes run="browser-mini --app-id grok https://grok.com/ --download-dir ~/Shared" icon="https://commons.wikimedia.org/wiki/Special:FilePath/Grok-icon.svg"
+app    mercury                    share=display       dir=yes run="browser-mini --app-id mercury https://chat.inceptionlabs.ai/ --download-dir ~/Shared" icon=-
+app    deepseek                   share=display       dir=yes run="browser-mini --app-id deepseek https://chat.deepseek.com/ --download-dir ~/Shared"
+app    github                     share=display       dir=yes run="browser-mini --app-id github https://github.com/search?q={https://github.com/} --download-dir ~/Shared"
+app    git                        share=display       dir=yes run="browser-mini --app-id git https://git.christianimmanuel.de --download-dir ~/Shared"
+app    codeberg                   share=display       dir=yes run="browser-mini --app-id codeberg https://codeberg.org/explore/repos?q={https://codeberg.org/} --download-dir ~/Shared"
+app    reddit                     share=display,audio dir=no  run="browser-mini --app-id reddit https://www.reddit.com/search/?q={https://www.reddit.com/}"
+app    discord                    share=full          dir=no  run="browser-big --app-id discord https://discord.com/channels/@me"
+app    youtube                    share=display,audio dir=no  run="browser-mini --app-id youtube https://www.youtube.com/results?search_query={https://www.youtube.com/}"
+app    dokus    name=arte         share=display,audio dir=no  run="browser-mini --app-id arte https://www.arte.tv/de/videos/dokumentationen-und-reportagen/" icon="https://upload.wikimedia.org/wikipedia/commons/3/3b/Arte-Logo.svg"
+app    dokus    name=ard          share=display,audio dir=no  run="browser-mini --app-id ard https://www.ardmediathek.de/dokus" icon="https://upload.wikimedia.org/wikipedia/commons/7/7c/ARD_2019_logo.svg"
+app    dokus    name=zdf          share=display,audio dir=no  run="browser-mini --app-id zdf https://www.zdf.de/dokus" icon=-
 
 # sway-session also sets the SOUND SERVER: /etc/sysconfig/audio, AUDIO=alsa
 # (default: no server), pipewire or pulse, started by `exec audio-start` in

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.496)
+# AI-modified: Claude Opus 5.5 (1.14.501)
 # -*- coding: utf-8 -*-
 #
 # lfs -- Linux From Scratch book tool (follow one cached book)
@@ -61,7 +61,7 @@ except ImportError:
         "      packagemanager pip install beautifulsoup4\n")
     sys.exit(2)
 
-LFS_VERSION = "1.14.496"
+LFS_VERSION = "1.14.501"
 
 
 def _build_id():
@@ -8227,10 +8227,29 @@ def cmd_update(args):
     # package appears in the book, and anything the book does not name goes
     # last rather than jumping the queue.
     _order = {}
+    # ONE PASS OVER THE BOOK, NOT ONE PER PACKAGE (1.14.498).  Each name was
+    # looked up with _find_lfs_package, which walks every section of the
+    # book -- and `installed` is every manifest on the system, BLFS ones
+    # included, each of which walked the whole book twice (the chapter-step
+    # fallback) before coming back empty.  `packagemanager info bash` asked
+    # this and waited "like forever".  The walk below is the same one, kept.
+    _by_name, _by_sid = {}, {}
     for _i, (_sid, _title, _sec) in enumerate(iter_sections(soup)):
+        _by_sid.setdefault(_sid, (_sid, _title, _sec))
         _nv = package_name_version(_sid, _title)
         if _nv:
             _order.setdefault(_nv[0].lower(), _i)
+            _by_name.setdefault(_nv[0].lower(), (_sid, _title, _sec))
+    _step_sid = {}
+    for _n, _s in list(CHROOT_STEPS_7) + [(a, b) for a, b in CHROOT_CONFIG_STEPS_9]:
+        _step_sid.setdefault(_n.lower(), _s)
+
+    def _lookup(n):
+        """_find_lfs_package's answer, from the one pass above."""
+        w = n.lower()
+        if w in _by_name:
+            return _by_name[w]
+        return _by_sid.get(_step_sid.get(w), (None, None, None))
     names = sorted(names, key=lambda n: (_order.get(n.lower(), 10 ** 6),
                                          n.lower()))
     if not names:
@@ -8257,7 +8276,7 @@ def cmd_update(args):
     for name in names:
         if name.lower() in _stage_steps:
             continue
-        sid, title, sec = _find_lfs_package(args, name)
+        sid, title, sec = _lookup(name)
         if not sid:
             unknown.append(name)
             continue

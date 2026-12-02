@@ -1,6 +1,6 @@
 # media.stack -- codecs, gstreamer, the WebRTC chain, webkitgtk, mpv, yt-dlp.
 # AI-modified: Claude Opus 5.5 (1.14.490)
-# stack-version: 1.14.496
+# stack-version: 1.14.501
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -231,6 +231,9 @@ book   woff2
 book   webkitgtk \
        expect="ldd /usr/lib/libwebkitgtk-6.0.so.4 2>/dev/null | grep -q woff2"
 book   mpv
+# your playlists, each a launcher running as u_mpv (options: top of apps.stack)
+app    mpv      name=orchester    share=display,audio dir=no  run="mpv https://www.youtube.com/playlist?list=PLijBjlV15UVRBj4-1D1AXKDlg2QLdPqk8" icon=mpv
+app    mpv      name=lieder       share=display,audio dir=no  run="mpv https://www.youtube.com/playlist?list=PLijBjlV15UVTJSqHt_2TtbJB5zCq0UxHm" icon=mpv
 
 
 # yt-dlp -- NOT a BLFS page; upstream's release tarball.
