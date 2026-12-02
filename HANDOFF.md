@@ -4,12 +4,10 @@ Tools for building Linux From Scratch and Beyond LFS as **package users**: one
 account per package, so every file on the system has an owner, and
 `packagemanager verify` can say what is installed and what is not.
 
-Written for a **SysV** system (no systemd) built from the **systemd** BLFS
-book, because BLFS published no SysV edition for 13.0.  CORRECTED
-2026-09-24: the BLFS DEVELOPMENT book (`svn`, /blfs/view/svn/) is the
-**System V Edition** and current -- r13.1-245, 2026-09-23.  media.stack
-reads it (`from-book svn`), which for this machine is the better match: its
-pages carry SysV commands, not systemctl.
+Written for a **SysV** system (no systemd).  LFS comes from a grafted
+SysV book (`lfs-sysvbook`: 13.1-sysv); BLFS from the **systemd** stable book
+(13.1-systemd), with the svn book -- the **System V Edition** -- for the
+pages that need SysV commands (media.stack `from-book svn`, elogind).
 
     all six tools at 1.14.501  (lfs-backup has its own: 1.3.8)
     lfs               9fc84c3
@@ -53,90 +51,67 @@ is too long to read.
 
 ---
 
-## The state of the machine
+## The state of the machine  (2026-12-02, 1.14.501)
 
-A ThinkPad-class AMD Renoir laptop, SysV init, 93 package accounts, collector
-prefix `nimgnu`, package prefix `p`.
+One laptop (AMD Renoir, ThinkPad-class), two systems:
 
-**Built and verified: 319 packages**, `packagemanager verify` clean — the
-whole sway stack (wlroots, sway, swaybg, foot, seatd, elogind, webkitgtk,
-pipewire, mesa, gtk3/4, gstreamer), the network stack (wpa_supplicant, libnl,
-iptables-nft with libnftnl, net-tools, dhcpcd), services (dbus, alsa,
-bluetooth, acpid, fcron, blfs-bootscripts, openssh) and bash-completion.
+- **The old system** -- the host, in daily use, with tools from an older
+  release.  Its `user list` still showed the old group layout: every
+  application account in `install`, five in `video` without a camera line.
+  The two `gpasswd` loops that fix it are in the 1.14.500 note's reply; not
+  known whether they were run.
+- **The new system** in `/mnt/lfs`, worked on from the host's chroot.
+  Hostname `nimgnu`, collector prefix `nimgnu`, package prefix `p`, account
+  prefix `u_`, main user `n76310`.  LFS from `13.1-sysv` (lfs default
+  `development`), BLFS from `13.1-systemd`, with media and elogind from the
+  svn book (the SysV edition).  Built through `setup-system`, kernel on its
+  own ESP directory, **booted once**.  The stacks are built: wayland, media,
+  sway, network, services, apps (LibreOffice, Claws Mail), tools, diag,
+  vision (opencv 5.1.0, onnxruntime 1.32.0 from NuGet).
 
-**Kernel 7.2.4 built, installed, verified and BOOTED.** `su -` works, the
-setuid bits are back, and the desktop runs: sway with foot, and the
-application-account launchers in it.
+Application accounts on the new system: 17 made (browser, claude, chatgpt,
+gemini, nrwgpt, grok, mercury, deepseek, github, git, codeberg, reddit,
+discord, youtube, dokus, mpv, claws-mail), none in `install`, only discord
+in `video`.  u_libreoffice is declared (1.14.501), not made yet.
 
-**The desktop is in daily use.** 14 application accounts (browser, claude,
-chatgpt, gemini, nrwgpt, grok, mercury, deepseek, github, codeberg, reddit,
-youtube, dokus, mpv) with their launchers, menu entries and icons; `~/Shared`
-links for the ten that asked for one; passwordless `su` to each through
-/etc/pam.d/su_u_user.
-
-**Wired networking works and now starts itself.** The interfaces are
-`enp2s0f0` and `enp5s0` (not the `eth0` of any example), and `cfg bootscripts`
-wrote an `/etc/sysconfig/ifconfig.<iface>` for each: ONBOOT, SERVICE=dhcpcd.
-sshd's init script and its rc?.d links are installed.
-
-**Wireless is the one piece still missing.** The interface is `wlan0` on this
-kernel — NOT the `wlp3s0` this file said for months, and not `wifi0`. It needs
-two files nothing may write for you, because one of them holds a key:
-/etc/sysconfig/ifconfig.wlan0 (SERVICE=wpa, handing off to dhcpcd) and a
-per-SSID /etc/sysconfig/wpa_supplicant/wpa_supplicant-wlan0.conf, chmod 600.
-`packagemanager stack network --only net-wifi --run` prints both, with the
-hand-off variable read off this machine's own `/lib/services/wpa`.
-
-**Not verified since the tools changed under it:** whether the locale step has
-run (see below), whether a .desktop entry launches now that the launcher
-allocates a pty, and `packagemanager service`, which has never run on this
-machine.
 ---
 
 ## What to do next, in order
 
-Everything here is on the machine, not in the tools.  The tools are at
-1.14.302 and clean.
+**In the chroot**, after `make install && lfs run` on the host:
 
-1. **The locale.**  Nothing sets `$LANG`: lfs-helper wrote an i18n.sh with the
-   export commented out (1.14.298) and there is no /etc/locale.conf.  Every
-   program is in the C locale and foot says so at every start.
+1. The new account and the accounts from the stacks:
 
-       lfs config locale de_DE.UTF-8         # if it is not that already
-       packagemanager stack services --only shell-env --run
-       # then log in again, or:  . /etc/profile.d/i18n.sh
-
-2. **The launchers written before 1.14.295.**  A menu entry does nothing when
-   the launcher does not allocate a pty for `su`, and a launcher these tools
-   did not write is left alone.  `~/bin/claude` is the last hand-made one:
-
-       rm ~/bin/claude
+       packagemanager stack apps --only libreoffice --run
        packagemanager stack services --only app-users --run
 
-   Then click a menu entry.  If one still does nothing, run it from a
-   terminal first -- that path prints everything `su` has to say.
+2. What the last updates left (1.14.494-496):
 
-3. **Wireless.**  `packagemanager stack network --only net-wifi --run`, then
-   write the two files it prints for `wlan0`.
+       packagemanager clean-old xxhash fcft --run      # their clean was undone
+       packagemanager stack update system --run        # gst-plugins-rs main -> 0.15.x,
+                                                       # vulkan-tools/libva-utils to releases
+       packagemanager stack sway --only fonts --run    # Nerd Fonts 3.3.0 -> newest
 
-4. **make-ca's weekly job.**  The systemd book enables a timer, which the shim
-   skips; fcron is installed, so the 12.4 book's cron entry goes in by hand:
+   and `packagemanager info opencv` -- if it is not `current`, the 1.14.495
+   false failure is still recorded: `packagemanager update opencv --reinstall --run`.
 
-       cat > /etc/cron.weekly/update-pki.sh << "EOF"
-       #!/bin/bash
-       /usr/sbin/make-ca -g
-       EOF
-       chmod 754 /etc/cron.weekly/update-pki.sh
+**On the booted new system:**
 
-5. **Try the new commands once**, so their first use is not in an emergency:
-   `packagemanager service` (list, then `service sshd start`), and
-   `packagemanager stack dev --run` for gdb.
+3. Wi-Fi: `wpa_supplicant-wlan0.conf` was never carried.  A new archive on
+   the old system (`lfs-backup create --run`), then on the new one
+   `lfs-backup restore <archive> --missing-only --make-dirs --run`.  The
+   user's own `/etc/sysconfig/ifconfig.wlan0` should say `ONBOOT="no"`.
+4. Swap: the fstab is the old system's.  The line to write is
+   `/swap/swapfile none swap noauto 0 0` (init.d/swapfile switches it on).
+5. sway: `exec xdg-runtime-share` in the sway config, or no account can open
+   a window.  Where the user's sway config lives is not known (the old
+   system's `~/.config/sway` held only backgroundImg.jpg); asked.
+6. Mail: copy the old `~/.claws-mail` into u_claws-mail's home and chown it.
 
-Smaller, none blocking: `dbus` was built before `[dbus] systemd = disabled`
-went into machine.conf (rebuild or accept); a stray `.service` from
-at-spi2-core sits in `/usr/lib/systemd/user`; `/etc/bashrc` on this machine
-has a mangled line (`# End /etc/bashrcCK=$(tput setaf 0)`) where an append
-ran without a leading newline -- harmless, `BLACK` is simply unset.
+**Offered, not started:** the media stack on the 13.1 stable book instead of
+svn; the shared table (`_print_table`) for `lfs build-system list`,
+`lfs-kernel`, `lfs-backup list` and `books`.
+
 ---
 
 ## The tools

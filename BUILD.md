@@ -45,13 +45,13 @@ LFS stopped shipping a SysV edition with 13.0. Make one:
 
 ```sh
 lfs fetch 12.4                     # donor: last SysV book
-lfs fetch 13.0-systemd             # target: current release
-lfs-sysvbook make                  # -> 13.0-sysv in the store
-lfs-sysvbook check --book 13.0-sysv
-lfs build-system set-book 13.0-sysv
+lfs fetch 13.1-systemd             # target: the newest stable release
+lfs-sysvbook make                  # -> 13.1-sysv in the store
+lfs-sysvbook check --book 13.1-sysv
+lfs build-system set-book 13.1-sysv
 ```
 
-For a plain systemd system, `lfs fetch 13.0-systemd` and `set-book` that.
+For a plain systemd system, `lfs fetch 13.1-systemd` and `set-book` that.
 
 `lfs run` also asks for the **BLFS** book and copies it into the tree. Say
 yes: the built system cannot fetch it until it has wget, and wget is looked
@@ -157,7 +157,7 @@ itself works now.
 lfs build-system chroot resolv     # host: network inside the chroot
 packagemanager bootstrap           # where you are, five stages
 packagemanager bootstrap --run     # wget, Python modules, BLFS book, make-ca, certs
-packagemanager blfs set-default 13.0-systemd
+packagemanager blfs set-default 13.1-systemd
 ```
 
 Stages 1-2 use tarballs `get-sources` already downloaded, so they work
@@ -169,7 +169,7 @@ offline. The rest needs the network `resolv` just gave you.
 |---|---|
 | `/etc/pkgusr/stacks/machine.conf` | this machine's build options (`[mesa] gallium-drivers = radeonsi`, `[iptables] configure_args = --enable-nftables`, `[dbus] systemd = disabled`). Merged into generated scripts when they are born, so set it **before** the stack runs |
 | `/etc/pkgusr/stacks/package-fixes.conf` | workarounds the tools ship. Replaced on every `lfs run`; put yours in `machine.conf`, which wins |
-| `/etc/pkgusr/stacks/*.stack` | which packages, in order; `avoid` lines; pinned git refs; `expect=` feature probes |
+| `/etc/pkgusr/stacks/*.stack` | which packages, in order; `avoid` lines; `expect=` feature probes; `app` lines -- the application accounts (options in the header of `apps.stack`). git and tarball entries follow the newest release (`ref=latest`, `{version}`) |
 | `/etc/pkgusr/desktop-user` | the login that owns the desktop. Set once with `LFS_DESKTOP_USER=<name>`; `sway-session` and `mytools` both read the file |
 
 Files under `/etc/pkgusr/` are yours once edited. `make install` updates a
@@ -179,16 +179,20 @@ copy you never touched, otherwise it lands as `.new`
 ### The stacks, in order
 
 **Updating part of a system.** A stack run builds what is MISSING; it never
-updates an installed package. To move packages to what the book now carries:
+updates an installed package. To move packages to what the book now carries,
+and git and tarball packages to their newest release:
 
-    packagemanager update                        # everything it has moved past
-    packagemanager update --stack media          # just that chain
-    packagemanager update --stack media --select --run   # pick from them
+    packagemanager stack update media            # one table: what has a newer version
+    packagemanager stack update media --run      # build them
     packagemanager update webkitgtk --run        # one, deliberately
+    packagemanager info webkitgtk                # state, newest version, where it comes from
 
 `update <pkg>` also reports which of that package's requirements are older
 here than the version its page was written against -- not a refusal, just
-the numbers.
+the numbers. An update removes the old version's files that the new one no
+longer installs (`--no-clean` keeps them; `packagemanager clean-old --run`
+removes them later), and ends with `rebuild-needed`: what is still linked
+to a library version that is gone.
 
 The desktop is three stacks that build as one: `wayland` (session, mesa,
 wayland, GTK4, wlroots), `media` (the codec / gstreamer / WebRTC / webkitgtk
@@ -214,16 +218,21 @@ export LFS_DESKTOP_USER=<name>
 
 packagemanager stack sway --check-refs        # every git ref still exists?
 packagemanager stack sway --run               # desktop: includes wayland + media, then sway, foot, pipewire
-packagemanager stack apps --run               # zathura, imv, gparted, libreoffice (hours, 11 GB)
+packagemanager stack apps --run               # zathura, imv, gparted, libreoffice (hours, 11 GB), claws-mail
 packagemanager stack network --check-refs
 packagemanager stack network --run            # wpa_supplicant, iptables-nft, openvpn, wireguard
                                               #   (kernel: lfs-kernel enable tun wireguard)
-packagemanager stack services --run           # bootscripts, fcron, acpid, mytools, shell-env, app-users
+packagemanager stack services --run           # bootscripts, fcron, acpid, mytools, shell-env, PAM, app-users
 packagemanager stack dev --run                # gdb -- nothing needs it, so it goes last
 packagemanager stack tools --run              # trans, jq -- same: nothing needs them
 ```
 
-Or all of it, in that order, accounts and groups last:
+The application accounts come with the stacks: each `app` line makes its
+account after the program it runs is built (the browser's in sway, mpv's in
+media, LibreOffice's and Claws Mail's in apps). `app-users` in services adds
+what they share once PAM is there: `su` without a password.
+
+Or all of it, in that order:
 
 ```sh
 packagemanager stack system --run -k          # sway, network, services, apps, tools, diag, dev, vision
@@ -393,13 +402,14 @@ anyway.
 
 Things a first boot commonly still wants:
 
-- **wifi:** `/etc/sysconfig/ifconfig.<iface>` (the real interface name —
-  `wlp3s0`, not `wifi0`) with `SERVICE=wpa`, and one file per SSID in
-  `/etc/sysconfig/wpa_supplicant/`, chmod 600. The network stack installs
-  `dhcpcd`; `packagemanager stack network --only net-wifi --run` reports
-  whatever is still missing, including which hand-off variable the installed
-  `wpa` service reads. The file it writes says `ONBOOT="no"`: Wi-Fi comes up
-  with `ifup <iface>` (`ONBOOT=yes` in net-wifi.conf for boot).
+- **wifi:** `/etc/sysconfig/ifconfig.<iface>` (the real interface name, from
+  `ip link`) with `SERVICE=wpa`, and `wpa_supplicant-<iface>.conf` where the
+  installed `wpa` service looks for it, chmod 600. The network stack
+  installs `dhcpcd`; `packagemanager stack network --only net-wifi --run`
+  reports whatever is still missing, including that path and which hand-off
+  variable the `wpa` service reads. The file it writes says `ONBOOT="no"`:
+  Wi-Fi comes up with `ifup <iface>` (`ONBOOT=yes` in net-wifi.conf for
+  boot). A restored backup carries your own `wpa_supplicant-*.conf`.
 - **certificates:** `make-ca -g` weekly, as a cron entry in
   `/etc/cron.weekly/` (the systemd book used a timer).
 - **power:** `halt`, `poweroff`, `reboot` and suspend belong to the
@@ -419,8 +429,11 @@ Things a first boot commonly still wants:
 packagemanager install <pkg> --run           # a BLFS package, deps first
 packagemanager update <pkg> --run            # what the book has newer
 packagemanager which-package /usr/bin/foo
+# an application account: an `app` line after the package in its stack
 packagemanager reclaim <pkg> --run           # give files back another package took
-packagemanager user create firefox --access display,audio --share-dir --launcher   # an app account
+packagemanager info <pkg>                    # state, newest version, source, stacks
+packagemanager stack update <stack> --run    # a stack's packages to their newest
+packagemanager clean-old --run               # old-version files an update kept
 lfs-kernel latest --run                      # try a newer kernel beside this one
 ```
 

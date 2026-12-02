@@ -1,5 +1,8 @@
 # Handoff: SysV-on-13.0 session
 
+> Historical: the 1.11.x session that wrote lfs-sysvbook. The current state is
+> in HANDOFF.md; lfs-sysvbook is at 1.0.3.
+
 Base for everything here was the 1.11.26 files.zip + HANDOFF.md.
 Read the DRIFT section before overwriting anything.
 

@@ -312,7 +312,8 @@ configs, other packages' files and libraries something still uses stay.
 are recorded, and `packagemanager clean-old --run` cleans those packages
 (no download, no compile). `clean-old <pkg>` cleans one updated earlier.
 
-`show` asks git remotes and release sites (GitHub, NuGet) what is newest;
+`show` asks git remotes and release sites (GitHub, NuGet, download
+directories) what is newest;
 `--offline` does not. STATE is one of: current, update available, not
 installed, installed (nothing to compare with), newer than book, not in
 book, done / not run (config steps). `build` never updates; `update` takes
@@ -324,23 +325,38 @@ the SysV (svn) book's page has and the systemd page lacks, before building.
 ### Application users
 
 Separate from package users. An account a program **runs as**, so a browser
-cannot read your files:
+cannot read your files. Every one is declared in a stack, as an `app` line
+after the package whose program it runs; the stack makes the account there,
+once the program exists:
 
-```sh
-packagemanager user create firefox --access display,audio --share-dir --launcher
+```
+book   libreoffice
+app    libreoffice  share=display dir=yes run=libreoffice icon=-
+app    browser      name=google share=display,audio dir=yes run="browser-mini https://www.google.com/search?q={} --download-dir ~/Shared"
 ```
 
-| Flag | Does |
+| Option | Does |
 |---|---|
-| `--access display,audio,camera` | What the account may reach of your session, any of the three. `slim` = display, `full` = all |
-| `--shared` | Same as `--access display` |
-| `--share-dir` | A directory both accounts can write, linked into your home |
-| `--launcher` | A wrapper in `~/bin` that runs the program as that account |
+| `share=` | What it may reach of your session: `display`, `audio`, `camera`. `slim` = display, `full` = all three |
+| `dir=yes` | `/home/Shared/<Account>`, linked as `~/Shared` in both homes |
+| `run=` | The command; `{}` is what you type |
+| `name=` | The launcher (`~/bin/<name>` and a menu entry); default the account |
+| `desktop=`, `launcher=`, `groups=`, `icon=`, `setup=` | See the header of `apps.stack` |
+
+The browser's accounts are in `sway.stack`, mpv's in `media.stack`,
+LibreOffice's and Claws Mail's in `apps.stack`. One line per launcher; an
+account with several launchers has several lines.
+`packagemanager stack services --only app-users --run` does what they share
+(su without a password, the session group, the shell variables) and
+re-applies every account. `app-users.conf` ships empty; old lines in it
+still work. `packagemanager user create <name> --access ... --launcher` makes
+one by hand, to try something out. Application accounts are never in
+`install`.
 
 Your runtime dir is `0710`: an account can enter it, not list it. Each socket
 has its own group: `<prefix>share-display` on `wayland-N`,
 `<prefix>share-audio` on `pipewire-0` and `pulse/native`; camera is the
-`video` group. The account gets only what its list names. Its own
+`video` group. The account gets only what its line names. Its own
 `XDG_RUNTIME_DIR` is `/tmp/runtime-<account>`. The sway IPC socket and your
 session bus are never shared. `exec xdg-runtime-share` in your sway config
 applies the groups at each login. Log out and in once after the first setup.
@@ -350,24 +366,7 @@ read-only for the account) and the copy is opened:
 `browser-mini Documents/page.html` works. Relative images of a page are not
 copied; put such a page in `~/Shared`. Copies are removed after a day.
 
-Every application account is declared in a stack, as an `app` line after
-the package whose program it runs. The stack makes the account there, once
-the program exists:
-
-```
-book   libreoffice
-app    libreoffice  share=display dir=yes run=libreoffice icon=-
-app    browser      name=google share=display,audio dir=yes run="browser-mini https://www.google.com/search?q={} --download-dir ~/Shared"
-```
-
-The browser's accounts are in `sway.stack`, mpv's in `media.stack`,
-LibreOffice's and Claws Mail's in `apps.stack`, whose header lists every
-option (`name`, `run`, `share`, `dir`, `desktop`, `launcher`, `groups`,
-`icon`, `setup`). One line per launcher; an account with several launchers
-has several lines. `packagemanager stack services --only app-users --run`
-does what they share (su without a password, the session group, the shell
-variables) and re-applies every account. `app-users.conf` ships empty; old
-lines in it still work. Application accounts are never in `install`. Undoing them:
+Undoing them (take the `app` line out first):
 
 | Command | Removes |
 |---|---|
@@ -633,7 +632,8 @@ enter it.
 ## Tests
 
 ```sh
-bash test_lfs_crosschain.sh ./lfs          # all of it
+make check                                 # all of it, as every release does (needs the books)
+bash test_lfs_crosschain.sh ./lfs          # the same, by hand
 bash test_lfs_crosschain.sh --list         # numbered blocks
 bash test_lfs_crosschain.sh --from 300 --to 340 ./lfs
 bash test_lfs_crosschain.sh --only firmware ./lfs

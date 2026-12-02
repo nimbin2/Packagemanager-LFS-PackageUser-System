@@ -1,19 +1,20 @@
-1.14.501: every application account is an `app` line in a stack -- one place, one format
+docs: README, BUILD, HANDOFF and NEXT-TASK brought up to 1.14.501
 
-- All application accounts moved from app-users.conf into the stacks, after
-  the package whose program each runs: the browser and every site it opens
-  (sway.stack), mpv's playlists (media.stack), LibreOffice and Claws Mail
-  (apps.stack).  Field for field the same as before.  app-users.conf ships
-  empty and is still read.
-- apps.stack's header documents every option of an `app` line.
-- New: u_libreoffice (display, shared directory).
-- An account may have several launchers (one `app` line each); the stack
-  sets the account up once per run and records each launcher.
-- `app ... setup=...` runs a command once as the account.
-- cfg app-users checks itself with app-users.sh --check, which reads the
-  accounts from the stacks; with no accounts yet it still does the shared
-  parts (su, session group, shell variables).
-- Tests: new block, composition tests count app lines apart (856 PASS, 0 FAIL).
+- README: application accounts are `app` lines in the stacks (options
+  table, where each account lives, `user create` only to try one); the
+  release sites `stack show` asks include download directories; `make
+  check` in the tests section.
+- BUILD.md: 13.1 books; stack files hold `app` lines and follow the newest
+  releases instead of pinned refs; `stack update`, `info`, clean-old and
+  rebuild-needed in "updating part of a system"; accounts come with their
+  stacks; the Wi-Fi config is wpa_supplicant-<iface>.conf where the wpa
+  service looks (net-wifi prints it), not a fixed directory.
+- HANDOFF.md: the state of both systems (old host, new system booted once)
+  and one current "what to do next" list, replacing the 1.14.302 one.
+- NEXT-TASK.md: points at that list instead of keeping a second copy;
+  only the still-open tool items remain.
+- HANDOFF-sysv-session.md marked historical.
+- Suite: 856 PASS, 0 FAIL (no code changed).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011fX6Wu4ytSyonAjwWr4mSA
