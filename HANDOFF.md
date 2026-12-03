@@ -9,16 +9,16 @@ SysV book (`lfs-sysvbook`: 13.1-sysv); BLFS from the **systemd** stable book
 (13.1-systemd), with the svn book -- the **System V Edition** -- for the
 pages that need SysV commands (media.stack `from-book svn`, elogind).
 
-    all six tools at 1.14.504  (lfs-backup has its own: 1.3.8)
-    lfs               b88df10
-    lfs-helper        4b9519a
-    packagemanager    8035f3a
-    blfs              f5fb608
-    lfs-phases        2f5353c
+    all six tools at 1.14.507  (lfs-backup has its own: 1.3.11)
+    lfs               d5a70c2
+    lfs-helper        65721c3
+    packagemanager    af485a8
+    blfs              8071905
+    lfs-phases        58463d0
     lfs-kernel        38efa69   (no version line of its own)
-    lfs-backup        7651268   (1.3.8; replaces lfs-config)
+    lfs-backup        3bfa01c   (1.3.11; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             859 PASS, 0 FAIL  (make check, with both books)
+    suite             863 PASS, 0 FAIL  (make check, with both books)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -51,7 +51,7 @@ is too long to read.
 
 ---
 
-## The state of the machine  (2026-12-03, 1.14.504)
+## The state of the machine  (2026-12-03, 1.14.507)
 
 One laptop (AMD Renoir, ThinkPad-class), two systems:
 
@@ -106,14 +106,34 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
    Needed: ifconfig.wlan0 + wpa_supplicant-wlan0.conf (boot),
    ifconfig.enp195s0f0, and /etc/sysconfig/wpa_supplicant/ (one file per
    SSID, read by `wifi connect`).  wifi0 and wlp7s0f4u2 confs are unused.
-   Then `packagemanager stack services --only mytools --run` for the new
-   `wifi` (1.14.504); wifiHome/wifiStudium aliases call it unchanged.
-   Not known: whether HN1X's ca_cert exists (wifi now says so), and
+   `wifi` (1.14.504) WORKS: wifiHome joined, got 192.168.2.102 and was
+   online once the router had finished restarting.  1.14.505 shows every
+   step and asks on failure: `packagemanager stack services --only mytools
+   --run` again.  Not known: whether HN1X's ca_cert exists, and
    nSchnellererKeks pins one bssid (50:04:b8:4e:fc:93).
+   Once, the alias's `su` said "Authentication token manipulation error"
+   (su/PAM, not wifi; the next su worked) -- watch for it again.
 4. sway: `exec xdg-runtime-share` in the sway config, or no account can open
    a window.  Where the user's sway config lives is not known (the old
    system's `~/.config/sway` held only backgroundImg.jpg); asked.
 5. Mail: copy the old `~/.claws-mail` into u_claws-mail's home and chown it.
+   On the old host claws-mail ran as the main user, so [app:mail] has
+   nothing there to take: this one move is by hand (given in the reply).
+6. DONE (10:48, setup-system): 8 accounts' Browser data restored; u_browser
+   and u_claude "IN USE HERE" (used on the new system), left alone.  The
+   archive was made with u_claude and u_youtube running.  The merge took
+   the OLD fstab whole (`a`): its `/swapfile ... defaults,pri=1` replaced
+   `/swap/swapfile ... noauto` -- fix before the next boot (sed line in the
+   reply).  Also taken: the old resolv.conf (dhcpcd rewrites it) and the
+   old ifconfig.wlan0 (check IFACE="wlp194s0").
+   Was: logins (1.14.505/506): on the host the accounts are
+   /home/shared_user/u_* (browser, chatgpt, claude, dokus, gemini, github,
+   git, nrwgpt, reddit, youtube have ~/.local/share/wkview) -- and still in
+   `install`, the old layout.  Close the browsers, `make install`
+   (backup.conf: take the new one, or add the [app:...] sections), then
+   `lfs-backup create --run`; on the new system `lfs-backup restore
+   <archive> --only logins --run`.  The old host may have u_bard where the
+   new one has u_gemini: `--account bard=gemini`.
 
 **Offered, not started:** the media stack on the 13.1 stable book instead of
 svn; the shared table (`_print_table`) for `lfs build-system list`,
@@ -228,6 +248,61 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.507 -- merge never takes an fstab whole; big directories one line
+
+setup-system's merge: `a` at /etc/fstab took the old system's file, and
+with it `/swapfile none swap defaults,pri=1` over this system's
+`/swap/swapfile swap swap noauto` (lfs writes noauto: the swapfile
+bootscript S41 switches it on after mountfs).  fstab is now like the
+account databases -- no n/a -- with its own `m`: fstab_merge keeps every
+live line whose mount point is / or whose type is swap, puts the backup's
+line in place of a live one with the same mount point, appends the
+backup's other mounts in order (a bind after what it binds); the result is
+shown as a diff and written on `y`.  Output: a directory entry of more
+than DIR_LINES (10, LFS_BACKUP_DIR_LINES) files is one line in list,
+create, show and restore's created list (~/.vim was 950 lines); the unit
+is recorded as the manifest's 8th column for directory entries too.
+wifi list: only files with a network={ block (hsnr.pem was listed); a
+file of several networks says so.  The 1.3.0 merge-n test used fstab as
+its sample file -- now /etc/hosts.
+
+## 1.14.506 -- lfs-backup: application accounts left in install
+
+`lfs-backup list --only logins,mail` on the old host: every line "(not
+there)", while /home/shared_user/u_claude/.local/share/wkview existed.
+is_pkg_account counts members of `install` as package accounts, and the
+old host still has every application account in install (pre-1.14.500
+layout).  app_accounts now excludes only a `package <name>` comment (the
+prefix already tells u_ from p_).  A line no account has reads
+"u_* ~/... (no application account has it)", and no application account
+at all is said once, with the prefix looked for.
+
+## 1.14.505 -- wifi shows every step; lfs-backup carries the logins
+
+wifi: "i need more verbose output ... do we turn the card on? do we
+ping"; the router was restarting, so joined + address + "does not answer",
+exit 1.  Now one line per step (network, driver, free card, card on with
+rfkill, supplicant with its own start messages, joining with each
+wpa_state, access point/band/signal, address, router, name, internet).
+A failed name lookup pings the name servers outside to tell DNS from no
+internet.  On failure a terminal is asked: retry / wait until online
+(WIFI_WAIT_ONLINE) / join again / keep the router only (exit 2) /
+disconnect; without one, a joined card is kept.
+
+lfs-backup 1.3.9: [app:NAME] sections -- `~` is every application
+account's home (user_prefix from packagemanager.conf; not package
+accounts).  Stored as `~claude/...` under files/app/, an 8th manifest
+column names the unit (the directory the line matched).  Restore decides
+per unit first: no account here -> waits; a file there that differs ->
+"IN USE HERE, left alone"; else created as the account's (ids from the
+tree's passwd, new directories 700).  Never a .new: half a profile, or
+cookies.sqlite.new, is no login.  Plan, merge and clean skip app data;
+list/create/show print one line per unit.  --account old=new for a
+renamed account.  create warns when an account is running.  backup.conf:
+[app:logins] (~/.local/share/wkview, ~/.config/browser-{mini,big} -- the
+Browser README's data paths; ~/.cache/wkview stays) and [app:mail]
+(~/.claws-mail, ~/Mail; imapcache/newscache excluded).
 
 ## 1.14.504 -- wifi ships with mytools, rewritten
 

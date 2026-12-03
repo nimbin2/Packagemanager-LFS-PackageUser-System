@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.488)
+# AI-modified: Claude Opus 5.5 (1.14.507)
 # lfs-backup -- back up the configuration files you changed, and put them on
 # another system without overwriting anything there.
 #
@@ -43,6 +43,8 @@
 #
 #   --only a,b   restore/create/clean just these sections
 #   --skip a,b   everything except these
+#   --account old=new[,..]  restore: an application account renamed since
+#                (bard=gemini: u_bard's data goes to u_gemini)
 #
 # Without --run, create, restore and clean only print what they would do.
 #
@@ -51,6 +53,9 @@
 #     [user]  or [user:NAME]     ~ is the main user's home (PKGUSR_SYS_MAIN_USER)
 #     [root]  or [root:NAME]     ~ is root's home
 #     [system] or [system:NAME]  absolute paths
+#     [app]   or [app:NAME]      ~ is EVERY application account's home
+#                                (u_claude, u_browser ...): each gives what
+#                                it has, and gets it back on restore
 # NAME is what --only/--skip select ("accounts", "ssh", "vim" ...); a section
 # without one is named after its kind.  A directory entry takes every file
 # below it.  A line starting with ! excludes what matches it, anywhere in the
@@ -75,10 +80,19 @@
 # ALWAYS go to .new, even when the file is missing -- a restored account
 # database that does not match this system locks you out.
 #
-# THE ARCHIVE HOLDS SECRETS (shadow, wpa_supplicant keys): created 0600, root.
+# APPLICATION DATA IS A WHOLE OR NOTHING (1.3.9).  A browser profile is
+# cookies, site data and their databases together; half of one, or a
+# cookies.sqlite.new beside the live one, is no login.  Restore fills an
+# account's directory only where it has none, or only files identical to
+# the backup's.  One the account has used here already is left alone and
+# named; move it away and restore again to take the backup's.  An account
+# this system does not have yet waits, like [user] waits for the main user.
+#
+# THE ARCHIVE HOLDS SECRETS (shadow, wpa_supplicant keys, the application
+# accounts' logins): created 0600, root.
 set -u
 
-VERSION="1.3.8"
+VERSION="1.3.11"
 PROG="lfs-backup"
 CONF="${LFS_BACKUP_CONF:-/etc/pkgusr/backup.conf}"
 # ROOT: the tree to read from (create) and write to (restore).  / on a
@@ -91,6 +105,7 @@ MISSING_ONLY=0
 MAKE_DIRS=0
 ONLY=""
 SKIP=""
+ACCOUNTS=""
 TMPD=""
 trap '[ -n "$TMPD" ] && rm -rf "$TMPD"' EXIT
 
@@ -167,6 +182,57 @@ is_pkg_account() {   # is_pkg_account <name>
 home_of() {   # home_of <user>  -- from THIS tree's passwd
     awk -F: -v u="$1" '$1 == u { print $6; exit }' "$ROOT/etc/passwd" 2>/dev/null
 }
+# THE APPLICATION ACCOUNTS (1.3.9): user_prefix from packagemanager.conf
+# ("u" -> u_claude), not package accounts, with a home that exists.
+# A PACKAGE ACCOUNT HERE IS ONE BY ITS COMMENT (`package <name>`), NOT BY
+# THE install GROUP (1.3.10): releases before 1.14.500 put every
+# application account in install, so the old system's u_claude ... all
+# looked like packages and `list` found nothing to take.
+app_prefix() {
+    local p=""
+    [ -z "$ROOT" ] && p="${PKGUSR_SYS_USER_PREFIX:-}"
+    if [ -z "$p" ] && [ -r "$ROOT/etc/pkgusr/packagemanager.conf" ]; then
+        p="$(sed -n 's/^[[:space:]]*user_prefix[[:space:]]*=[[:space:]]*//p' \
+             "$ROOT/etc/pkgusr/packagemanager.conf" | head -n1 | tr -d "[:space:]\"'")"
+    fi
+    p="${p:-u}"
+    printf '%s_' "${p%_}"
+}
+app_accounts() {   # -> account<TAB>name without the prefix<TAB>home
+    local pfx u a h
+    pfx="$(app_prefix)"
+    awk -F: -v p="$pfx" 'index($1, p) == 1 && length($1) > length(p) && $5 !~ /^package / {
+                              print $1 "\t" substr($1, length(p) + 1) "\t" $6 }' \
+        "$ROOT/etc/passwd" 2>/dev/null \
+    | while IFS=$'\t' read -r u a h; do
+        [ -n "$h" ] && [ "$h" != / ] && [ -d "$ROOT$h" ] || continue
+        printf '%s\t%s\t%s\n' "$u" "$a" "$h"
+    done
+}
+# restore: the account an archived name goes to (--account renames)
+app_map() {   # app_map <name> -> name here
+    local x n="$1"
+    for x in ${ACCOUNTS//,/ }; do
+        case "$x" in *=*) ;; *) continue ;; esac
+        local from="${x%%=*}" to="${x#*=}" pfx
+        pfx="$(app_prefix)"
+        from="${from#"$pfx"}"; to="${to#"$pfx"}"
+        [ "$from" = "$n" ] && { printf '%s' "$to"; return; }
+    done
+    printf '%s' "$n"
+}
+# WHERE A NAME IS STORED IN THE ARCHIVE: files/<scope>/<this>
+arch_rel() {   # arch_rel <scope> <name>
+    case "$1" in
+        app) printf '%s' "${2#\~}" ;;          # ~claude/x -> claude/x
+        *)   printf '%s' "${2#\~/}" ;;
+    esac
+}
+human() {   # bytes -> 12 MB
+    awk -v b="$1" 'BEGIN { split("B KB MB GB TB", u); i = 1
+        while (b >= 1024 && i < 5) { b /= 1024; i++ }
+        printf (i == 1 ? "%d %s" : "%.1f %s"), b, u[i] }'
+}
 # NAMES AND IDS FROM THE TREE'S OWN FILES.  With LFS_BACKUP_ROOT pointing at a
 # mounted system, the host's accounts are the wrong ones to ask.
 _name_in() { # _name_in <file> <id> -- the name, or the id itself when unknown
@@ -220,13 +286,17 @@ resolve() {
                 scope="${sec%%:*}"; label="${sec#*:}"
                 [ "$label" = "$sec" ] && label="$scope"
                 case "$scope" in
-                    user|root|system) ;;
-                    *) warn "$CONF: unknown section $line (user, root or system)"; scope="" ;;
+                    user|root|system|app) ;;
+                    *) warn "$CONF: unknown section $line (user, root, system or app)"; scope="" ;;
                 esac
                 continue ;;
         esac
         [ -n "$scope" ] || { warn "$CONF: '$line' is outside a section"; continue; }
         [ "${ALL_SECTIONS:-0}" = 1 ] || selected "$scope" "$label" || continue
+        if [ "$scope" = app ]; then
+            resolve_app "$line" "$label"
+            continue
+        fi
         case "$scope" in
             user)
                 [ -n "$uhome" ] || { warn "no main user (PKGUSR_SYS_MAIN_USER) -- [user] '$line' skipped"; continue; }
@@ -245,9 +315,12 @@ resolve() {
         # the glob is expanded here, unquoted on purpose; no match stays literal
         for f in $pat; do
             if [ -d "$f" ]; then
+                # the directory is the unit its files are shown under
+                local du="${f#$ROOT}"
+                [ "$scope" = system ] || du="~/${du#$base/}"
                 while IFS= read -r g; do
                     matched=1
-                    emit "$scope" "$base" "$g" "$label"
+                    emit "$scope" "$base" "$g" "$label" "" "$du"
                 done < <(find -L "$f" -type f 2>/dev/null | sort)
             elif [ -e "$f" ]; then
                 matched=1
@@ -257,8 +330,8 @@ resolve() {
         [ "$matched" = 1 ] || printf 'missing\t%s\t%s\t%s\n' "$scope" "$line" "$label"
     done < "$CONF"
 }
-emit() {   # emit <scope> <home> <path-in-ROOT> <label>
-    local scope="$1" base="$2" src="$3" name="${3#$ROOT}" label="$4"
+emit() {   # emit <scope> <home> <path-in-ROOT> <label> [<app> <unit>]
+    local scope="$1" base="$2" src="$3" name="${3#$ROOT}" label="$4" app="${5:-}" unit="${6:--}"
     case "$name" in *$'\t'*|*$'\n'*|*' | '*) warn "a tab, newline or ' | ' in '$name' -- skipped"; return ;; esac
     [ "$scope" = system ] || name="~/${name#$base/}"
     local x
@@ -266,23 +339,110 @@ emit() {   # emit <scope> <home> <path-in-ROOT> <label>
         # shellcheck disable=SC2053 -- a pattern, on purpose
         [[ "$name" == $x ]] && return
     done
-    printf '%s\t%s\t%s\t%s\n' "$scope" "$name" "$src" "$label"
+    # an application account's file is named after the account: ~claude/...
+    [ "$scope" = app ] && name="~$app/${name#\~/}"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$scope" "$name" "$src" "$label" "$unit"
+}
+# [app] -- the line in every application account's home.  The unit is what
+# the line matched (~claude/.local/share/wkview): restored whole or not at all.
+resolve_app() {   # resolve_app <line> <label>
+    local line="$1" label="$2" rel u a h f matched=0 accts
+    case "$line" in "~/"*) rel="${line#\~/}" ;; *) warn "[app] '$line' does not start with ~/ -- skipped"; return ;; esac
+    accts="$(app_accounts)"
+    # NONE AT ALL is said once, with what was looked for
+    if [ -z "$accts" ] && [ -z "${APP_NONE_SAID:-}" ]; then
+        APP_NONE_SAID=1
+        warn "no application accounts in $ROOT/etc/passwd: none named $(app_prefix)* with a home that exists (user_prefix in packagemanager.conf)"
+    fi
+    while IFS=$'\t' read -r u a h; do
+        [ -n "$u" ] || continue
+        # the glob is expanded here, unquoted on purpose
+        for f in $ROOT$h/$rel; do
+            [ -e "$f" ] || continue
+            matched=1
+            local unit="~$a/${f#$ROOT$h/}"
+            if [ -d "$f" ]; then
+                while IFS= read -r g; do
+                    emit app "$h" "$g" "$label" "$a" "$unit"
+                done < <(find -L "$f" -type f 2>/dev/null | sort)
+            else
+                emit app "$h" "$f" "$label" "$a" "$unit"
+            fi
+        done
+    done <<< "$accts"
+    [ "$matched" = 1 ] || printf 'missing\tapp\t%s\t%s\t-\n' "$line" "$label"
 }
 
 # ---- list ---------------------------------------------------------------
+# APPLICATION DATA IS SHOWN PER ACCOUNT DIRECTORY, not per file: one
+# browser profile is a thousand files of site data.
+unit_show() {   # ~claude/.local/share/wkview -> u_claude ~/.local/share/wkview
+    local u="${1#\~}"
+    printf '%s%s ~/%s' "$APFX" "${u%%/*}" "${u#*/}"
+}
+declare -A AG_N=() AG_S=()
+AG_K=()
+ag_add() {   # ag_add <label> <unit> <file>
+    local k="$1"$'\t'"$2"
+    [ -n "${AG_N[$k]+x}" ] || AG_K+=("$k")
+    AG_N[$k]=$(( ${AG_N[$k]:-0} + 1 ))
+    AG_S[$k]=$(( ${AG_S[$k]:-0} + $(stat -L -c %s "$3" 2>/dev/null || echo 0) ))
+}
+ag_print() {
+    local k
+    for k in ${AG_K[@]+"${AG_K[@]}"}; do
+        printf '  %-9s %-48s %d file(s), %s\n' "${k%%$'\t'*}" "$(unit_show "${k#*$'\t'}")" \
+            "${AG_N[$k]}" "$(human "${AG_S[$k]}")"
+    done
+}
+
+# A DIRECTORY OF MANY FILES IS ONE LINE (1.3.11): ~/.vim's plugins made
+# `create` 950 lines.  Up to DIR_LINES files of one directory entry are
+# still listed one by one; the files of a directory come one after another,
+# so a group ends when the next record is not of it.
+DIR_LINES="${LFS_BACKUP_DIR_LINES:-10}"
+U_CUR=""; U_LAB=""; U_N=0; U_S=0; U_LINES=()
+u_flush() {
+    [ -n "$U_CUR" ] || return 0
+    if [ "$U_N" -gt "$DIR_LINES" ]; then
+        printf '  %-9s %-48s %d file(s), %s\n' "$U_LAB" "$U_CUR/" "$U_N" "$(human "$U_S")"
+    else
+        printf '%s\n' "${U_LINES[@]}"
+    fi
+    U_CUR=""; U_LAB=""; U_N=0; U_S=0; U_LINES=()
+}
+u_add() {   # u_add <label> <unit> <file> <its own line>
+    if [ "$2" != "$U_CUR" ] || [ "$1" != "$U_LAB" ]; then u_flush; U_CUR="$2"; U_LAB="$1"; fi
+    U_N=$((U_N + 1))
+    U_S=$((U_S + $(stat -L -c %s "$3" 2>/dev/null || echo 0)))
+    [ "$U_N" -le "$DIR_LINES" ] && U_LINES+=("$4")
+    return 0
+}
+
 do_list() {
-    local scope name src label n=0 m=0
-    while IFS=$'\t' read -r scope name src label; do
+    local scope name src label unit n=0 m=0 ln
+    APFX="$(app_prefix)"
+    while IFS=$'\t' read -r scope name src label unit; do
         if [ "$scope" = missing ]; then
-            printf '  %-9s %-48s (not there)\n' "$label" "$src"; m=$((m + 1)); continue
+            u_flush
+            if [ "$name" = app ]; then
+                printf '  %-9s %-48s (no application account has it)\n' "$label" "$APFX* $src"
+            else
+                printf '  %-9s %-48s (not there)\n' "$label" "$src"
+            fi
+            m=$((m + 1)); continue
         fi
         n=$((n + 1))
+        [ "$scope" = app ] && { ag_add "$label" "$unit" "$src"; continue; }
         if [ -L "$src" ]; then
-            printf '  %-9s %-48s -> %s\n' "$label" "$name" "$(readlink -f "$src")"
+            printf -v ln '  %-9s %-48s -> %s' "$label" "$name" "$(readlink -f "$src")"
         else
-            printf '  %-9s %s\n' "$label" "$name"
+            printf -v ln '  %-9s %s' "$label" "$name"
         fi
+        if [ "${unit:--}" != - ]; then u_add "$label" "$unit" "$src" "$ln"; else u_flush; printf '%s\n' "$ln"; fi
     done < <(resolve)
+    u_flush
+    ag_print
     say ""
     note "$n file(s) to back up, $m entr(y/ies) with nothing there  (config: $CONF)"
 }
@@ -290,7 +450,8 @@ do_list() {
 # ---- create -------------------------------------------------------------
 do_create() {
     need_root create
-    local out="${1:-}" host stage scope name src mode owner group n=0 m=0 link label
+    local out="${1:-}" host stage scope name src mode owner group n=0 m=0 link label unit ar
+    APFX="$(app_prefix)"
     host="$(cat "$ROOT/etc/hostname" 2>/dev/null || hostname 2>/dev/null || echo lfs)"
     [ -n "$out" ] || out="/root/lfs-backup-${host}-$(date +%Y%m%d-%H%M%S).tar.gz"
     stage="$(mktemp -d)" || die "no temporary directory"
@@ -311,22 +472,44 @@ do_create() {
         lfs-helper export-groups >/dev/null 2>&1 \
             || warn "lfs-helper export-groups failed -- the archive takes the last export, if there is one"
     fi
-    while IFS=$'\t' read -r scope name src label; do
+    while IFS=$'\t' read -r scope name src label unit; do
         if [ "$scope" = missing ]; then
-            note "not there: [$label] $src"; m=$((m + 1)); continue
+            u_flush
+            note "not there: [$label] $([ "$name" = app ] && printf '%s* ' "$APFX")$src"; m=$((m + 1)); continue
         fi
         # the FILE: stat -L and cp -L read through a symlink
         mode="$(stat -L -c %a "$src")" && owner="$(uname_of "$(stat -L -c %u "$src")")" \
             && group="$(gname_of "$(stat -L -c %g "$src")")" || { warn "cannot stat $src"; continue; }
         link="-"; [ -L "$src" ] && link="$(readlink -f "$src")"
-        say "  $label  $name$([ "$link" != - ] && printf '   (link -> %s: the file is stored)' "$link")"
+        if [ "$scope" = app ]; then
+            ag_add "$label" "$unit" "$src"
+        else
+            local ln="  $label  $name$([ "$link" != - ] && printf '   (link -> %s: the file is stored)' "$link")"
+            if [ "${unit:--}" != - ]; then u_add "$label" "$unit" "$src" "$ln"; else u_flush; say "$ln"; fi
+        fi
         [ "$RUN" = 1 ] || { n=$((n + 1)); continue; }
-        mkdir -p "$stage/files/$scope/$(dirname "${name#\~/}")"
-        cp -L --preserve=mode,timestamps "$src" "$stage/files/$scope/${name#\~/}" \
+        ar="$(arch_rel "$scope" "$name")"
+        mkdir -p "$stage/files/$scope/$(dirname "$ar")"
+        cp -L --preserve=mode,timestamps "$src" "$stage/files/$scope/$ar" \
             || { warn "could not copy $src"; continue; }
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$scope" "$name" "$mode" "$owner" "$group" "$link" "$label" >> "$stage/manifest"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s%s\n' "$scope" "$name" "$mode" "$owner" "$group" "$link" "$label" \
+            "$([ "${unit:--}" != - ] && printf '\t%s' "$unit")" >> "$stage/manifest"
         n=$((n + 1))
     done < <(resolve)
+    u_flush
+    ag_print
+    # A PROGRAM STILL RUNNING writes its databases while they are copied:
+    # cookies.sqlite without its -wal is a login lost.  Said, not refused.
+    if [ -z "$ROOT" ] && [ "${#AG_K[@]}" -gt 0 ]; then
+        local k a seen_a=" "
+        for k in "${AG_K[@]}"; do
+            a="${k#*$'\t'}"; a="${a#\~}"; a="$APFX${a%%/*}"
+            case "$seen_a" in *" $a "*) continue ;; esac
+            seen_a="$seen_a$a "
+            pgrep -u "$a" >/dev/null 2>&1 \
+                && warn "$a is running -- close it and create again, or its databases may be copied mid-write"
+        done
+    fi
     say ""
     if [ "$RUN" != 1 ]; then
         note "dry run: $n file(s) would go into $out ($m entr(y/ies) with nothing there)"
@@ -344,9 +527,23 @@ do_create() {
 do_show() {
     local a="${1:-}"
     [ -r "$a" ] || die "no archive: ${a:-(none given)}"
-    tar -xzOf "$a" manifest | awk -F'\t' '
+    tar -xzOf "$a" manifest | awk -F'\t' -v dl="$DIR_LINES" '
         /^#/ { if (NR < 3) print; next }
-        { printf "  %-9s %-48s %4s %s:%s%s\n", ($7 != "" ? $7 : $1), $2, $3, $4, $5, ($6 != "-" ? "   (was a link)" : "") }'
+        # application data: one line per account directory
+        $1 == "app" { k = $7 "\t" $8; if (!(k in n)) o[++c] = k; n[k]++; next }
+        # a directory of more than dl files: one line (1.3.11)
+        function flush(   i) {
+            if (cu == "") return
+            if (cn > dl) printf "  %-9s %-48s %d file(s)\n", cl, cu "/", cn
+            else for (i = 1; i <= cn; i++) print buf[i]
+            cu = ""; cn = 0
+        }
+        {   l = sprintf("  %-9s %-48s %4s %s:%s%s", ($7 != "" ? $7 : $1), $2, $3, $4, $5, ($6 != "-" ? "   (was a link)" : ""))
+            if ($8 == "" || $8 == "-") { flush(); print l; next }
+            if ($8 != cu) { flush(); cu = $8; cl = ($7 != "" ? $7 : $1) }
+            buf[++cn] = l
+        }
+        END { flush(); for (i = 1; i <= c; i++) { split(o[i], p, "\t"); printf "  %-9s %-48s %d file(s)\n", p[1], p[2], n[o[i]] } }'
 }
 
 # ---- restore ------------------------------------------------------------
@@ -423,7 +620,7 @@ target_for() {  # target_for <scope> <name-or-planned-path> -> path in ROOT, or 
 # of the section's kind on THIS system, anything else is an absolute path.
 #   action  | state   | section | name in the archive | target
 do_plan() {
-    local a="${1:-}" out="${2:-lfs-backup-restore.plan}" tmp scope name mode owner group link label t state act
+    local a="${1:-}" out="${2:-lfs-backup-restore.plan}" tmp scope name mode owner group link label unit t state act napp=0
     [ -r "$a" ] || die "no archive: ${a:-(none given)}"
     [ -e "$out" ] && die "$out exists -- edit it, or remove it for a fresh plan"
     tmp="$(mktemp -d)" || die "no temporary directory"
@@ -445,10 +642,13 @@ do_plan() {
         printf '# no-dir (restore waits until the directory exists).\n'
         printf '# Apply:  lfs-backup restore %s --plan %s        (add --run)\n' "$a" "$out"
         printf '#\n# action  | state   | kind:section   | name in the archive | target\n'
-        while IFS=$'\t' read -r scope name mode owner group link label; do
+        while IFS=$'\t' read -r scope name mode owner group link label unit; do
             case "$scope" in ''|\#*) continue ;; esac
             label="${label:-$scope}"
             selected "$scope" "$label" || continue
+            # application data is not planned file by file: it is one
+            # directory per account, restored whole by restore itself
+            [ "$scope" = app ] && { napp=$((napp + 1)); continue; }
             t="$(target_for "$scope" "$name")"
             if [ -z "$t" ]; then state="no-home"; act=skip
             elif [ "$scope" = system ] && [ ! -d "$(dirname "$t")" ] && ! own_tree "${t#$ROOT}"; then state="no-dir"; act=restore
@@ -468,6 +668,7 @@ do_plan() {
         done < "$tmp/manifest"
     } > "$out"
     note "wrote $out: $n file(s), $k set to restore (identical ones are set to skip)"
+    [ "$napp" -gt 0 ] && note "not in it: $napp file(s) of application accounts -- restore takes them per account (--only/--skip pick the section)"
     note "   edit it, then:  $PROG restore $a --plan $out"
 }
 
@@ -503,16 +704,62 @@ do_restore() {
     note "archive main user: ${old_main:-?}   this system's: ${new_main:-?} ($uhome)"
     [ "$ROOT" = "" ] || note "restoring into $ROOT"
 
-    local scope name mode owner group link label rel target o g planned
-    local created=() same=() news=() skipped=() modediff=() unselected=0 planskip=0 unplanned=0
+    local scope name mode owner group link label unit rel target o g planned
+    local created=() created_u=() same=() news=() skipped=() modediff=() unselected=0 planskip=0 unplanned=0
     local nouser=0 nodir=() mergedkeep=0 waited=0 madedirs=() seenlist=()
     local seen; seen="$(seen_file "$a")"
     local have_seen=0; [ -f "$seen" ] && have_seen=1
     [ -n "$PLAN" ] && { load_plan "$PLAN"; note "restoring by plan $PLAN"; }
-    while IFS=$'\t' read -r scope name mode owner group link label; do
+
+    # APPLICATION DATA, DECIDED PER ACCOUNT DIRECTORY before anything is
+    # written: no account here -> waits; a file there that differs -> the
+    # account has been used here, the whole directory is left alone.
+    APFX="$(app_prefix)"
+    local -A app_state=() app_files=() app_diff=() app_made=()
+    local app_units=() k a0 acct ah ids
+    while IFS=$'\t' read -r scope name mode owner group link label unit; do
+        [ "$scope" = app ] || continue
+        selected "$scope" "${label:-$scope}" || continue
+        a0="${name#\~}"; a0="${a0%%/*}"
+        acct="$APFX$(app_map "$a0")"
+        k="$acct"$'\t'"$unit"
+        [ -n "${app_state[$k]+x}" ] || { app_units+=("$k"); app_state[$k]=new; }
+        app_files[$k]=$(( ${app_files[$k]:-0} + 1 ))
+        ah="$(home_of "$acct")"
+        if [ -z "$ah" ] || [ ! -d "$ROOT$ah" ]; then app_state[$k]=noaccount; continue; fi
+        target="$ROOT$ah/${name#\~"$a0"/}"
+        if [ -e "$target" ] && ! cmp -s "$tmp/files/app/$(arch_rel app "$name")" "$target"; then
+            app_state[$k]=used; app_diff[$k]=$(( ${app_diff[$k]:-0} + 1 ))
+        fi
+    done < "$tmp/manifest"
+
+    while IFS=$'\t' read -r scope name mode owner group link label unit; do
         case "$scope" in ''|\#*) continue ;; esac
         label="${label:-$scope}"
         selected "$scope" "$label" || { unselected=$((unselected + 1)); continue; }
+        if [ "$scope" = app ]; then
+            a0="${name#\~}"; a0="${a0%%/*}"
+            acct="$APFX$(app_map "$a0")"
+            k="$acct"$'\t'"$unit"
+            [ "${app_state[$k]}" = new ] || continue
+            ah="$(home_of "$acct")"
+            target="$ROOT$ah/${name#\~"$a0"/}"
+            [ -e "$target" ] && { same+=("$target"); continue; }     # identical: the first pass saw it
+            if [ "$RUN" = 1 ]; then
+                # the account's, by number from THIS tree's passwd
+                ids="$(awk -F: -v u="$acct" '$1 == u { print $3 ":" $4; exit }' "$ROOT/etc/passwd")"
+                local d md=()
+                d="$(dirname "$target")"
+                while [ ! -d "$d" ]; do md=("$d" ${md[@]+"${md[@]}"}); d="$(dirname "$d")"; done
+                for d in ${md[@]+"${md[@]}"}; do
+                    install -d -m 700 -o "${ids%%:*}" -g "${ids#*:}" "$d" || { warn "cannot create $d"; continue 2; }
+                done
+                install -m "$mode" -o "${ids%%:*}" -g "${ids#*:}" "$tmp/files/app/$(arch_rel app "$name")" "$target" \
+                    || { warn "could not write $target"; continue; }
+            fi
+            app_made[$k]=$(( ${app_made[$k]:-0} + 1 ))
+            continue
+        fi
         rel="${name#\~/}"
         case "$scope" in user|root|system) ;; *) skipped+=("$name (unknown scope $scope)"); continue ;; esac
         planned="$name"
@@ -607,7 +854,7 @@ do_restore() {
                 || { warn "could not write $dest"; continue; }
         fi
         if [ "$dest" = "$target" ]; then
-            created+=("$target  ($mode $o:$g)")
+            created+=("$target  ($mode $o:$g)"); created_u+=("${unit:--}")
         else
             news+=("$dest  ($why)")
         fi
@@ -626,7 +873,21 @@ do_restore() {
         for x in "${madedirs[@]}"; do say "    $x/"; done
     fi
     say "${verb}created: ${#created[@]}"
-    for x in "${created[@]}"; do say "    $x"; done
+    # a directory of more than DIR_LINES files: one line (1.3.11)
+    local ci cu="" cl=() cn=0
+    for ci in "${!created[@]}" end; do
+        if [ "$ci" = end ] || [ "${created_u[$ci]}" != "$cu" ] || [ "$cu" = - ]; then
+            if [ -n "$cu" ] && [ "$cu" != - ] && [ "$cn" -gt "$DIR_LINES" ]; then
+                say "    $cu/  ($cn files)"
+            else
+                for x in ${cl[@]+"${cl[@]}"}; do say "$x"; done
+            fi
+            [ "$ci" = end ] && break
+            cu="${created_u[$ci]}"; cl=(); cn=0
+        fi
+        cn=$((cn + 1))
+        [ "$cn" -le "$DIR_LINES" ] && cl+=("    ${created[$ci]}")
+    done
     say "identical, left alone: ${#same[@]}"
     [ "$mergedkeep" -gt 0 ] && say "differ, left alone (--missing-only: merged before): $mergedkeep"
     [ "$waited" -gt 0 ] && say "differ, not seen before -> .new (to merge): $waited"
@@ -645,6 +906,22 @@ do_restore() {
         done
         say "    the package or the mount makes it; then restore again"
         say "    the system is built and none did?  add --make-dirs"
+    fi
+    if [ "${#app_units[@]}" -gt 0 ]; then
+        local un nwait=0 nused=0
+        say "application data, per account directory:"
+        for k in "${app_units[@]}"; do
+            un="$(unit_show "${k#*$'\t'}")"; un="${k%%$'\t'*} ${un#* }"
+            case "${app_state[$k]}" in
+                noaccount) say "    $un: waiting for the account (${app_files[$k]} file(s))"; nwait=$((nwait + 1)) ;;
+                used)      say "    $un: IN USE HERE, left alone (${app_diff[$k]} of ${app_files[$k]} file(s) differ)"; nused=$((nused + 1)) ;;
+                *)         say "    $un: ${verb}created ${app_made[$k]:-0}, identical $(( ${app_files[$k]} - ${app_made[$k]:-0} ))" ;;
+            esac
+        done
+        [ "$nwait" -gt 0 ] && say "    the accounts come from the stacks (packagemanager stack services --only app-users --run);" \
+                              && say "    one renamed since: --account old=new (bard=gemini)"
+        [ "$nused" -gt 0 ] && say "    to take the backup's: close the program, move its directory away (mv DIR DIR.old)," \
+                              && say "    then restore again"
     fi
     [ "$unselected" -gt 0 ] && say "not selected (--only/--skip): $unselected"
     [ "$planskip" -gt 0 ] && say "skip in the plan: $planskip"
@@ -687,13 +964,35 @@ do_sections() {
 #   a  take the backup for this one and every one after it (1.3.4) --
 #      except the account databases and /etc/fstab, which are still shown
 #      and asked one by one: an old fstab names the old disk's UUIDs
+#   m  /etc/fstab only (1.3.11): the backup's mounts, this system's / and
+#      swap lines.  An fstab is never taken whole: `a` took the old
+#      system's /swapfile line over this one's /swap/swapfile, and
+#      `swapon -a` failed at boot on a file this system does not have.
 #   e  edit: vimdiff live .new (MERGE_TOOL overrides), then ask again
 #   s  skip, decide later        q  stop here
 # The account databases (passwd, group, shadow, gshadow) cannot be taken
 # whole: an old system's copy locks out this one's accounts.  Edit them.
+# THE BACKUP'S MOUNTS, THIS SYSTEM'S / AND SWAP.  A mount point both have
+# takes the backup's line in the live line's place; one only the backup
+# has is added at the end, in the backup's order (a bind mount after what
+# it binds).  Comments and everything else stay as they are.
+fstab_merge() {   # fstab_merge <live> <backup> -> the merged file on stdout
+    awk 'FNR == NR {
+             if ($0 ~ /^[[:space:]]*(#|$)/ || $2 == "/" || $3 == "swap") next
+             if (!($2 in b)) o[++n] = $2
+             b[$2] = $0; next
+         }
+         $0 !~ /^[[:space:]]*(#|$)/ && $2 != "/" && $3 != "swap" && ($2 in b) {
+             if (!($2 in u)) print b[$2]
+             u[$2] = 1; next
+         }
+         { print }
+         END { for (i = 1; i <= n; i++) if (!(o[i] in u)) print b[o[i]] }' "$2" "$1"
+}
+
 do_merge() {
     need_root merge
-    local a="${1:-}" tmp new_main uhome rhome scope name mode owner group link label target
+    local a="${1:-}" tmp new_main uhome rhome scope name mode owner group link label unit target
     local kept=0 took=0 skipped=0 ans tool all=0
     [ -r "$a" ] || die "no archive: ${a:-(none given)}"
     tmp="$(mktemp -d)" || die "no temporary directory"
@@ -708,8 +1007,8 @@ do_merge() {
     # answers from the terminal, or from stdin when there is none
     { exec 3</dev/tty; } 2>/dev/null || exec 3<&0
     local list=() t
-    while IFS=$'\t' read -r scope name mode owner group link label; do
-        case "$scope" in ''|\#*) continue ;; esac
+    while IFS=$'\t' read -r scope name mode owner group link label unit; do
+        case "$scope" in ''|\#*|app) continue ;; esac   # app data never leaves a .new
         selected "$scope" "${label:-$scope}" || continue
         local planned="$name"
         if [ -n "$PLAN" ]; then
@@ -734,10 +1033,10 @@ do_merge() {
     }
     for target in "${list[@]}"; do
         i=$((i + 1))
-        local takeable=1 bulk=1 rel
+        local takeable=1 bulk=1 rel fstab=0
         rel="$(printf '%s' "$target" | sed "s#^$ROOT##")"
         printf '%s' "$rel" | grep -qE "$ALWAYS_NEW" && { takeable=0; bulk=0; }
-        [ "$rel" = /etc/fstab ] && bulk=0
+        [ "$rel" = /etc/fstab ] && { takeable=0; bulk=0; fstab=1; }
         if [ "$all" = 1 ] && [ "$bulk" = 1 ]; then
             if _merge_take "$target"; then
                 say "  [$i/$total] took the backup: $target"; took=$((took + 1))
@@ -755,7 +1054,9 @@ do_merge() {
                 local nl; nl="$(diff "$target" "$target.new" | wc -l)"
                 [ "$nl" -gt "${MERGE_LINES:-60}" ] && say "    ... ($nl diff lines; e shows all)"
             fi
-            if [ "$takeable" = 1 ]; then
+            if [ "$fstab" = 1 ] && [ -e "$target" ]; then
+                printf '  [k]eep live  [m] the backup'"'"'s mounts, / and swap from here  [e]dit  [s]kip  [q]uit: '
+            elif [ "$takeable" = 1 ]; then
                 printf '  [k]eep live  [n] take backup  [a] take backup for all the rest  [e]dit  [s]kip  [q]uit: '
             else
                 printf '  [k]eep live  [e]dit  [s]kip  [q]uit   (account database: no whole take): '
@@ -763,7 +1064,30 @@ do_merge() {
             read -r ans <&3 || ans=q
             case "$ans" in
                 k)  rm -f "$target.new"; note "kept the live file; removed the .new"; kept=$((kept + 1)); break ;;
+                m)
+                    [ "$fstab" = 1 ] && [ -e "$target" ] || continue
+                    local mt; mt="$(mktemp)" || continue
+                    fstab_merge "$target" "$target.new" > "$mt"
+                    if cmp -s "$mt" "$target"; then
+                        rm -f "$mt" "$target.new"
+                        note "the backup has no mount this system lacks -- kept the live file; removed the .new"
+                        kept=$((kept + 1)); break
+                    fi
+                    diff -u --label "live: $target" --label "merged: $target" "$target" "$mt" | sed 's/^/    /'
+                    printf '  write this? [y/N] '
+                    read -r ans <&3 || ans=n
+                    if [ "$ans" = y ]; then
+                        cat "$mt" > "$target" && rm -f "$target.new" "$mt" \
+                            && { note "took the backup's mounts; / and swap stay this system's"; took=$((took + 1)); break; }
+                        warn "could not write $target"
+                    fi
+                    rm -f "$mt"
+                    continue ;;
                 n|a)
+                    if [ "$fstab" = 1 ]; then
+                        warn "not for fstab: its / and swap lines are the old system's -- m takes the backup's other mounts"
+                        continue
+                    fi
                     if [ "$takeable" != 1 ]; then warn "not for an account database -- edit it"; continue; fi
                     _merge_take "$target" || continue
                     note "took the backup's content (the live owner and mode stay)"; took=$((took + 1))
@@ -797,7 +1121,7 @@ do_merge() {
 # config, `make install`'s).
 do_clean() {
     need_root clean
-    local a="${1:-}" tmp new_main uhome rhome scope name mode owner group link label rel target
+    local a="${1:-}" tmp new_main uhome rhome scope name mode owner group link label unit rel target
     local removed=() kept=() gone=0
     [ -r "$a" ] || die "no archive: ${a:-(none given)}"
     tmp="$(mktemp -d)" || die "no temporary directory"
@@ -807,8 +1131,8 @@ do_clean() {
     uhome="$([ -n "$new_main" ] && home_of "$new_main")"
     rhome="$(home_of root)"; rhome="${rhome:-/root}"
     [ -n "$PLAN" ] && load_plan "$PLAN"
-    while IFS=$'\t' read -r scope name mode owner group link label; do
-        case "$scope" in ''|\#*) continue ;; esac
+    while IFS=$'\t' read -r scope name mode owner group link label unit; do
+        case "$scope" in ''|\#*|app) continue ;; esac   # app data never leaves a .new
         selected "$scope" "${label:-$scope}" || continue
         rel="${name#\~/}"
         local planned="$name"
@@ -853,6 +1177,8 @@ while [ $# -gt 0 ]; do
         --only=*) ONLY="${1#--only=}" ;;
         --skip)   SKIP="${2:?--skip needs section names}"; shift ;;
         --skip=*) SKIP="${1#--skip=}" ;;
+        --account) ACCOUNTS="${2:?--account needs old=new}"; shift ;;
+        --account=*) ACCOUNTS="${1#--account=}" ;;
         *) args+=("$1") ;;
     esac
     shift

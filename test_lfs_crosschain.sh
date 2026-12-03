@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.504)
+# AI-modified: Claude Opus 5.5 (1.14.507)
 # End-to-end test for lfs crosschain script generation.
 #
 # Builds a REAL (tiny) package through a REAL generated script: unpack from a
@@ -21496,15 +21496,16 @@ if [ -f "$_bk" ] && [ "$(id -u)" = 0 ]; then
     grep -q -- '-v n="$scope:$name"' "$_bk" || _p="$_p;a plan line for ~/.bashrc applies to both the user's and root's"
     # MERGE (1.3.0): k removes the .new, n takes its content and keeps the
     # live file's mode; the account databases cannot be taken whole
-    printf '[system:m]\n/etc/fstab\n' > "$_B/conf3"; export LFS_BACKUP_CONF="$_B/conf3"
-    echo "old fstab" > "$_B/old/etc/fstab"; echo "live fstab" > "$_B/new/etc/fstab"; chmod 640 "$_B/new/etc/fstab"
-    rm -f "$_B/new/etc/fstab.new"
+    # (an ordinary file: fstab has its own take since 1.14.507, m)
+    printf '[system:m]\n/etc/hosts\n' > "$_B/conf3"; export LFS_BACKUP_CONF="$_B/conf3"
+    echo "old hosts" > "$_B/old/etc/hosts"; echo "live hosts" > "$_B/new/etc/hosts"; chmod 640 "$_B/new/etc/hosts"
+    rm -f "$_B/new/etc/hosts.new"
     LFS_BACKUP_ROOT="$_B/old" bash "$_bk" create --run "$_B/c.tgz" >/dev/null 2>&1
     LFS_BACKUP_ROOT="$_B/new" bash "$_bk" restore "$_B/c.tgz" --run >/dev/null 2>&1
     printf 'n\n' | LFS_BACKUP_ROOT="$_B/new" setsid bash "$_bk" merge "$_B/c.tgz" >/dev/null 2>&1
-    grep -qx "old fstab" "$_B/new/etc/fstab" || _p="$_p;merge n did not take the backup's content"
-    [ "$(stat -c %a "$_B/new/etc/fstab")" = 640 ] || _p="$_p;merge n changed the live file's mode"
-    [ ! -e "$_B/new/etc/fstab.new" ] || _p="$_p;merge n left the .new behind"
+    grep -qx "old hosts" "$_B/new/etc/hosts" || _p="$_p;merge n did not take the backup's content"
+    [ "$(stat -c %a "$_B/new/etc/hosts")" = 640 ] || _p="$_p;merge n changed the live file's mode"
+    [ ! -e "$_B/new/etc/hosts.new" ] || _p="$_p;merge n left the .new behind"
     grep -q 'account database: no whole take' "$_bk" || _p="$_p;merge would take an old passwd whole"
     unset LFS_BACKUP_CONF
 fi
@@ -28400,7 +28401,7 @@ _stub ifdown      'echo "ifdown $*" >> "'"$_X"'/calls"'
 _stub ifup        'echo "ifup $*" >> "'"$_X"'/calls"'
 _stub pgrep       'exit 1'
 _stub pkill       'exit 1'
-_stub getent      '[ "$1 $2" = "group wpa_supplicant" ] && { echo "wpa_supplicant:x:900:"; exit 0; }; exit 2'
+_stub getent      '[ "$1 $2" = "group wpa_supplicant" ] && { echo "wpa_supplicant:x:900:"; exit 0; }; [ "$1" = ahostsv4 ] && { echo "93.184.216.34 STREAM $2"; exit 0; }; exit 2'
 _stub wpa_supplicant 'echo "wpa_supplicant $*" >> "'"$_X"'/calls"; touch "'"$_X"'/up"'
 _stub wpa_cli     'case "$*" in *ping) [ -e "'"$_X"'/up" ] && echo PONG ;; *status) [ -e "'"$_X"'/up" ] && printf "wpa_state=COMPLETED\nssid=nSchnellererKeks\n" ;; esac; exit 0'
 _stub dhcpcd      'echo "dhcpcd $*" >> "'"$_X"'/calls"; case "$*" in *-b*) touch "'"$_X"'/addr" ;; esac'
@@ -28427,7 +28428,8 @@ _rf="$_X/run/wifi-wlp194s0.conf"
     || _p="$_p;the run file's control socket line is wrong: $(grep ctrl_interface "$_rf" | tr '\n' '|')"
 grep -q 'ssid="nSchnellererKeks"' "$_rf" && grep -qx 'country=DE' "$_rf" || _p="$_p;the run file lacks the network or the country"
 [ "$(stat -c %a "$_rf")" = 600 ] || _p="$_p;the run file (it holds the key) is $(stat -c %a "$_rf")"
-printf '%s\n' "$_c" | grep -q 'address: 10.0.0.5/24' && printf '%s\n' "$_c" | grep -q 'online: example.org answers' \
+printf '%s\n' "$_c" | grep -q 'address .*10.0.0.5/24' && printf '%s\n' "$_c" | grep -q 'internet .*example.org answers' \
+    && printf '%s\n' "$_c" | grep -q "online: 'nSchnellererKeks'" \
     || _p="$_p;connect does not report the address and the check: $(printf '%s' "$_c" | tr '\n' '|')"
 _n="$(_wr new TestNet pw12345678 </dev/null)"
 [ "$(stat -c %a "$_X/nets/TestNet" 2>/dev/null)" = 600 ] && grep -q 'psk=0123abcd' "$_X/nets/TestNet" && ! grep -q '#psk' "$_X/nets/TestNet" \
@@ -28442,6 +28444,260 @@ if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
     ok "wifi: one wpa_supplicant and its own dhcpcd, each step checked; shipped with mytools"
+fi
+
+# ---- wifi: every step shown; no internet keeps the router  (1.14.505)
+# "i need more verbose output! like do we turn the card on? do we ping ...
+# when failing i want to be able to retry, or if already connected to the
+# router also an option to keep just that connection also without
+# internet".  The router was restarting: joined, an address, and only
+# "christianimmanuel.de does not answer" -- with exit 1, as if nothing
+# worked.
+_p=""
+_wf="$(dirname "$LFS_TOOL")/stacks/mytools/wifi"
+_X="$T/wifi505"; rm -rf "$_X"; mkdir -p "$_X/sys/wlp194s0/wireless" "$_X/sys/wlp194s0/phy80211/rfkill3" "$_X/nets" "$_X/run" "$_X/bin"
+echo 0 > "$_X/sys/wlp194s0/phy80211/rfkill3/hard"; echo 1 > "$_X/sys/wlp194s0/phy80211/rfkill3/soft"
+printf 'network={\n ssid="nSchnellererKeks"\n psk="x"\n}\n' > "$_X/nets/nSchnellererKeks"; chmod 600 "$_X/nets/nSchnellererKeks"
+printf 'nameserver 208.67.222.222\nnameserver 192.168.2.1\n' > "$_X/resolv"
+_stub() { printf '#!/bin/bash\n%s\n' "$2" > "$_X/bin/$1"; chmod +x "$_X/bin/$1"; }
+_stub id       'echo 0'
+_stub sleep    'exit 0'
+_stub ifdown   'exit 0'
+_stub pgrep    'exit 1'
+_stub pkill    'exit 1'
+_stub rfkill   'echo "rfkill $*" >> "'"$_X"'/calls"; echo 0 > "'"$_X"'/sys/wlp194s0/phy80211/rfkill3/soft"'
+_stub getent   '[ "$1" = ahostsv4 ] && [ ! -e "'"$_X"'/nodns" ] && { echo "85.13.1.1 STREAM $2"; exit 0; }; exit 2'
+_stub wpa_supplicant 'echo "PKCS11 provider not present" >&2; echo "wpa_supplicant" >> "'"$_X"'/calls"'
+_stub wpa_cli  'case "$*" in *signal_poll) echo RSSI=-54 ;; *status) printf "bssid=50:04:b8:4e:fc:93\nfreq=5180\nkey_mgmt=WPA2-PSK\nwpa_state=COMPLETED\n" ;; esac'
+_stub dhcpcd   'echo "dhcpcd $*" >> "'"$_X"'/calls"; case "$*" in *-b*) touch "'"$_X"'/addr" ;; esac'
+_stub ip       'case "$*" in *"link set"*up*) echo "link up" >> "'"$_X"'/calls" ;; *"addr show"*) [ -e "'"$_X"'/addr" ] && echo "3: wlp194s0 inet 192.168.2.102/24 brd x" ;; *"route show"*) echo "default via 192.168.2.1 dev wlp194s0" ;; esac; exit 0'
+_stub ping     'case "$*" in *192.168.2.1) echo "time=2.31 ms" ;; *) [ -e "'"$_X"'/noinet" ] && exit 1; echo "time=23.4 ms" ;; esac'
+_wr() { PATH="$_X/bin:$PATH" WIFI_SYSFS="$_X/sys" WIFI_DIR="$_X/nets" WIFI_RUN="$_X/run" WIFI_RESOLV="$_X/resolv" \
+        WIFI_WAIT=3 WIFI_PING=christianimmanuel.de bash "$_wf" "$@" 2>&1 </dev/null; }
+# online: every step has its line
+_c="$(_wr connect nSchnellererKeks)"; _rc=$?
+[ "$_rc" = 0 ] || _p="$_p;connect is not online: $(printf '%s' "$_c" | tr '\n' '|')"
+for _s in 'card on .*unblocked (rfkill).*wlp194s0 is up' 'supplicant .*started' 'wpa_supplicant: PKCS11 provider not present' \
+          'joining .*COMPLETED' 'access point 50:04:b8:4e:fc:93 .*5180 MHz .*-54 dBm' 'address .*192.168.2.102/24' \
+          'name servers 208.67.222.222 192.168.2.1$' 'router .*192.168.2.1 answers (2.31 ms)' \
+          'name .*christianimmanuel.de is 85.13.1.1' 'internet .*christianimmanuel.de answers'; do
+    printf '%s\n' "$_c" | grep -q -- "$_s" || _p="$_p;no line: $_s"
+done
+grep -qx 'rfkill unblock wifi' "$_X/calls" || _p="$_p;a soft-blocked card is not unblocked"
+# the router is up, the internet behind it is not: kept, exit 2, nothing stopped
+touch "$_X/noinet"; : > "$_X/calls"; rm -f "$_X/addr"
+_c="$(_wr connect nSchnellererKeks)"; _rc=$?
+[ "$_rc" = 2 ] || _p="$_p;router-only exits $_rc, not 2"
+printf '%s\n' "$_c" | grep -q 'internet .*does not answer' && printf '%s\n' "$_c" | grep -q "kept: 'nSchnellererKeks' .*router only" \
+    || _p="$_p;no internet is not named, or the router connection not kept: $(printf '%s' "$_c" | tr '\n' '|')"
+grep -q 'dhcpcd -k' "$_X/calls" && [ "$(grep -c 'dhcpcd -k' "$_X/calls")" -gt 1 ] && _p="$_p;the kept connection was stopped"
+# no name: is it DNS, or no internet at all?
+touch "$_X/nodns"; rm -f "$_X/noinet" "$_X/addr"
+_c="$(_wr connect nSchnellererKeks)"
+printf '%s\n' "$_c" | grep -q '208.67.222.222 answers ping: the internet works, the name does not resolve' \
+    || _p="$_p;a DNS failure is not told from no internet: $(printf '%s' "$_c" | tr '\n' '|')"
+touch "$_X/noinet"; rm -f "$_X/addr"
+_c="$(_wr connect nSchnellererKeks)"
+printf '%s\n' "$_c" | grep -q 'no name server outside answers: the router has no internet' \
+    || _p="$_p;no internet at all is not said so"
+# switched off by the key: said, and not joined
+echo 1 > "$_X/sys/wlp194s0/phy80211/rfkill3/hard"; rm -f "$_X/addr"
+_c="$(_wr connect nSchnellererKeks)"; _rc=$?
+[ "$_rc" = 1 ] && printf '%s\n' "$_c" | grep -q 'switched off by hardware' \
+    || _p="$_p;a hard-blocked card is not named: $(printf '%s' "$_c" | tr '\n' '|')"
+# a terminal is asked; the questions are there
+grep -q 'ask "\[r\]etry the checks  \[w\]ait until online  \[j\]oin again  \[k\]eep the router only  \[d\]isconnect:" k' "$_wf" \
+    || _p="$_p;no choice to retry, wait or keep after a failed check"
+rm -rf "$_X"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "wifi: every step shown; no internet behind the router is kept (exit 2), DNS told from no internet"
+fi
+
+# ---- lfs-backup: the application accounts' logins  (1.14.505) ------------- #
+# "i need to transfer the browser cache and later also the mail cache when
+# creating a new system, so i dont have to setup all the login details
+# again -- like for u_claude, u_bard".  [app:NAME] reads the line in every
+# application account's home; restore gives each account its own back, a
+# whole directory or nothing -- never a cookies.sqlite.new.
+_p=""
+_bk="$(dirname "$LFS_TOOL")/lfs-backup"
+if [ -f "$_bk" ] && [ "$(id -u)" = 0 ]; then
+    _B="$T/bk505"; rm -rf "$_B"; mkdir -p "$_B/old/etc/pkgusr" "$_B/new/etc/pkgusr"
+    _mk() {   # _mk <root> <passwd line>...: accounts with homes, mode 700
+        local r="$1" l u x i g c h s; shift
+        printf 'root:x:0:0::/root:/bin/bash\n' > "$r/etc/passwd"; printf 'root:x:0:\n' > "$r/etc/group"
+        for l; do
+            echo "$l" >> "$r/etc/passwd"; IFS=: read -r u x i g c h s <<< "$l"
+            echo "$u:x:$g:" >> "$r/etc/group"; mkdir -p "$r$h"; chown "$i:$g" "$r$h"; chmod 700 "$r$h"
+        done
+        printf 'user_prefix=u\nmain_user=me\n' > "$r/etc/pkgusr/packagemanager.conf"
+    }
+    _mk "$_B/old" 'me:x:1000:1000::/home/me:/bin/bash' 'u_claude:x:1101:1101::/home/apps/u_claude:/bin/bash' \
+        'u_bard:x:1102:1102::/home/apps/u_bard:/bin/bash' 'u_youtube:x:1104:1104::/home/apps/u_youtube:/bin/bash' \
+        'u_claws-mail:x:1103:1103::/home/apps/u_claws-mail:/bin/bash' 'p_vim:x:2001:2001:package vim:/usr/src/vim:/bin/bash'
+    _mk "$_B/new" 'me:x:1000:1000::/home/me:/bin/bash' 'u_claude:x:1201:1201::/home/apps/u_claude:/bin/bash' \
+        'u_gemini:x:1202:1202::/home/apps/u_gemini:/bin/bash' 'u_youtube:x:1204:1204::/home/apps/u_youtube:/bin/bash'
+    for _a in claude bard youtube; do
+        _d="$_B/old/home/apps/u_$_a/.local/share/wkview/default"; mkdir -p "$_d/localstorage" "$_B/old/home/apps/u_$_a/.cache/wkview"
+        echo "cookie-$_a" > "$_d/cookies.sqlite"; echo wal > "$_d/cookies.sqlite-wal"; echo ls > "$_d/localstorage/a.localstorage"
+        echo junk > "$_B/old/home/apps/u_$_a/.cache/wkview/blob"; chmod 600 "$_d/cookies.sqlite"
+    done
+    mkdir -p "$_B/old/home/apps/u_claws-mail/.claws-mail/imapcache/x" "$_B/old/usr/src/vim/.local/share/wkview"
+    echo acc > "$_B/old/home/apps/u_claws-mail/.claws-mail/accountrc"; echo big > "$_B/old/home/apps/u_claws-mail/.claws-mail/imapcache/x/1"
+    echo pkg > "$_B/old/usr/src/vim/.local/share/wkview/x"
+    # youtube was used on the new system already
+    mkdir -p "$_B/new/home/apps/u_youtube/.local/share/wkview/default"; echo mine > "$_B/new/home/apps/u_youtube/.local/share/wkview/default/cookies.sqlite"
+    sed -n '/^!/p' "$(dirname "$LFS_TOOL")/backup.conf" > "$_B/conf"
+    sed -n '/^\[app:/,/^\[root:/p' "$(dirname "$LFS_TOOL")/backup.conf" | sed '$d' >> "$_B/conf"
+    grep -qx '\[app:logins\]' "$_B/conf" && grep -qx '~/.local/share/wkview' "$_B/conf" && grep -qx '\[app:mail\]' "$_B/conf" \
+        || _p="$_p;backup.conf has no [app:logins] with the Browser's data, or no [app:mail]"
+    _l="$(LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/old" bash "$_bk" list 2>&1)"
+    printf '%s\n' "$_l" | grep -q 'logins .*u_claude ~/.local/share/wkview .*3 file(s)' \
+        || _p="$_p;list does not show u_claude's Browser data per directory: $(printf '%s' "$_l" | tr '\n' '|')"
+    printf '%s\n' "$_l" | grep -q 'p_vim\|u_.* ~/.cache' && _p="$_p;a package account or a cache is taken"
+    LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/old" bash "$_bk" create --run "$_B/a.tgz" >/dev/null 2>&1 || _p="$_p;create failed"
+    tar -tzf "$_B/a.tgz" | grep -q 'files/app/claude/.local/share/wkview/default/cookies.sqlite-wal' \
+        || _p="$_p;u_claude's cookies (with their -wal) are not in the archive"
+    tar -tzf "$_B/a.tgz" | grep -q 'imapcache' && _p="$_p;Claws Mail's imapcache is carried"
+    tar -tzf "$_B/a.tgz" | grep -q 'files/app/claws-mail/.claws-mail/accountrc' || _p="$_p;Claws Mail's accounts are not carried"
+    _o="$(LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/new" bash "$_bk" restore "$_B/a.tgz" --account bard=gemini --run 2>&1)"
+    [ "$(stat -c %u:%g:%a "$_B/new/home/apps/u_claude/.local/share/wkview/default/cookies.sqlite" 2>/dev/null)" = 1201:1201:600 ] \
+        || _p="$_p;u_claude's cookies are not back as u_claude's, mode 600"
+    [ "$(stat -c %u:%a "$_B/new/home/apps/u_claude/.local/share" 2>/dev/null)" = 1201:700 ] \
+        || _p="$_p;the directories made in u_claude's home are not its own"
+    grep -qx cookie-bard "$_B/new/home/apps/u_gemini/.local/share/wkview/default/cookies.sqlite" 2>/dev/null \
+        || _p="$_p;--account bard=gemini does not put u_bard's data into u_gemini"
+    grep -qx mine "$_B/new/home/apps/u_youtube/.local/share/wkview/default/cookies.sqlite" \
+        && [ ! -e "$_B/new/home/apps/u_youtube/.local/share/wkview/default/cookies.sqlite.new" ] \
+        && [ ! -e "$_B/new/home/apps/u_youtube/.local/share/wkview/default/localstorage" ] \
+        || _p="$_p;a profile used here was mixed with the backup's"
+    printf '%s\n' "$_o" | grep -q 'u_youtube ~/.local/share/wkview: IN USE HERE, left alone' \
+        && printf '%s\n' "$_o" | grep -q 'u_claws-mail ~/.claws-mail: waiting for the account' \
+        || _p="$_p;restore does not say what it left alone or what waits: $(printf '%s' "$_o" | tr '\n' '|')"
+    _o="$(LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/new" bash "$_bk" restore "$_B/a.tgz" --account bard=gemini --run 2>&1)"
+    printf '%s\n' "$_o" | grep -q 'u_claude ~/.local/share/wkview: created 0, identical 3' \
+        || _p="$_p;a second restore is not a no-op for what it restored"
+    rm -rf "$_B"
+fi
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "lfs-backup carries each application account's logins back into that account, whole or not at all"
+fi
+
+# ---- lfs-backup: application accounts still in the install group  (1.14.506)
+# `lfs-backup list --only logins,mail` on the old system: every line "(not
+# there)", while /home/shared_user/u_claude/.local/share/wkview existed.
+# Releases before 1.14.500 put every application account in `install`, and
+# lfs-backup took install membership for a package account.
+_p=""
+_bk="$(dirname "$LFS_TOOL")/lfs-backup"
+if [ -f "$_bk" ] && [ "$(id -u)" = 0 ]; then
+    _B="$T/bk506"; rm -rf "$_B"; mkdir -p "$_B/etc/pkgusr" "$_B/home/shared_user" "$_B/usr/src/vim"
+    {   echo 'root:x:0:0::/root:/bin/bash'
+        echo 'n76310:x:1000:1000::/home/n76310:/bin/bash'
+        echo 'u_claude:x:1101:1101::/home/shared_user/u_claude:/bin/bash'
+        echo 'u_browser:x:1102:1102::/home/shared_user/u_browser:/bin/bash'
+        echo 'u_pkgish:x:2001:2001:package pkgish:/usr/src/vim:/bin/bash'
+    } > "$_B/etc/passwd"
+    printf 'root:x:0:\ninstall:x:9:u_claude,u_browser,u_pkgish\n' > "$_B/etc/group"
+    printf 'user_prefix = u\n' > "$_B/etc/pkgusr/packagemanager.conf"
+    for _a in claude browser; do
+        mkdir -p "$_B/home/shared_user/u_$_a/.local/share/wkview/default"
+        echo c > "$_B/home/shared_user/u_$_a/.local/share/wkview/default/cookies.sqlite"
+    done
+    mkdir -p "$_B/usr/src/vim/.local/share/wkview"; echo x > "$_B/usr/src/vim/.local/share/wkview/x"
+    printf '[app:logins]\n~/.local/share/wkview\n~/.config/browser-big\n' > "$_B/conf"
+    _l="$(LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B" bash "$_bk" list 2>&1)"
+    printf '%s\n' "$_l" | grep -q 'u_claude ~/.local/share/wkview .*1 file(s)' \
+        && printf '%s\n' "$_l" | grep -q 'u_browser ~/.local/share/wkview' \
+        || _p="$_p;an application account in install is taken for a package account: $(printf '%s' "$_l" | tr '\n' '|')"
+    printf '%s\n' "$_l" | grep -q 'u_pkgish' && _p="$_p;an account commented 'package' is taken for an application account"
+    printf '%s\n' "$_l" | grep -q 'u_\* ~/.config/browser-big .*(no application account has it)' \
+        || _p="$_p;a line no account has is not said to be about the application accounts"
+    # none at all: said, with what was looked for
+    printf 'root:x:0:0::/root:/bin/bash\n' > "$_B/etc/passwd"
+    _l="$(LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B" bash "$_bk" list 2>&1)"
+    [ "$(printf '%s\n' "$_l" | grep -c 'no application accounts in .*none named u_\*')" = 1 ] \
+        || _p="$_p;no application accounts at all is not said once: $(printf '%s' "$_l" | tr '\n' '|')"
+    rm -rf "$_B"
+fi
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "lfs-backup finds application accounts the old layout left in install"
+fi
+
+# ---- setup-system's merge, read back  (1.14.507) ---------------------------- #
+# The user answered `a` at /etc/fstab: the old system's whole fstab came in,
+# its `/swapfile ... defaults,pri=1` over this system's `/swap/swapfile
+# noauto` -- `swapon -a` fails at boot on a file this system lacks.  `m`
+# takes the backup's mounts and keeps / and swap.  And `create` printed the
+# 950 files of ~/.vim one by one; `wifi list` showed hsnr.pem as a network.
+_p=""
+_bk="$(dirname "$LFS_TOOL")/lfs-backup"
+if [ -f "$_bk" ] && [ "$(id -u)" = 0 ]; then
+    _B="$T/bk507"; rm -rf "$_B"
+    for _t in old new; do
+        mkdir -p "$_B/$_t/etc/pkgusr" "$_B/$_t/home/bob" "$_B/$_t/root"
+        printf 'root:x:0:0::/root:/bin/bash\nbob:x:1700:1700::/home/bob:/bin/bash\n' > "$_B/$_t/etc/passwd"
+        printf 'root:x:0:\nbob:x:1700:\n' > "$_B/$_t/etc/group"
+        printf 'main_user=bob\n' > "$_B/$_t/etc/pkgusr/packagemanager.conf"
+    done
+    printf '%s\n' '# new system' \
+        '/dev/nvme0n1p7   /               btrfs     defaults,compress=zstd 0     0' \
+        '/swap/swapfile   swap            swap      noauto               0     0' \
+        '/dev/nvme0n1p1   /boot/efi       vfat      umask=0077           0     1' \
+        'proc             /proc           proc      nosuid,noexec,nodev  0     0' > "$_B/new/etc/fstab"
+    printf '%s\n' '/dev/nvme0n1p5   /               btrfs     defaults 0 0' \
+        '/swapfile        none            swap      defaults,pri=1       0     0' \
+        '/dev/nvme0n1p1   /boot/efi       vfat      codepage=437,gid=10079,umask=0007  0  1' \
+        '/dev/nvme0n1p8   /mnt/data       btrfs     defaults             0     0' \
+        '/mnt/data/Data   /home/bob/Data  none      bind                 0     0' > "$_B/old/etc/fstab"
+    mkdir -p "$_B/old/home/bob/.vim/pack/ale" "$_B/old/home/bob/.sway"
+    for _i in $(seq 1 15); do echo "$_i" > "$_B/old/home/bob/.vim/pack/ale/f$_i.vim"; done
+    for _i in 1 2 3; do echo "$_i" > "$_B/old/home/bob/.sway/c$_i"; done
+    chown -R 1700:1700 "$_B/old/home/bob" "$_B/new/home/bob"
+    printf '[user:vim]\n~/.vim\n[user:desktop]\n~/.sway\n[system:boot]\n/etc/fstab\n' > "$_B/conf"
+    _c="$(LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/old" bash "$_bk" create --run "$_B/f.tgz" 2>&1)" \
+        || _p="$_p;create failed"
+    printf '%s\n' "$_c" | grep -q 'vim .*~/.vim/ .*15 file(s)' && ! printf '%s\n' "$_c" | grep -q 'f1.vim' \
+        || _p="$_p;a directory of 15 files is not one line in create: $(printf '%s' "$_c" | tr '\n' '|')"
+    [ "$(printf '%s\n' "$_c" | grep -c '~/.sway/c')" = 3 ] || _p="$_p;a directory of 3 files is not listed file by file"
+    _s="$(bash "$_bk" show "$_B/f.tgz" 2>&1)"
+    printf '%s\n' "$_s" | grep -q '~/.vim/ .*15 file(s)' || _p="$_p;show does not group the 15 files"
+    _r="$(LFS_BACKUP_ROOT="$_B/new" bash "$_bk" restore "$_B/f.tgz" --run 2>&1)"
+    printf '%s\n' "$_r" | grep -q '~/.vim/  (15 files)' && ! printf '%s\n' "$_r" | grep -q 'f1.vim' \
+        || _p="$_p;restore lists the 15 created files one by one: $(printf '%s' "$_r" | tr '\n' '|')"
+    [ -e "$_B/new/etc/fstab.new" ] || _p="$_p;no fstab.new to merge"
+    _mo="$(printf 'a\nm\ny\n' | LFS_BACKUP_ROOT="$_B/new" setsid bash "$_bk" merge "$_B/f.tgz" 2>&1)"
+    _fs="$_B/new/etc/fstab"
+    printf '%s\n' "$_mo" | grep -q 'not for fstab' || _p="$_p;a is not refused for fstab"
+    grep -q '^/dev/nvme0n1p7 .* / ' "$_fs" && ! grep -q 'nvme0n1p5' "$_fs" || _p="$_p;the old system's / line came in"
+    grep -q '^/swap/swapfile ' "$_fs" && ! grep -q '^/swapfile ' "$_fs" || _p="$_p;the old system's swap line came in: $(tr '\n' '|' < "$_fs")"
+    grep -q 'gid=10079' "$_fs" && [ "$(grep -c '/boot/efi' "$_fs")" = 1 ] || _p="$_p;the backup's /boot/efi line did not replace this one's"
+    [ "$(grep -n '/mnt/data ' "$_fs" | cut -d: -f1)" -lt "$(grep -n 'bind' "$_fs" | cut -d: -f1)" ] 2>/dev/null \
+        && grep -q '^proc ' "$_fs" && grep -q '^# new system' "$_fs" \
+        || _p="$_p;the backup's mounts are not added in order, or this system's lines are lost: $(tr '\n' '|' < "$_fs")"
+    [ ! -e "$_fs.new" ] || _p="$_p;the fstab.new stays after m"
+    rm -rf "$_B"
+fi
+# wifi list: only files with a network={ block
+_X="$T/wifi507"; rm -rf "$_X"; mkdir -p "$_X/nets"
+printf 'network={\n ssid="A"\n psk=00\n}\n' > "$_X/nets/A"; chmod 600 "$_X/nets/A"
+printf -- '-----BEGIN CERTIFICATE-----\nx\n' > "$_X/nets/hsnr.pem"
+printf 'network={\n ssid="A"\n}\nnetwork={\n ssid="B"\n}\n' > "$_X/nets/wpa_supplicant-wlan0.conf"
+_l="$(WIFI_DIR="$_X/nets" bash "$(dirname "$LFS_TOOL")/stacks/mytools/wifi" list 2>&1)"
+printf '%s\n' "$_l" | grep -q '^  A ' && ! printf '%s\n' "$_l" | grep -q 'hsnr.pem' \
+    && printf '%s\n' "$_l" | grep -q 'wpa_supplicant-wlan0.conf .*2 networks in one file' \
+    || _p="$_p;wifi list shows a certificate as a network, or a multi-network file as one: $(printf '%s' "$_l" | tr '\n' '|')"
+rm -rf "$_X"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "merge keeps this system's / and swap in fstab; big directories are one line; wifi list shows networks only"
 fi
 
 # ---- late-deps in the table every list uses  (1.14.494) ------------------- #

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.504)
+# AI-modified: Claude Opus 5.5 (1.14.507)
 # -*- coding: utf-8 -*-
 #
 # lfs -- Linux From Scratch book tool (follow one cached book)
@@ -61,7 +61,7 @@ except ImportError:
         "      packagemanager pip install beautifulsoup4\n")
     sys.exit(2)
 
-LFS_VERSION = "1.14.504"
+LFS_VERSION = "1.14.507"
 
 
 def _build_id():

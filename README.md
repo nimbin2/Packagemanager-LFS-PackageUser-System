@@ -128,6 +128,11 @@ lfs-helper setup-system --run        # accounts, restore, merge, tools, kernel, 
 It stops at a failure; run the same command again after fixing it. Done steps
 are skipped. `lfs-helper setup-system -h` lists the steps and the bootloader.
 
+The archive also carries the application accounts' logins (`[app:logins]`:
+Browser profiles; `[app:mail]`: Claws Mail). Each comes back into the account
+of the same name once the stacks made it; one already used here is left alone.
+Close the browsers before `create`.
+
 Your boot scripts come back once the whole system has built: your own are
 created, one that differs from the package's is asked about in the merge.
 So do the directories no package makes (`/etc/sysconfig/wpa_supplicant/`).
@@ -418,9 +423,12 @@ group a config names for its control socket is created.
 
 ```sh
 wifi new <ssid>          # asks for the password, stores the derived key (0600)
-wifi connect <ssid>      # one wpa_supplicant, its own dhcpcd, each step checked
+wifi connect <ssid>      # every step on its own line: card on, join, address, router, name, internet
 wifi list | scan | active | disconnect | down | remove <ssid>
 ```
+
+A failed step asks: retry, wait until online, keep the router connection
+without internet (exit 2), or disconnect. Without a terminal nothing is asked.
 
 One file per network in `/etc/sysconfig/wpa_supplicant/`. Settings
 (`WIFI_IFACE`, `WIFI_MODULE`, `WIFI_PING`, ...) go in `/etc/sysconfig/wifi`.
@@ -510,7 +518,8 @@ Everything is dry-run by default. `--run` applies.
 | `lfs-backup plan <archive> [file]` | A restore plan to edit: skip files, or send them elsewhere |
 | `lfs-backup restore <archive> --plan <file> [--run]` | Restore by that plan |
 | `lfs-backup restore <archive> --missing-only [--make-dirs] [--run]` | A later pass: adds what is missing, offers what waited for its directory; `--make-dirs` once the system is built |
-| `lfs-backup merge <archive>` | Go through the `.new` files: diff, keep live, take backup, or edit |
+| `lfs-backup restore <archive> --account old=new [--run]` | Application data of a renamed account (`bard=gemini`) |
+| `lfs-backup merge <archive>` | Go through the `.new` files: diff, keep live, take backup, or edit. fstab: `m` takes the backup's mounts, `/` and swap stay |
 | `lfs-backup clean <archive> [--run]` | Remove those `.new` files after merging (edited ones are kept) |
 
 ---
