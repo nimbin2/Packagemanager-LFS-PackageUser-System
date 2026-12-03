@@ -1,6 +1,6 @@
 # media.stack -- codecs, gstreamer, the WebRTC chain, webkitgtk, mpv, yt-dlp.
 # AI-modified: Claude Opus 5.5 (1.14.490)
-# stack-version: 1.14.501
+# stack-version: 1.14.504
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.

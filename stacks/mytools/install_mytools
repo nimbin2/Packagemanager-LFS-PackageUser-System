@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.451)
+# AI-modified: Claude Opus 5.5 (1.14.504)
 ############################################
 ### mytools -- everything of your own, under one package user
 ###
@@ -41,7 +41,10 @@ installed_programs='wifi, sway_start, webcam, microphone, lid'
 # itself.  (An earlier version passed \"n76310\"; that is a different macro
 # and only one of the two can be right, so copy what works by hand.)
 SOURCES=(
-'raw|wifi|https://git.christianimmanuel.de/scripts/raw/Administration/wifi|/usr/bin|'
+# wifi ships here now (1.14.504), like webcam and microphone: cleaned up --
+# one wpa_supplicant, its own dhcpcd, `wifi remove`, passwords stored as
+# wpa_passphrase keys.  The old copy came from scripts/Administration/wifi.
+'file|wifi|wifi|/usr/bin|'
 'raw|sway_start|https://git.christianimmanuel.de/scripts/raw/Administration/sway_start|/usr/bin|'
 # Camera and microphone stay unloaded until switched on: `webcam enable`,
 # `microphone enable` load the modules, `disable` removes them again.  Root

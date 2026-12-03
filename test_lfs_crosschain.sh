@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.479)
+# AI-modified: Claude Opus 5.5 (1.14.504)
 # End-to-end test for lfs crosschain script generation.
 #
 # Builds a REAL (tiny) package through a REAL generated script: unpack from a
@@ -24024,8 +24024,9 @@ if [ -f "$_ms" ]; then
     grep -q '^install_pkg() {' "$_ms" || _p="$_p;no install phase"
     grep -q 'PKGUSR_LIB:-lfs-phases' "$_ms" || _p="$_p;it does not use the phase runner"
     # every URL the user gave is there
+    # (wifi ships as a file of the stack since 1.14.504, not fetched)
+    grep -q "^'file|wifi|wifi|/usr/bin|" "$_ms" || _p="$_p;wifi is missing from SOURCES"
     for _u in \
-        'scripts/raw/Administration/wifi' \
         'scripts/raw/Administration/sway_start' \
         'sway/seatd-user/archive/seatd-user.tar.gz'; do
         grep -q "$_u" "$_ms" || _p="$_p;$_u is missing from SOURCES"
@@ -28284,6 +28285,163 @@ if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
     ok "all 18 accounts are app lines after their programs; app-users.conf ships empty; the check reads the stacks"
+fi
+
+# ---- Wi-Fi on the new system: profiles, the control group, backups  (1.14.502)
+# First boot of the new system:
+#     Starting wpa_supplicant on the wlp194s0 interface...FAIL
+#     wpa_supplicant configuration file .../wpa_supplicant-wlp194s0.conf not present FAIL
+#     CTRL: Invalid group 'wpa_supplicant'
+# The user's ifconfig.wlan0 is a profile for wlp194s0 (IFACE= inside; the
+# wpa service reads wpa_supplicant-wlan0.conf); net-wifi had written
+# ifconfig.wlp194s0 beside it, and the carried config names a group this
+# system does not have.
+_p=""
+_nw2="$(dirname "$LFS_TOOL")/stacks/net-wifi.sh"
+_W2="$T/nw502"; rm -rf "$_W2"
+_nwsetup() {
+    rm -rf "$_W2"; mkdir -p "$_W2/sys/wlp194s0/wireless" "$_W2/sys/enp195s0f0" "$_W2/sysconf/wpa_supplicant" "$_W2/udev" "$_W2/bin"
+    printf 'ONBOOT="yes"\nIFACE="wlp194s0"\nSERVICE="wpa"\nWPA_SERVICE="dhcpcd"\nDHCP_START="-b"\n' > "$_W2/sysconf/ifconfig.wlan0"
+    printf '# written by stacks/net-wifi.sh -- safe to delete, regenerated\nONBOOT="yes"\nIFACE="wlp194s0"\nSERVICE="wpa"\n' > "$_W2/sysconf/ifconfig.wlp194s0"
+    printf 'ONBOOT="yes"\nIFACE="wlp194s0"\nSERVICE="wpa"\n' > "$_W2/sysconf/ifconfig.wlp194s0.bak-20260101-000000"
+    printf 'ctrl_interface=DIR=/var/run/wpa_supplicant GROUP=wpa_t502\nnetwork={\n ssid="home"\n psk="x"\n}\n' > "$_W2/sysconf/wpa_supplicant/wpa_supplicant-wlan0.conf"
+    printf 'network={\n ssid="eduroam"\n key_mgmt=WPA-EAP\n eap=PEAP\n identity="u"\n password="p"\n}\n' > "$_W2/sysconf/wpa_supplicant/wpa_supplicant-wifi0.conf"
+    chmod 600 "$_W2/sysconf/wpa_supplicant/"*.conf
+    printf '#!/bin/sh\necho "groupadd $*" >> "%s/calls"\n' "$_W2" > "$_W2/bin/groupadd"; chmod +x "$_W2/bin/groupadd"
+}
+_nwr2() { PATH="$_W2/bin:$PATH" NET_WIFI_CONF="$_W2/conf" NET_WIFI_SYSCONF="$_W2/sysconf" NET_WIFI_SYSFS="$_W2/sys" \
+          NET_WIFI_UDEVDIR="$_W2/udev" bash "$_nw2" 2>&1; }
+_nwsetup; printf 'WRITE=yes\nCOPY_WPA=yes\nONBOOT=no\n' > "$_W2/conf"
+_o2="$(_nwr2)"
+[ -e "$_W2/sysconf/ifconfig.wlp194s0" ] && _p="$_p;the second profile for wlp194s0 (written here) is still there"
+ls "$_W2/sysconf/.net-wifi-backup/" 2>/dev/null | grep -q '^ifconfig.wlp194s0\.' || _p="$_p;the retired file was not kept aside"
+[ -e "$_W2/sysconf/ifconfig.wlp194s0.bak-20260101-000000" ] && _p="$_p;a backup is still where the boot script brings it up"
+grep -qx 'ONBOOT="yes"' "$_W2/sysconf/ifconfig.wlan0" || _p="$_p;the user's own profile was edited"
+[ -e "$_W2/sysconf/wpa_supplicant/wpa_supplicant-wlp194s0.conf" ] && _p="$_p;a config was copied for a card a profile of yours already covers"
+printf '%s\n' "$_o2" | grep -q 'wlp194s0 is brought up by your profile(s): wlan0' || _p="$_p;it does not say which profile brings the card up"
+printf '%s\n' "$_o2" | grep -q 'wpa config .*/wpa_supplicant-wlan0.conf' || _p="$_p;the profile's config (wpa_supplicant-wlan0.conf) is not the one checked"
+printf '%s\n' "$_o2" | grep -q 'names wlan0, which this kernel does not have' && _p="$_p;a profile is taken for a missing interface"
+grep -qx 'groupadd -r wpa_t502' "$_W2/calls" 2>/dev/null || _p="$_p;the control socket's group was not made"
+printf '%s\n' "$_o2" | grep -q 'wifi0.conf has no psk' && _p="$_p;an EAP (eduroam) config is called nothing to join with"
+printf '%s\n' "$_o2" | grep -q "ONBOOT=.*no.*ifconfig.wlan0" || _p="$_p;it does not say how to keep your profile off at boot"
+# without WRITE: said, not done
+_nwsetup; printf 'WRITE=no\n' > "$_W2/conf"
+_o3="$(_nwr2)"
+[ -e "$_W2/sysconf/ifconfig.wlp194s0" ] || _p="$_p;WRITE=no removed a file"
+[ -e "$_W2/calls" ] && _p="$_p;WRITE=no made a group"
+printf '%s\n' "$_o3" | grep -q "both bring up wlp194s0" && printf '%s\n' "$_o3" | grep -q "groupadd -r wpa_t502" \
+    || _p="$_p;WRITE=no does not say what is wrong"
+rm -rf "$_W2"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "net-wifi: a profile's card and config, the control socket's group, backups out of the boot script's way"
+fi
+
+# ---- net-wifi reads the wpa service's real config path  (1.14.503) --------
+# The second boot still failed: "CTRL: Invalid group 'wpa_supplicant'", and
+# "wpa_supplicant-bak-20261202-140732.conf not present" -- an old net-wifi's
+# backup brought up as a profile.  And the service line itself,
+#     CFGFILE=/etc/sysconfig/wpa_supplicant-${IFCONFIG##*.}.conf
+# never matched net-wifi's pattern ('#' and '*'), so every check looked in
+# /etc/sysconfig/wpa_supplicant/ while the service reads /etc/sysconfig.
+_p=""
+_nw3="$(dirname "$LFS_TOOL")/stacks/net-wifi.sh"
+_W3="$T/nw503"; rm -rf "$_W3"
+mkdir -p "$_W3/sys/wlp194s0/wireless" "$_W3/sysconf/wpa_supplicant" "$_W3/svc" "$_W3/udev" "$_W3/bin"
+printf '#!/bin/bash\n. $IFCONFIG\nCFGFILE=/etc/sysconfig/wpa_supplicant-${IFCONFIG##*.}.conf\nPIDFILE=/run/wpa_supplicant/$1.pid\nif [ -n "${WPA_SERVICE}" ]; then :; fi\n' > "$_W3/svc/wpa"
+printf '#!/bin/bash\n' > "$_W3/svc/dhcpcd"; chmod +x "$_W3/svc/wpa" "$_W3/svc/dhcpcd"
+printf 'ONBOOT="no"\nIFACE="wlp194s0"\nSERVICE="wpa"\nWPA_SERVICE="dhcpcd"\nDHCP_START="-b"\n' > "$_W3/sysconf/ifconfig.wlan0"
+printf '# written by stacks/net-wifi.sh -- safe to delete, regenerated\nONBOOT="no"\nIFACE="wlp194s0"\nSERVICE="wpa"\n' > "$_W3/sysconf/ifconfig.wlp194s0"
+printf 'ONBOOT="yes"\nIFACE="wlp194s0"\nSERVICE="wpa"\n' > "$_W3/sysconf/ifconfig.wlp194s0.bak-20261202-140732"
+for _n in wifi0 wlan0 wlp7s0f4u2; do
+    printf 'country=DE\nctrl_interface=DIR=/var/run/wpa_supplicant GROUP=wpa_t503\nnetwork={\n ssid="h"\n psk="x"\n}\n' > "$_W3/sysconf/wpa_supplicant-$_n.conf"
+done
+chmod 600 "$_W3/sysconf/"wpa_supplicant-*.conf
+printf '#!/bin/sh\necho "groupadd $*" >> "%s/calls"\n' "$_W3" > "$_W3/bin/groupadd"; chmod +x "$_W3/bin/groupadd"
+printf 'WRITE=yes\nCOPY_WPA=yes\nONBOOT=no\n' > "$_W3/conf"
+_o4="$(PATH="$_W3/bin:$PATH" NET_WIFI_CONF="$_W3/conf" NET_WIFI_SYSCONF="$_W3/sysconf" NET_WIFI_SYSFS="$_W3/sys" \
+       NET_WIFI_UDEVDIR="$_W3/udev" NET_WIFI_SVCDIR="$_W3/svc" bash "$_nw3" 2>&1)"
+printf '%s\n' "$_o4" | grep -qF 'the wpa service reads: /etc/sysconfig/wpa_supplicant-${IFCONFIG##*.}.conf' \
+    || _p="$_p;the service's config path is not read"
+printf '%s\n' "$_o4" | grep -q "wpa config $_W3/sysconf/wpa_supplicant-wlan0.conf" \
+    || _p="$_p;the profile's config is not found where the service reads it: $(printf '%s\n' "$_o4" | grep -m1 'wpa_supplicant-wlan0')"
+printf '%s\n' "$_o4" | grep -q "no .*wpa_supplicant-wlan0.conf" && _p="$_p;an existing config is reported missing"
+[ "$(sort -u "$_W3/calls" 2>/dev/null)" = "groupadd -r wpa_t503" ] || _p="$_p;the group is not made once: $(cat "$_W3/calls" 2>/dev/null | tr '\n' ' ')"
+[ -e "$_W3/sysconf/ifconfig.wlp194s0.bak-20261202-140732" ] && _p="$_p;the old backup is still a profile at boot"
+[ -e "$_W3/sysconf/ifconfig.wlp194s0" ] && _p="$_p;the duplicate profile is still there"
+[ -e "$_W3/sysconf/wpa_supplicant/wpa_supplicant-wlp194s0.conf" ] || [ -e "$_W3/sysconf/wpa_supplicant-wlp194s0.conf" ] \
+    && _p="$_p;a key was copied for a card your profile covers"
+rm -rf "$_W3"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "net-wifi reads the wpa service's own path (\${IFCONFIG##*.}) and the user's layout comes out clean"
+fi
+
+# ---- wifi: the user's script, cleaned up and shipped with mytools  (1.14.504)
+# "thats my wifi script, maybe we can clean it up and also provide it like
+# the webcam and mic scripts."  `wifi connect HN1X` ran `ifup wlan0`, killed
+# that wpa_supplicant, started its own -- and the address came only from the
+# dhcpcd the first one left behind.  On the new system ifup failed, so
+# nothing ever asked for an address.
+_p=""
+_wf="$(dirname "$LFS_TOOL")/stacks/mytools/wifi"
+_X="$T/wifi504"; rm -rf "$_X"; mkdir -p "$_X/sys/wlp194s0/wireless" "$_X/sys/enp195s0f0" "$_X/nets" "$_X/run" "$_X/bin"
+printf 'ctrl_interface=DIR=/var/run/wpa_supplicant GROUP=wpa_supplicant\nnetwork={\n ssid="nSchnellererKeks"\n bssid=50:04:b8:4e:fc:93\n psk="x"\n}\n' > "$_X/nets/nSchnellererKeks"
+chmod 644 "$_X/nets/nSchnellererKeks"
+printf 'network={\n ssid="HN1X"\n key_mgmt=WPA-EAP\n eap=PEAP\n ca_cert="%s/ca.pem"\n identity="u"\n password="p"\n}\n' "$_X" > "$_X/nets/HN1X"
+chmod 600 "$_X/nets/HN1X"
+_stub() { printf '#!/bin/bash\n%s\n' "$2" > "$_X/bin/$1"; chmod +x "$_X/bin/$1"; }
+_stub id          '[ "$1" = -u ] && { cat "'"$_X"'/uid" 2>/dev/null || echo 0; exit 0; }; exec /usr/bin/id "$@"'
+_stub sleep       'exit 0'
+_stub modprobe    'exit 0'
+_stub ifdown      'echo "ifdown $*" >> "'"$_X"'/calls"'
+_stub ifup        'echo "ifup $*" >> "'"$_X"'/calls"'
+_stub pgrep       'exit 1'
+_stub pkill       'exit 1'
+_stub getent      '[ "$1 $2" = "group wpa_supplicant" ] && { echo "wpa_supplicant:x:900:"; exit 0; }; exit 2'
+_stub wpa_supplicant 'echo "wpa_supplicant $*" >> "'"$_X"'/calls"; touch "'"$_X"'/up"'
+_stub wpa_cli     'case "$*" in *ping) [ -e "'"$_X"'/up" ] && echo PONG ;; *status) [ -e "'"$_X"'/up" ] && printf "wpa_state=COMPLETED\nssid=nSchnellererKeks\n" ;; esac; exit 0'
+_stub dhcpcd      'echo "dhcpcd $*" >> "'"$_X"'/calls"; case "$*" in *-b*) touch "'"$_X"'/addr" ;; esac'
+_stub ip          'case "$*" in *"addr show"*) [ -e "'"$_X"'/addr" ] && echo "3: wlp194s0    inet 10.0.0.5/24 brd 10.0.0.255 scope global wlp194s0" ;; *"route show"*) echo "default via 10.0.0.1 dev wlp194s0" ;; esac; exit 0'
+_stub ping        'exit 0'
+_stub wpa_passphrase 'printf "network={\n\tssid=\"%s\"\n\t#psk=\"%s\"\n\tpsk=0123abcd\n}\n" "$1" "$2"'
+_wr() { PATH="$_X/bin:$PATH" WIFI_SYSFS="$_X/sys" WIFI_DIR="$_X/nets" WIFI_RUN="$_X/run" WIFI_WAIT=2 WIFI_PING=example.org \
+        bash "$_wf" "$@" 2>&1; }
+_l="$(_wr list)"
+printf '%s\n' "$_l" | grep -q 'nSchnellererKeks .*password .*bssid pinned.*WORLD-READABLE' || _p="$_p;list does not show the pinned bssid / readable key: $(printf '%s' "$_l" | tr '\n' '|')"
+printf '%s\n' "$_l" | grep -q 'HN1X .*EAP' || _p="$_p;list does not call HN1X an EAP network"
+_c="$(_wr connect HN1X)"; _rc=$?
+[ "$_rc" != 0 ] && printf '%s\n' "$_c" | grep -q 'ca_cert=.*no such file' || _p="$_p;a missing certificate is not named: $_c"
+grep -q '^wpa_supplicant' "$_X/calls" 2>/dev/null && _p="$_p;wpa_supplicant ran without its certificate"
+: > "$_X/calls"
+_c="$(_wr connect nSchnellererKeks)"; _rc=$?
+[ "$_rc" = 0 ] || _p="$_p;connect failed: $(printf '%s' "$_c" | tr '\n' '|')"
+grep -qx 'ifdown wlan0' "$_X/calls" || _p="$_p;the boot profile's wpa_supplicant and dhcpcd are not stopped first"
+[ "$(grep -c '^wpa_supplicant' "$_X/calls")" = 1 ] && grep -q "^wpa_supplicant .*-i wlp194s0 -c $_X/run/wifi-wlp194s0.conf" "$_X/calls" \
+    || _p="$_p;not exactly one wpa_supplicant, on the run file: $(grep '^wpa_supplicant' "$_X/calls" | tr '\n' '|')"
+grep -qx 'dhcpcd -b -q wlp194s0' "$_X/calls" || _p="$_p;no dhcpcd of its own"
+_rf="$_X/run/wifi-wlp194s0.conf"
+[ "$(grep -c '^ctrl_interface=' "$_rf")" = 1 ] && grep -qx "ctrl_interface=DIR=$_X/run GROUP=wpa_supplicant" "$_rf" \
+    || _p="$_p;the run file's control socket line is wrong: $(grep ctrl_interface "$_rf" | tr '\n' '|')"
+grep -q 'ssid="nSchnellererKeks"' "$_rf" && grep -qx 'country=DE' "$_rf" || _p="$_p;the run file lacks the network or the country"
+[ "$(stat -c %a "$_rf")" = 600 ] || _p="$_p;the run file (it holds the key) is $(stat -c %a "$_rf")"
+printf '%s\n' "$_c" | grep -q 'address: 10.0.0.5/24' && printf '%s\n' "$_c" | grep -q 'online: example.org answers' \
+    || _p="$_p;connect does not report the address and the check: $(printf '%s' "$_c" | tr '\n' '|')"
+_n="$(_wr new TestNet pw12345678 </dev/null)"
+[ "$(stat -c %a "$_X/nets/TestNet" 2>/dev/null)" = 600 ] && grep -q 'psk=0123abcd' "$_X/nets/TestNet" && ! grep -q '#psk' "$_X/nets/TestNet" \
+    || _p="$_p;new does not store a 600 file with the derived key only"
+echo 1000 > "$_X/uid"
+_u="$(_wr connect nSchnellererKeks)"
+printf '%s\n' "$_u" | grep -q 'needs root' || _p="$_p;connect as a user does not say it needs root"
+grep -qx "'file|wifi|wifi|/usr/bin|'" "$(dirname "$LFS_TOOL")/stacks/mytools/install_mytools" \
+    || _p="$_p;mytools does not ship wifi"
+rm -rf "$_X"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "wifi: one wpa_supplicant and its own dhcpcd, each step checked; shipped with mytools"
 fi
 
 # ---- late-deps in the table every list uses  (1.14.494) ------------------- #

@@ -1,6 +1,6 @@
 #!/bin/bash
 # net-wifi.sh -- REPORT what is still missing to bring a wireless link up.
-# AI-modified: Claude Opus 5.5 (1.14.483)
+# AI-modified: Claude Opus 5.5 (1.14.503)
 # Builds nothing, and writes nothing unless net-wifi.conf asks for it
 # (WRITE=yes, COPY_WPA=yes, USB_RENAME=yes, DISABLE_MISSING=yes -- all off
 # by default).  Every line names a file or a binary and says whether it is
@@ -106,7 +106,7 @@ fi
 note "wireless interface(s):$ifaces"
 
 # ---- 3. the service scripts that exist ------------------------------------
-svcdir=/lib/services
+svcdir="${NET_WIFI_SVCDIR:-/lib/services}"     # the tests point it elsewhere
 [ -d "$svcdir" ] || svcdir=/usr/lib/services
 if [ -d "$svcdir" ]; then
     have_svc="$(ls -1 "$svcdir" 2>/dev/null | tr '\n' ' ')"
@@ -135,7 +135,11 @@ if [ -d "$svcdir" ]; then
     # apart, and no output anywhere said which one this machine reads.
     # The service script names it; read it rather than remember it.
     if [ -r "$svcdir/wpa" ]; then
-        _wpa_pat="$(grep -ohE '/[A-Za-z0-9_./${}-]*wpa_supplicant[A-Za-z0-9_.${}-]*\.conf' \
+        # ...ALL OF IT.  The script says
+        #     CFGFILE=/etc/sysconfig/wpa_supplicant-${IFCONFIG##*.}.conf
+        # and '#' and '*' were not in the pattern: it matched nothing, and
+        # every check below looked in the subdirectory (1.14.503).
+        _wpa_pat="$(grep -ohE '/[A-Za-z0-9_./${}#*%-]*wpa_supplicant[A-Za-z0-9_.${}#*%-]*\.conf' \
                     "$svcdir/wpa" 2>/dev/null | head -n1)"
         if [ -n "$_wpa_pat" ]; then
             WPA_DIR="$(dirname "$_wpa_pat")"
@@ -170,8 +174,52 @@ fi
 # The directory the SERVICE reads, when it told us; otherwise the one this
 # script has always assumed.
 _wpadir="${WPA_DIR:-$SYSCONF/wpa_supplicant}"
+# WHAT A CONFIG JOINS WITH: a passphrase, an open network -- or EAP
+# (eduroam: key_mgmt=WPA-EAP, eap=PEAP, identity, password), which has no
+# psk and was called "nothing to join with" (1.14.502)
+_JOINS='psk|key_mgmt=(NONE|WPA-EAP|IEEE8021X)|^[[:space:]]*eap='
+
+# ---- 3b. which file brings up which card ----------------------------------
+# A FILE'S NAME IS A PROFILE, ITS IFACE= IS THE CARD (1.14.502).  The new
+# system's first boot:
+#     Bringing up the wlp194s0 interface... OK
+#     Starting wpa_supplicant on the wlp194s0 interface...FAIL
+#     Bringing up the wlp194s0 interface... OK
+#     wpa_supplicant configuration file .../wpa_supplicant-wlp194s0.conf
+#     not present  FAIL
+# The user's ifconfig.wlan0 is a PROFILE: IFACE="wlp194s0" in it, and
+# `ifup wlan0` runs the wpa service with IFCONFIG=.../ifconfig.wlan0, which
+# reads wpa_supplicant-wlan0.conf.  This script knew interfaces only: it
+# wrote ifconfig.wlp194s0 beside it (the card came up twice, the second
+# time without a config), and would have called wlan0 "an interface this
+# kernel does not have".  So: the card a file brings up is its IFACE=, and
+# the config it needs is named after the file -- or after the card, if the
+# installed wpa service reads ${IFACE} instead.
+_wpa_by_profile=yes
+case "${_wpa_pat:-}" in
+    *IFCONFIG*) ;;
+    *IFACE*)    _wpa_by_profile=no ;;
+esac
+_iface_of() {      # the card an ifconfig file brings up: its IFACE=, else its name
+    _v="$(sed -n 's/^[[:space:]]*IFACE=["'"'"']\{0,1\}\([^"'"'"' ]*\).*/\1/p' "$1" 2>/dev/null | tail -n1)"
+    if [ -n "$_v" ]; then echo "$_v"; else basename "$1" | sed 's/^ifconfig\.//'; fi
+}
+_user_profiles_for() {   # $1 = card: YOUR files (not this script's) that bring it up
+    for _uf in "$SYSCONF"/ifconfig.*; do
+        [ -f "$_uf" ] || continue
+        case "$_uf" in *.bak-*) continue ;; esac
+        grep -qF "$MARKER" "$_uf" 2>/dev/null && continue
+        [ "$(_iface_of "$_uf")" = "$1" ] && basename "$_uf" | sed 's/^ifconfig\.//'
+    done
+}
+_wpa_conf_for() {  # $1 = profile, $2 = card: the config the wpa service reads
+    if [ "$_wpa_by_profile" = yes ]; then echo "$_wpadir/wpa_supplicant-$1.conf"
+    else echo "$_wpadir/wpa_supplicant-$2.conf"; fi
+}
 case "$COPY_WPA" in yes|1|true)
     for i in $ifaces; do
+        # a card YOUR profile brings up reads that profile's config
+        [ -n "$(_user_profiles_for "$i")" ] && continue
         _dst="$_wpadir/wpa_supplicant-$i.conf"
         [ -e "$_dst" ] && continue
         _srcconf=""
@@ -185,7 +233,7 @@ case "$COPY_WPA" in yes|1|true)
                   "$SYSCONF"/wpa_supplicant/wpa_supplicant-*.conf; do
             [ -r "$_c" ] || continue
             case "$(basename "$_c")" in *__*__*|*example*|*template*|*sample*) continue ;; esac
-            grep -q 'psk\|key_mgmt=NONE' "$_c" 2>/dev/null || continue
+            grep -qE "$_JOINS" "$_c" 2>/dev/null || continue
             _srcconf="$_c"; break
         done
         [ -n "$_srcconf" ] || continue
@@ -196,8 +244,41 @@ case "$COPY_WPA" in yes|1|true)
 esac
 
 # ---- 4. the per-interface configuration -----------------------------------
+# A BACKUP NEXT TO THE PROFILES IS A PROFILE (1.14.502).  At boot the
+# network script brings up every /etc/sysconfig/ifconfig.* -- this one's
+# own ifconfig.<iface>.bak-<date> included, with the ONBOOT it had before
+# the change.  Backups go to a directory the boot script does not read.
+_BAKDIR="$SYSCONF/.net-wifi-backup"
+_backup() { install -d -m 700 "$_BAKDIR" && cp -p "$1" "$_BAKDIR/$(basename "$1").$(date +%Y%m%d-%H%M%S)"; }
+for _b in "$SYSCONF"/ifconfig.*.bak-*; do
+    [ -f "$_b" ] || continue
+    if [ "$WRITE" = yes ]; then
+        install -d -m 700 "$_BAKDIR" && mv "$_b" "$_BAKDIR/" \
+            && did "moved $(basename "$_b") to $_BAKDIR -- at boot it was a profile like any other"
+    else
+        todo "$_b: the network script brings it up at boot like any ifconfig.* -- move it out of $SYSCONF"
+    fi
+done
 for i in $ifaces; do
     f="$SYSCONF/ifconfig.$i"
+    _prof="$i"
+    _mine="$(_user_profiles_for "$i" | tr '\n' ' ')"; _mine="${_mine% }"
+    if [ -n "$_mine" ]; then
+        # YOUR PROFILE BRINGS THIS CARD UP; one of ours beside it brings it
+        # up a second time at boot, without a config
+        if [ -f "$f" ] && grep -qF "$MARKER" "$f" 2>/dev/null; then
+            if [ "$WRITE" = yes ]; then
+                install -d -m 700 "$_BAKDIR" \
+                    && mv "$f" "$_BAKDIR/$(basename "$f").$(date +%Y%m%d-%H%M%S)" \
+                    && did "retired $f (written here): your ifconfig.${_mine%% *} brings up $i already"
+            else
+                todo "$f (written here) and your ifconfig.${_mine%% *} both bring up $i -- delete $f"
+            fi
+        fi
+        note "$i is brought up by your profile(s): $_mine"
+        _prof="${_mine%% *}"
+        f="$SYSCONF/ifconfig.$_prof"
+    fi
     # WHICH INTERFACE WINS.  The first PREFER pattern that matches something
     # this machine has gets the low metric; everything else gets the high
     # one, so an external antenna takes over while it is plugged in and the
@@ -212,7 +293,7 @@ for i in $ifaces; do
         [ "$_hit" = "$i" ] && _metric="$METRIC_PREFERRED"
         break
     done
-    if [ ! -r "$f" ] && [ "$WRITE" = yes ]; then
+    if [ -z "$_mine" ] && [ ! -r "$f" ] && [ "$WRITE" = yes ]; then
         _chain_var="$(printf '%s' "${chain:-WPA_SERVICE}" | awk '{print $1}')"
         install -d "$SYSCONF"
         cat > "$f" <<IFCFG
@@ -269,7 +350,7 @@ IFCFG
     # ONBOOT: a file this step wrote follows the setting; yours is reported
     if grep -qE '^[[:space:]]*ONBOOT=.?yes' "$f"; then _ob=yes; else _ob=no; fi
     if [ "$_ob" != "$ONBOOT" ] && grep -qF "$MARKER" "$f" 2>/dev/null && [ "$WRITE" = yes ]; then
-        cp -p "$f" "$f.bak-$(date +%Y%m%d-%H%M%S)"
+        _backup "$f"
         if grep -qE '^[[:space:]]*ONBOOT=' "$f"; then
             sed -i "s/^[[:space:]]*ONBOOT=.*/ONBOOT=\"$ONBOOT\"/" "$f"
         else
@@ -279,9 +360,11 @@ IFCFG
         _ob="$ONBOOT"
     elif [ "$_ob" != "$ONBOOT" ]; then
         note "$f: ONBOOT=$_ob, net-wifi.conf says $ONBOOT -- your file, left alone"
+        [ "$ONBOOT" = no ] && note "   off at boot too:  sed -i 's/^ONBOOT=.*/ONBOOT=\"no\"/' '$f'"
     fi
+    [ -n "${_first_prof:-}" ] || _first_prof="$_prof"
     if [ "$_ob" = no ]; then
-        note "$f: not up at boot -- start it with:  ifup $i"
+        note "$f: not up at boot -- start it with:  ifup $_prof"
     fi
     # THE HAND-OFF IS OPTIONAL, AND WITHOUT IT THERE IS NO ADDRESS.
     # services/wpa runs the next service only `if [ -n "${WPA_SERVICE}" ]`.
@@ -298,10 +381,11 @@ IFCFG
     fi
     # THE CONFIG THE SERVICE WILL LOOK FOR, FOR THIS INTERFACE.
     if grep -qE '^[[:space:]]*SERVICE=.?wpa' "$f"; then
-        if [ -r "$_wpadir/wpa_supplicant-$i.conf" ]; then
-            note "$f: wpa config $_wpadir/wpa_supplicant-$i.conf"
+        _need="$(_wpa_conf_for "$_prof" "$i")"
+        if [ -r "$_need" ]; then
+            note "$f: wpa config $_need"
         else
-            todo "no $_wpadir/wpa_supplicant-$i.conf -- at boot this reads:"
+            todo "no $_need -- at boot this reads:"
             note "     wpa_supplicant configuration file ... not present  FAIL"
             note "   and nothing associates, so dhcpcd has no link to ask on."
             _other="$(ls -1 "$SYSCONF"/wpa_supplicant-*.conf \
@@ -309,8 +393,8 @@ IFCFG
                             2>/dev/null | head -n1)"
             [ -n "$_other" ] \
                 && note "   you have one for another interface: $_other" \
-                && note "   cp '$_other' '$_wpadir/wpa_supplicant-$i.conf' && chmod 600 \$_" \
-                || note "   wpa_passphrase '<SSID>' '<key>' > $_wpadir/wpa_supplicant-$i.conf"
+                && note "   cp '$_other' '$_need' && chmod 600 \$_" \
+                || note "   wpa_passphrase '<SSID>' '<key>' > $_need"
         fi
     fi
     # dhcpcd IN THE FOREGROUND MISSES ITS OWN LINK.  A wireless interface
@@ -328,7 +412,7 @@ IFCFG
     if grep -qF "$MARKER" "$f" 2>/dev/null \
        && ! grep -qE "^DHCP_START=.*-m $_metric([^0-9]|$)" "$f"; then
         if [ "$WRITE" = yes ]; then
-            cp -p "$f" "$f.bak-$(date +%Y%m%d-%H%M%S)"
+            _backup "$f"
             sed -i "s/^DHCP_START=.*/DHCP_START=\"-b -m $_metric\"/" "$f"
             did "$f: route metric is now $_metric"
         else
@@ -344,7 +428,7 @@ done
 for f in "$SYSCONF"/ifconfig.*; do
     [ -f "$f" ] || continue
     case "$f" in *.bak-*) continue ;; esac
-    _n="$(basename "$f" | sed 's/^ifconfig\.//')"
+    _n="$(_iface_of "$f")"     # the card, not the file's name (a profile)
     [ -e "$NETSYS/$_n" ] && continue
     grep -qE '^[[:space:]]*ONBOOT=.?yes' "$f" 2>/dev/null || continue
     # AT BOOT THIS IS A RED LINE ON THE SCREEN.
@@ -353,7 +437,7 @@ for f in "$SYSCONF"/ifconfig.*; do
     # renamed, or an adapter that is simply not plugged in right now -- so
     # it is never deleted here.  ONBOOT=no stops the boot from trying.
     if [ "${DISABLE_MISSING:-no}" = yes ]; then
-        cp -p "$f" "$f.bak-$(date +%Y%m%d-%H%M%S)"
+        _backup "$f"
         sed -i 's/^[[:space:]]*ONBOOT=.*/ONBOOT="no"/' "$f"
         did "$f: $_n is not here -- ONBOOT=no (it was failing at every boot)"
         note "   bring it up by hand when it is:  ifup $_n"
@@ -409,7 +493,9 @@ for c in "$_wpadir"/wpa_supplicant-*.conf \
          "$SYSCONF"/wpa_supplicant-*.conf \
          "$SYSCONF"/wpa_supplicant/wpa_supplicant-*.conf \
          /etc/wpa_supplicant/wpa_supplicant*.conf /etc/wpa_supplicant.conf; do
-    [ -r "$c" ] && found_conf="$found_conf $c"
+    [ -r "$c" ] || continue
+    case " $found_conf " in *" $c "*) continue ;; esac   # _wpadir is often the same directory
+    found_conf="$found_conf $c"
 done
 if [ -z "$found_conf" ]; then
     todo "write a wpa_supplicant configuration: there is no SSID to join"
@@ -426,7 +512,27 @@ else
                 note "template: $c (copy it to wpa_supplicant-<iface>.conf)"
                 continue ;;
         esac
-        if grep -q 'psk\|key_mgmt=NONE' "$c" 2>/dev/null; then
+        # THE GROUP THE CONTROL SOCKET GOES TO (1.14.502).  A config carried
+        # from another machine says ctrl_interface=... GROUP=wpa_supplicant;
+        # this one has no such group, and wpa_supplicant does not start:
+        #     CTRL: Invalid group 'wpa_supplicant'
+        #     Failed to initialize control interface
+        _g="$(sed -n -e 's/^[[:space:]]*ctrl_interface=.*GROUP=\([A-Za-z0-9_.-]*\).*/\1/p' \
+                     -e 's/^[[:space:]]*ctrl_interface_group=\([A-Za-z0-9_.-]*\).*/\1/p' "$c" 2>/dev/null | head -n1)"
+        if [ -n "$_g" ] && ! getent group "$_g" >/dev/null 2>&1; then
+            case " ${_groups_made:-} " in
+                *" $_g "*) ;;
+                *) if [ "$WRITE" = yes ] && groupadd -r "$_g" 2>/dev/null; then
+                       did "made the group $_g: $(basename "$c") gives wpa_supplicant's control socket to it"
+                       note "   (wpa_supplicant would not start without it; wpa_cli for you:  usermod -a -G $_g <you>)"
+                       _groups_made="${_groups_made:-} $_g"
+                   else
+                       todo "$(basename "$c") names the group $_g, which does not exist -- wpa_supplicant"
+                       note "   stops with \"CTRL: Invalid group '$_g'\".   groupadd -r $_g"
+                   fi ;;
+            esac
+        fi
+        if grep -qE "$_JOINS" "$c" 2>/dev/null; then
             note "config: $c"
             # only a file that HOLDS a key can leak one.  Saying both "has no
             # psk" and "holds a key" about the same file, two lines apart, is
@@ -435,7 +541,7 @@ else
                 *[4567]) todo "chmod 600 $c -- it holds a key and is world-readable" ;;
             esac
         else
-            todo "$c has no psk and no key_mgmt=NONE: nothing to join with"
+            todo "$c has no psk, no EAP and no key_mgmt=NONE: nothing to join with"
         fi
     done
 fi
@@ -451,7 +557,7 @@ elif [ "$todos" -gt 0 ]; then
     echo "# The stack is otherwise complete."
 else
     echo "# wireless: the pieces are all in place; bring it up with"
-    echo "#     ifup $(set -- $ifaces; echo "$1")"
+    echo "#     ifup ${_first_prof:-$(set -- $ifaces; echo "$1")}"
     if [ -n "$PREFER" ]; then
         for _p in $PREFER; do
             for _c in $ifaces; do

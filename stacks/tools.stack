@@ -1,5 +1,5 @@
 # tools.stack -- command-line tools for everyday use.
-# stack-version: 1.14.501
+# stack-version: 1.14.504
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.

@@ -1,0 +1,314 @@
+#!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.504)
+#
+# wifi -- join one known network, by its name.
+#
+#   wifi connect <ssid>       join that network (its file in WIFI_DIR)
+#   wifi new <ssid> [psk]     add a network (asks for the password), then join
+#   wifi remove <ssid>        forget a network
+#   wifi list                 the networks known here
+#   wifi scan                 the networks in range
+#   wifi active | status      what this card is joined to, and its address
+#   wifi up                   the boot profile (ifup <profile>: every network
+#                             in wpa_supplicant-<profile>.conf)
+#   wifi disconnect           leave the network; the card stays up
+#   wifi down                 leave it and take the card down
+#
+# One file per network in WIFI_DIR, named after the network:
+#     /etc/sysconfig/wpa_supplicant/HN1X
+#     /etc/sysconfig/wpa_supplicant/nSchnellererKeks
+# Each holds a network={...} block (psk, open, or EAP).
+#
+# Settings (all optional) in /etc/sysconfig/wifi:
+#     WIFI_IFACE=wlp194s0       default: the first wireless card
+#     WIFI_PROFILE=wlan0        the ifconfig.<profile> `wifi up` uses
+#     WIFI_DIR=/etc/sysconfig/wpa_supplicant
+#     WIFI_GROUP=wpa_supplicant control socket group (wpa_cli without root)
+#     WIFI_MODULE=              a driver to load first (iwlwifi, mt7925e, ...)
+#     WIFI_PING=christianimmanuel.de   a name that must answer, last check
+#     WIFI_COUNTRY=DE           regulatory domain, unless the file names one
+#     WIFI_WAIT=20              seconds for each step
+#
+# WHAT CHANGED FROM THE OLD SCRIPT.  `connect` ran `ifup wlan0` (one
+# wpa_supplicant with every network, and dhcpcd), killed that
+# wpa_supplicant, started a second one with the network's file -- and the
+# address came only from the dhcpcd the first one had left running.  When
+# `ifup` failed, nothing ever asked for an address ("ping: unknown host",
+# 20 times).  Now: one wpa_supplicant, with a control socket so `scan` and
+# `active` can talk to it, and its own dhcpcd; each step is checked and the
+# first one that fails is named.
+
+[ -r /etc/sysconfig/wifi ] && . /etc/sysconfig/wifi
+WIFI_PROFILE="${WIFI_PROFILE:-wlan0}"
+WIFI_DIR="${WIFI_DIR:-/etc/sysconfig/wpa_supplicant}"
+WIFI_GROUP="${WIFI_GROUP:-wpa_supplicant}"
+WIFI_MODULE="${WIFI_MODULE:-}"
+WIFI_PING="${WIFI_PING:-christianimmanuel.de}"
+WIFI_COUNTRY="${WIFI_COUNTRY:-DE}"
+WIFI_WAIT="${WIFI_WAIT:-20}"
+WIFI_RUN="${WIFI_RUN:-/run/wpa_supplicant}"
+WIFI_SYSFS="${WIFI_SYSFS:-/sys/class/net}"
+
+logError() { echo -e "\e[0;31m$1\e[0m" >&2; }
+logValid() { echo -e "\e[0;32m$1\e[0m"; }
+logInfo()  { echo -e "\e[0;34m$1\e[0m"; }
+
+need_root() {
+    [ "$(id -u)" = 0 ] && return 0
+    logError "wifi $1 needs root:  su -c 'wifi $*'"
+    exit 1
+}
+
+iface() {   # the card: WIFI_IFACE, else the first wireless one
+    if [ -n "${WIFI_IFACE:-}" ]; then echo "$WIFI_IFACE"; return 0; fi
+    local d
+    for d in "$WIFI_SYSFS"/*; do
+        [ -d "$d/wireless" ] || [ -d "$d/phy80211" ] || continue
+        basename "$d"; return 0
+    done
+    logError "no wireless card in $WIFI_SYSFS (set WIFI_IFACE in /etc/sysconfig/wifi)"
+    return 1
+}
+
+net_file() { printf '%s/%s' "$WIFI_DIR" "$1"; }
+
+cli() { wpa_cli -p "$WIFI_RUN" -i "$IFACE" "$@" 2>/dev/null; }
+
+running() { cli ping | grep -q '^PONG'; }
+
+load_module() {
+    [ -n "$WIFI_MODULE" ] || return 0
+    modprobe "$WIFI_MODULE" || { logError "modprobe $WIFI_MODULE failed"; return 1; }
+}
+
+# STOP WHAT RUNS ON THIS CARD -- the boot profile's wpa_supplicant and
+# dhcpcd, or an earlier `wifi connect`.  Two at once on one card was the
+# "nl80211: kernel reports: Match already configured" flood.
+stop_card() {
+    ifdown "$WIFI_PROFILE" >/dev/null 2>&1
+    dhcpcd -k "$IFACE" >/dev/null 2>&1
+    local p i
+    p="$(pgrep -f "wpa_supplicant.*-i ?$IFACE( |$)")"
+    if [ -n "$p" ]; then
+        kill $p 2>/dev/null
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            pgrep -f "wpa_supplicant.*-i ?$IFACE( |$)" >/dev/null || break
+            sleep 0.3
+        done
+        pkill -9 -f "wpa_supplicant.*-i ?$IFACE( |$)" 2>/dev/null
+    fi
+    # a socket left by a killed one stops the next: "the file was left by
+    # an unclean termination of wpa_supplicant"
+    rm -f "$WIFI_RUN/$IFACE"
+}
+
+# THE FILE wpa_supplicant RUNS WITH: a control socket first, then the
+# network's own file -- without its own control-socket lines, which name a
+# group that may not exist here ("CTRL: Invalid group 'wpa_supplicant'").
+run_conf() {   # <network file> -> path of the file to run with
+    local src="$1" out="$WIFI_RUN/wifi-$IFACE.conf" grp=""
+    getent group "$WIFI_GROUP" >/dev/null 2>&1 && grp=" GROUP=$WIFI_GROUP"
+    install -d -m 755 "$WIFI_RUN"
+    # umask INSIDE, before the file is opened: it holds the key
+    ( umask 077
+      { echo "# written by wifi from $src -- replaced at every connect"
+        echo "ctrl_interface=DIR=$WIFI_RUN$grp"
+        grep -qE '^[[:space:]]*country=' "$src" || echo "country=$WIFI_COUNTRY"
+        grep -vE '^[[:space:]]*(ctrl_interface|ctrl_interface_group|update_config)=' "$src"
+      } > "$out" )
+    chmod 600 "$out"
+    echo "$out"
+}
+
+# A CERTIFICATE THE FILE NAMES AND THIS SYSTEM DOES NOT HAVE.  An EAP
+# network (eduroam) fails without a word when ca_cert points at a path the
+# old system had.
+check_certs() {   # <network file>
+    local k p bad=0
+    while IFS= read -r p; do
+        k="${p%%=*}"; p="${p#*=}"; p="${p%\"}"; p="${p#\"}"
+        case "$p" in /*) ;; *) continue ;; esac
+        [ -e "$p" ] && continue
+        logError "$1: $k=$p -- no such file on this system"
+        bad=1
+    done < <(sed -n 's/^[[:space:]]*\(ca_cert\|ca_cert2\|client_cert\|private_key\|ca_path\)=\(.*\)/\1=\2/p' "$1")
+    [ "$bad" = 0 ] || echo "   the system's CA bundle: /etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/certs"
+    return "$bad"
+}
+
+wait_for() {   # <what> <command...>: true within WIFI_WAIT seconds
+    local what="$1" i; shift
+    for ((i = 0; i < WIFI_WAIT; i++)); do
+        "$@" && return 0
+        sleep 1
+    done
+    return 1
+}
+associated() { cli status | grep -q '^wpa_state=COMPLETED'; }
+has_address() { ip -4 -o addr show dev "$IFACE" 2>/dev/null | grep -q ' inet '; }
+
+wifiConnect() {
+    local ssid="$1" f conf st gw
+    [ -n "$ssid" ] || { logError "which network?  wifi list"; return 1; }
+    f="$(net_file "$ssid")"
+    [ -f "$f" ] || { logError "no file for '$ssid': $f   (wifi list / wifi new '$ssid')"; return 1; }
+    check_certs "$f" || return 1
+    load_module || return 1
+    stop_card
+    ip link set "$IFACE" up 2>/dev/null
+    conf="$(run_conf "$f")"
+    logInfo "joining '$ssid' on $IFACE"
+    wpa_supplicant -B -q -i "$IFACE" -c "$conf" -P "$WIFI_RUN/wifi-$IFACE.pid" \
+        || { logError "wpa_supplicant did not start -- in the foreground, to see why:"
+             echo "   wpa_supplicant -i $IFACE -c $conf -d"; return 1; }
+    if ! wait_for "association" associated; then
+        st="$(cli status | sed -n 's/^wpa_state=//p')"
+        logError "not joined after ${WIFI_WAIT}s (state: ${st:-unknown})"
+        case "$st" in
+            4WAY_HANDSHAKE) echo "   the password was refused" ;;
+            SCANNING|DISCONNECTED|INACTIVE) echo "   '$ssid' not in range, or a bssid= in $f pins an access point that is not there" ;;
+            ASSOCIATING|ASSOCIATED|AUTHENTICATING) echo "   the network did not let it in (EAP: identity, password, certificate)" ;;
+        esac
+        return 1
+    fi
+    logValid "joined '$ssid'"
+    dhcpcd -b -q "$IFACE" >/dev/null 2>&1
+    if ! wait_for "address" has_address; then
+        logError "joined, but no address after ${WIFI_WAIT}s -- dhcpcd -d $IFACE shows why"
+        return 1
+    fi
+    logValid "address: $(ip -4 -o addr show dev "$IFACE" | awk '{print $4}' | head -n1)"
+    gw="$(ip route show default dev "$IFACE" 2>/dev/null | awk '{print $3; exit}')"
+    if [ -n "$gw" ] && ! ping -c 1 -W 3 "$gw" >/dev/null 2>&1; then
+        logError "the gateway $gw does not answer"
+    fi
+    if [ -n "$WIFI_PING" ]; then
+        if ping -c 1 -W 3 "$WIFI_PING" >/dev/null 2>&1; then
+            logValid "online: $WIFI_PING answers"
+        else
+            logError "$WIFI_PING does not answer (a portal to log in to, or no DNS: cat /etc/resolv.conf)"
+            return 1
+        fi
+    fi
+}
+
+wifiUp() {
+    load_module || return 1
+    ifup "$WIFI_PROFILE"
+}
+
+wifiDisconnect() {
+    stop_card
+    logValid "$IFACE: left the network"
+}
+
+wifiDown() {
+    stop_card
+    ip link set "$IFACE" down 2>/dev/null
+    logValid "$IFACE: down"
+}
+
+wifiActive() {
+    local ssid addr
+    ssid="$(cli status | sed -n 's/^ssid=//p')"
+    addr="$(ip -4 -o addr show dev "$IFACE" 2>/dev/null | awk '{print $4}' | head -n1)"
+    if [ -n "$ssid" ]; then
+        echo "$IFACE: $ssid  ${addr:-no address}"
+    else
+        echo "$IFACE: not joined${addr:+  ($addr)}"
+    fi
+}
+
+wifiList() {
+    local f name kind
+    [ -d "$WIFI_DIR" ] || { echo "no networks yet: wifi new <ssid>"; return 0; }
+    for f in "$WIFI_DIR"/*; do
+        [ -f "$f" ] || continue
+        name="$(basename "$f")"
+        if grep -qE '^[[:space:]]*(eap|key_mgmt=WPA-EAP)' "$f"; then kind="EAP"
+        elif grep -qE '^[[:space:]]*psk=' "$f"; then kind="password"
+        elif grep -q 'key_mgmt=NONE' "$f"; then kind="open"
+        else kind="?"; fi
+        printf '  %-24s %-9s' "$name" "$kind"
+        # "the BSSID is not a fixed value": a network of several access
+        # points answers from whichever is nearest
+        grep -qE '^[[:space:]]*bssid=' "$f" && printf ' bssid pinned -- one access point only'
+        case "$(stat -c %a "$f" 2>/dev/null)" in *[4567]) printf ' WORLD-READABLE (chmod 600)' ;; esac
+        echo
+    done
+}
+
+wifiScan() {
+    if ! running; then
+        load_module || return 1
+        stop_card
+        ip link set "$IFACE" up 2>/dev/null
+        local conf="$WIFI_RUN/wifi-$IFACE.conf"
+        install -d -m 755 "$WIFI_RUN"
+        ( umask 077; { echo "ctrl_interface=DIR=$WIFI_RUN"; echo "country=$WIFI_COUNTRY"; } > "$conf" )
+        wpa_supplicant -B -q -i "$IFACE" -c "$conf" -P "$WIFI_RUN/wifi-$IFACE.pid" || return 1
+        sleep 1
+    fi
+    cli scan >/dev/null
+    sleep 3
+    printf '  %-28s %6s %6s  %-17s  %s\n' SSID SIGNAL MHZ BSSID SECURITY
+    cli scan_results | tail -n +2 | sort -t$'\t' -k3,3n | tac \
+        | while IFS=$'\t' read -r bssid freq sig flags ssid; do
+              printf '  %-28s %6s %6s  %-17s  %s\n' "${ssid:-(hidden)}" "$sig" "$freq" "$bssid" "$flags"
+          done
+}
+
+wifiNew() {
+    local ssid="$1" psk="${2:-}" f yn
+    [ -n "$ssid" ] || { logError "wifi new <ssid> [password]"; return 1; }
+    case "$ssid" in */*|.*) logError "'$ssid' cannot be a file name"; return 1 ;; esac
+    f="$(net_file "$ssid")"
+    [ -e "$f" ] && { logError "'$ssid' is known already: $f"; return 1; }
+    if [ -z "$psk" ]; then
+        read -r -s -p "password for '$ssid' (empty: an open network): " psk; echo
+    fi
+    install -d -m 700 "$WIFI_DIR"
+    if [ -n "$psk" ]; then
+        # the key as wpa_passphrase derives it -- not the password in plain text
+        ( umask 077; wpa_passphrase "$ssid" "$psk" | grep -v '^[[:space:]]*#psk=' > "$f" ) \
+            || { rm -f "$f"; logError "wpa_passphrase refused it (8 to 63 characters)"; return 1; }
+    else
+        read -r -p "no password: an OPEN network? [y/N] " yn
+        [ "$yn" = y ] || { echo "nothing written"; return 1; }
+        ( umask 077; printf 'network={\n\tssid="%s"\n\tkey_mgmt=NONE\n}\n' "$ssid" > "$f" )
+    fi
+    chmod 600 "$f"
+    logValid "added '$ssid': $f"
+    wifiConnect "$ssid"
+}
+
+wifiRemove() {
+    local f yn
+    f="$(net_file "$1")"
+    [ -f "$f" ] || { logError "no file for '$1': $f"; return 1; }
+    read -r -p "forget '$1' ($f)? [y/N] " yn
+    [ "$yn" = y ] || return 1
+    rm -f "$f" && logValid "forgot '$1'"
+}
+
+usage() {
+    echo "Usage: wifi {connect <ssid>|new <ssid> [psk]|remove <ssid>|list|scan|active|status|up|disconnect|down}"
+}
+
+cmd="${1:-}"; [ $# -gt 0 ] && shift
+case "$cmd" in
+    list)        wifiList; exit $? ;;
+    ""|-h|--help|help) usage; exit 0 ;;
+esac
+IFACE="$(iface)" || exit 1
+case "$cmd" in
+    connect)          need_root connect "$@"; wifiConnect "$@" ;;
+    new)              need_root new "$@";     wifiNew "$@" ;;
+    remove)           need_root remove "$@";  wifiRemove "$@" ;;
+    scan)             need_root scan;         wifiScan ;;
+    active|status)    wifiActive ;;
+    up)               need_root up;           wifiUp ;;
+    disconnect)       need_root disconnect;   wifiDisconnect ;;
+    down)             need_root down;         wifiDown ;;
+    *)                usage; exit 1 ;;
+esac

@@ -9,16 +9,16 @@ SysV book (`lfs-sysvbook`: 13.1-sysv); BLFS from the **systemd** stable book
 (13.1-systemd), with the svn book -- the **System V Edition** -- for the
 pages that need SysV commands (media.stack `from-book svn`, elogind).
 
-    all six tools at 1.14.501  (lfs-backup has its own: 1.3.8)
-    lfs               9fc84c3
-    lfs-helper        250f005
-    packagemanager    ec9a4f4
-    blfs              c818c3e
-    lfs-phases        b4f2313
+    all six tools at 1.14.504  (lfs-backup has its own: 1.3.8)
+    lfs               b88df10
+    lfs-helper        4b9519a
+    packagemanager    8035f3a
+    blfs              f5fb608
+    lfs-phases        2f5353c
     lfs-kernel        38efa69   (no version line of its own)
     lfs-backup        7651268   (1.3.8; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             856 PASS, 0 FAIL  (make check, with both books)
+    suite             859 PASS, 0 FAIL  (make check, with both books)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -51,7 +51,7 @@ is too long to read.
 
 ---
 
-## The state of the machine  (2026-12-02, 1.14.501)
+## The state of the machine  (2026-12-03, 1.14.504)
 
 One laptop (AMD Renoir, ThinkPad-class), two systems:
 
@@ -97,16 +97,23 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
 
 **On the booted new system:**
 
-3. Wi-Fi: `wpa_supplicant-wlan0.conf` was never carried.  A new archive on
-   the old system (`lfs-backup create --run`), then on the new one
-   `lfs-backup restore <archive> --missing-only --make-dirs --run`.  The
-   user's own `/etc/sysconfig/ifconfig.wlan0` should say `ONBOOT="no"`.
-4. Swap: the fstab is the old system's.  The line to write is
-   `/swap/swapfile none swap noauto 0 0` (init.d/swapfile switches it on).
-5. sway: `exec xdg-runtime-share` in the sway config, or no account can open
+3. Wi-Fi: still down after the second boot (14:10).  The net-wifi that ran
+   was an OLD one -- it left ifconfig.wlp194s0.bak-20261202-140732 next to
+   the profiles, which the boot brought up -- so no group was made.  The
+   user was given the manual fix (groupadd -r wpa_supplicant, move the
+   duplicate and the .bak out, ifup wlan0).  Confirm net-wifi.sh in the
+   chroot says 1.14.503 before relying on it.  Swap: fixed (boot shows OK).
+   Needed: ifconfig.wlan0 + wpa_supplicant-wlan0.conf (boot),
+   ifconfig.enp195s0f0, and /etc/sysconfig/wpa_supplicant/ (one file per
+   SSID, read by `wifi connect`).  wifi0 and wlp7s0f4u2 confs are unused.
+   Then `packagemanager stack services --only mytools --run` for the new
+   `wifi` (1.14.504); wifiHome/wifiStudium aliases call it unchanged.
+   Not known: whether HN1X's ca_cert exists (wifi now says so), and
+   nSchnellererKeks pins one bssid (50:04:b8:4e:fc:93).
+4. sway: `exec xdg-runtime-share` in the sway config, or no account can open
    a window.  Where the user's sway config lives is not known (the old
    system's `~/.config/sway` held only backgroundImg.jpg); asked.
-6. Mail: copy the old `~/.claws-mail` into u_claws-mail's home and chown it.
+5. Mail: copy the old `~/.claws-mail` into u_claws-mail's home and chown it.
 
 **Offered, not started:** the media stack on the 13.1 stable book instead of
 svn; the shared table (`_print_table`) for `lfs build-system list`,
@@ -221,6 +228,51 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.504 -- wifi ships with mytools, rewritten
+
+The user's /usr/bin/wifi (fetched raw from scripts/Administration/wifi)
+relied on the dhcpcd that `ifup wlan0` starts; when ifup failed on the
+group, wifiStudium associated and never asked for an address.  Now
+stacks/mytools/wifi, a `file` SOURCES line: `connect` stops the card's
+ifup/dhcpcd/wpa_supplicant, runs ONE wpa_supplicant on a 0600 run file
+in /run/wpa_supplicant (ctrl_interface with the group only if it
+exists, country= added), its own `dhcpcd -b`, and checks each step
+(association with a hint per wpa_state, address, gateway, WIFI_PING).
+`new` stores wpa_passphrase's key without the plain `#psk`; `list`
+flags pinned bssids and world-readable files; `remove`, `scan`,
+`active`, `up`, `disconnect`, `down`.  Settings: /etc/sysconfig/wifi.
+Block 504 stubs every command and replays connect/new/list.
+
+## 1.14.503 -- net-wifi reads the wpa service's real config path
+
+The second boot: still "CTRL: Invalid group 'wpa_supplicant'", plus
+"wpa_supplicant-bak-20261202-140732.conf not present" -- the net-wifi that
+ran in the chroot was pre-1.14.502 (it wrote ifconfig.<if>.bak-<date> next
+to the profiles; 502 writes none there).  Checking why showed a second
+bug: the blfs-bootscripts wpa service says
+CFGFILE=/etc/sysconfig/wpa_supplicant-${IFCONFIG##*.}.conf, and net-wifi's
+path pattern had no '#' or '*' -- it matched nothing since 1.14.488, so
+WPA_DIR stayed the /etc/sysconfig/wpa_supplicant/ subdirectory.  Pattern
+fixed; NET_WIFI_SVCDIR for tests; the block replays the user's layout.
+
+## 1.14.502 -- net-wifi: profiles, the control socket's group, backups
+
+First boot of the new system: wpa_supplicant "CTRL: Invalid group
+'wpa_supplicant'" (the carried wpa_supplicant-wlan0.conf has
+ctrl_interface=... GROUP=wpa_supplicant), then "wpa_supplicant-wlp194s0.conf
+not present".  The user's ifconfig.wlan0 is a PROFILE (IFACE=wlp194s0; the
+wpa service reads wpa_supplicant-${IFCONFIG##*.}.conf), and net-wifi had
+written ifconfig.wlp194s0 for the same card.  net-wifi now: a card is
+covered by any of YOUR ifconfig.* with IFACE=<card> (_user_profiles_for);
+ours for a covered card is retired to $SYSCONF/.net-wifi-backup; checks use
+the profile's file and config (_wpa_conf_for: by profile unless the
+service reads ${IFACE}); COPY_WPA skips covered cards; the missing-card
+check reads IFACE=; groups named by ctrl_interface GROUP= /
+ctrl_interface_group= are made with WRITE=yes (groupadd -r).  Backups no
+longer go next to the profiles (the boot script brought up
+ifconfig.*.bak-* too); old ones are moved.  EAP configs (eduroam) count as
+configs.  "off at boot too: sed ..." for a profile with ONBOOT=yes.
 
 ## 1.14.501 -- every application account is an `app` line
 

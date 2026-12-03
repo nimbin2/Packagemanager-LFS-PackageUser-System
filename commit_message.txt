@@ -1,20 +1,25 @@
-docs: README, BUILD, HANDOFF and NEXT-TASK brought up to 1.14.501
+1.14.504: wifi ships with mytools, rewritten
 
-- README: application accounts are `app` lines in the stacks (options
-  table, where each account lives, `user create` only to try one); the
-  release sites `stack show` asks include download directories; `make
-  check` in the tests section.
-- BUILD.md: 13.1 books; stack files hold `app` lines and follow the newest
-  releases instead of pinned refs; `stack update`, `info`, clean-old and
-  rebuild-needed in "updating part of a system"; accounts come with their
-  stacks; the Wi-Fi config is wpa_supplicant-<iface>.conf where the wpa
-  service looks (net-wifi prints it), not a fixed directory.
-- HANDOFF.md: the state of both systems (old host, new system booted once)
-  and one current "what to do next" list, replacing the 1.14.302 one.
-- NEXT-TASK.md: points at that list instead of keeping a second copy;
-  only the still-open tool items remain.
-- HANDOFF-sysv-session.md marked historical.
-- Suite: 856 PASS, 0 FAIL (no code changed).
+The old /usr/bin/wifi (fetched raw from scripts/Administration/wifi)
+relied on the dhcpcd that `ifup wlan0` starts.  When ifup failed on the
+control socket's group, `wifi connect` associated and never asked for
+an address.
+
+- stacks/mytools/wifi: new; installed by a `file` SOURCES line
+  - connect: stops the card's ifup/dhcpcd/wpa_supplicant, runs one
+    wpa_supplicant on a 0600 run file in /run/wpa_supplicant (group only
+    if it exists, country= added), its own dhcpcd, and checks each step:
+    association (with a hint per wpa_state), address, gateway, WIFI_PING
+  - certificate paths are checked before connecting
+  - new: stores wpa_passphrase's key, not the plain password
+  - list: flags pinned bssids and world-readable files
+  - remove, scan, active, up, disconnect, down
+  - settings in optional /etc/sysconfig/wifi
+- install_mytools: wifi is a stack file now, not a download
+- README: the wifi commands under Wireless
+- test: block 504 replays connect/new/list with stubs; the mytools
+  block expects the file line
+- HANDOFF, NEXT-TASK: state, versions, suite 859 PASS
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011fX6Wu4ytSyonAjwWr4mSA

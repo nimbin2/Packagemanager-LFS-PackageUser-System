@@ -410,7 +410,20 @@ that gives a USB adapter the same name in every port. `PREFER` names the
 interfaces best first — the first one present gets the low route metric, so
 an external antenna is used while it is plugged in. The wpa_supplicant
 config is never written (it holds your passphrase), but an existing one is
-copied to a new interface when `COPY_WPA=yes`.
+copied to a new interface when `COPY_WPA=yes`. A profile of yours
+(`ifconfig.wlan0` with `IFACE="wlp194s0"` in it) counts for that card, and a
+group a config names for its control socket is created.
+
+`wifi` (from `mytools`, run as root) joins one network by its name:
+
+```sh
+wifi new <ssid>          # asks for the password, stores the derived key (0600)
+wifi connect <ssid>      # one wpa_supplicant, its own dhcpcd, each step checked
+wifi list | scan | active | disconnect | down | remove <ssid>
+```
+
+One file per network in `/etc/sysconfig/wpa_supplicant/`. Settings
+(`WIFI_IFACE`, `WIFI_MODULE`, `WIFI_PING`, ...) go in `/etc/sysconfig/wifi`.
 
 ---
 
