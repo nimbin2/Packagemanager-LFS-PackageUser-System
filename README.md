@@ -274,6 +274,10 @@ packagemanager rename minibrowser browser --run
 `packagemanager dev` shows per project: installed commit, pushed commit,
 unpushed commits, uncommitted files. Only pushed commits are ever installed.
 
+On a new system: `lfs-backup` carries `dev-sources.conf` and the hubs in
+`/srv/git` (push first). Then `packagemanager dev --setup --run` sets every
+project up again, and clones a missing checkout from its hub.
+
 Stacks:
 
 ```sh

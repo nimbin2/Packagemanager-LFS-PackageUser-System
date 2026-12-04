@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.507)
+# AI-modified: Claude Opus 5.5 (1.14.509)
 #
 # wifi -- join one known network, by its name.
 #
@@ -13,7 +13,8 @@
 #   wifi active | status      what this card is joined to, and its address
 #   wifi up                   the boot profile (ifup <profile>: every network
 #                             in wpa_supplicant-<profile>.conf)
-#   wifi disconnect           leave the network; the card stays up
+#   wifi disconnect           leave the network (says which, and what it
+#                             stopped); the card stays on
 #   wifi down                 leave it and take the card down
 #
 # One file per network in WIFI_DIR, named after the network:
@@ -206,16 +207,22 @@ s_driver() {
         echo "${d:+${d##*/} }(loaded with the card)"
     fi
 }
-s_free() {   # stop what runs on this card, and say what that was
+runs_on_card() {   # -> "wpa_supplicant (pid 812), dhcpcd", or nothing
     local was=() p
     p="$(pgrep -f "wpa_supplicant.*-i ?$IFACE( |$)" 2>/dev/null | tr '\n' ' ')"
     [ -n "$p" ] && was+=("wpa_supplicant (pid ${p% })")
     pgrep -f "dhcpcd.*$IFACE" >/dev/null 2>&1 && was+=("dhcpcd")
+    local IFS=,
+    [ "${#was[@]}" -gt 0 ] && printf '%s' "${was[*]}" | sed 's/,/, /g'
+    return 0
+}
+s_free() {   # stop what runs on this card, and say what that was
+    local was
+    was="$(runs_on_card)"
     step "free card"
     stop_card
-    if [ "${#was[@]}" -gt 0 ]; then
-        local IFS=,
-        echo "ifdown $WIFI_PROFILE; stopped ${was[*]}" | sed 's/,/, /g'
+    if [ -n "$was" ]; then
+        echo "ifdown $WIFI_PROFILE; stopped $was"
     else
         echo "ifdown $WIFI_PROFILE; nothing else ran on $IFACE"
     fi
@@ -419,15 +426,36 @@ wifiUp() {
     ifup "$WIFI_PROFILE"
 }
 
+# WHAT WAS STOPPED, AND WHAT THE CARD IS NOW (1.14.509): "wlp194s0: left
+# the network" said neither which network nor that the card stayed on.
+s_left() {   # <ssid or nothing> <what ran or nothing>
+    if [ -n "$1" ]; then
+        printf "%s: disconnected from '%s'" "$IFACE" "$1"
+    elif [ -n "$2" ]; then
+        printf '%s: disconnected (not joined to a network yet)' "$IFACE"
+    else
+        printf '%s: was not connected' "$IFACE"
+    fi
+    [ -n "$2" ] && printf ' -- stopped %s' "$2"
+    echo
+}
 wifiDisconnect() {
+    local ssid was
+    ssid="$(cli status 2>/dev/null | sed -n 's/^ssid=//p')"
+    was="$(runs_on_card)"
     stop_card
-    logValid "$IFACE: left the network"
+    logValid "$(s_left "$ssid" "$was")"
+    echo "  the card is still on: wifi connect <ssid> joins again, wifi down switches it off"
 }
 
 wifiDown() {
+    local ssid was
+    ssid="$(cli status 2>/dev/null | sed -n 's/^ssid=//p')"
+    was="$(runs_on_card)"
     stop_card
     ip link set "$IFACE" down 2>/dev/null
-    logValid "$IFACE: down"
+    logValid "$(s_left "$ssid" "$was")"
+    echo "  the card is off: wifi connect <ssid> switches it on and joins"
 }
 
 wifiActive() {

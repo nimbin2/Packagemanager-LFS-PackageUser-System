@@ -1,5 +1,5 @@
 # lfs-pkgusr -- install the package-user toolchain.
-# AI-modified: Claude Opus 5.5 (1.14.483)
+# AI-modified: Claude Opus 5.5 (1.14.511)
 #
 #   make install                    -> /usr
 #   make install PREFIX=/usr/local  -> /usr/local
@@ -99,6 +99,10 @@ install:
 	@# services` then ran three entries while the new one had six, and
 	@# nothing said why.  So record what we shipped: if the installed copy
 	@# still matches the last shipped copy, it is ours to update.
+	@# package-fixes.conf is the TOOLS' file (its header: replaced with
+	@# every release; yours go in machine.conf), like a check script.
+	@# Kept as "yours" without a record, the [mpv] install_after for umpv
+	@# sat in package-fixes.conf.new and mpv was rebuilt without it.
 	@$(MKDIR) $(DESTDIR)/etc/pkgusr/stacks/.shipped
 	@for f in stacks/*; do \
 	    [ -f "$$f" ] || continue; \
@@ -119,6 +123,11 @@ install:
 	        $(INSTALL) -m 755 "$$f" "$$d" && cp -f "$$f" "$$r" \
 	        && rm -f "$$d.new" \
 	        && echo "    $$b (updated -- a check/cfg script is tool code; yours is $$b.bak)"; \
+	    elif [ "$$b" = package-fixes.conf ]; then \
+	        cp -f "$$d" "$$d.bak"; \
+	        $(INSTALL) -m 644 "$$f" "$$d" && cp -f "$$f" "$$r" \
+	        && rm -f "$$d.new" \
+	        && echo "    $$b (updated -- the tools' own fixes; yours go in machine.conf; old one is $$b.bak)"; \
 	    else \
 	        $(INSTALL) -m 644 "$$f" "$$d.new" \
 	        && echo "    $$b -> KEPT YOURS; new version saved as $$d.new"; \

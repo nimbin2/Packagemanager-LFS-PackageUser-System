@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.507)
+# AI-modified: Claude Opus 5.5 (1.14.510)
 # lfs-backup -- back up the configuration files you changed, and put them on
 # another system without overwriting anything there.
 #
@@ -56,6 +56,12 @@
 #     [app]   or [app:NAME]      ~ is EVERY application account's home
 #                                (u_claude, u_browser ...): each gives what
 #                                it has, and gets it back on restore
+#   In [user], an absolute path is the main user's file outside the home
+#   (/srv/git: the dev hubs, pushed to as the main user) -- it comes back
+#   as the new main user's, and so do the directories made for it.
+#   `whole <path>`: each directory the path matches is ONE unit, restored
+#   whole or not at all, like application data (1.3.12) -- for a git
+#   repository a refs/heads/main.new is a branch named "main.new".
 # NAME is what --only/--skip select ("accounts", "ssh", "vim" ...); a section
 # without one is named after its kind.  A directory entry takes every file
 # below it.  A line starting with ! excludes what matches it, anywhere in the
@@ -92,7 +98,7 @@
 # accounts' logins): created 0600, root.
 set -u
 
-VERSION="1.3.11"
+VERSION="1.3.12"
 PROG="lfs-backup"
 CONF="${LFS_BACKUP_CONF:-/etc/pkgusr/backup.conf}"
 # ROOT: the tree to read from (create) and write to (restore).  / on a
@@ -293,6 +299,8 @@ resolve() {
         esac
         [ -n "$scope" ] || { warn "$CONF: '$line' is outside a section"; continue; }
         [ "${ALL_SECTIONS:-0}" = 1 ] || selected "$scope" "$label" || continue
+        local whole=""
+        case "$line" in "whole "*) whole="="; line="$(printf '%s' "${line#whole }" | sed 's/^[[:space:]]*//')" ;; esac
         if [ "$scope" = app ]; then
             resolve_app "$line" "$label"
             continue
@@ -307,6 +315,9 @@ resolve() {
         if [ "$scope" = system ]; then
             case "$line" in /*) ;; *) warn "[system] '$line' is not absolute -- skipped"; continue ;; esac
             pat="$ROOT$line"
+        elif [ "$scope" = user ] && [ "${line#/}" != "$line" ]; then
+            # the main user's file outside the home (1.3.12)
+            pat="$ROOT$line"
         else
             case "$line" in "~/"*) rel="${line#\~/}" ;; *) warn "[$scope] '$line' does not start with ~/ -- skipped"; continue ;; esac
             pat="$ROOT$base/$rel"
@@ -317,10 +328,10 @@ resolve() {
             if [ -d "$f" ]; then
                 # the directory is the unit its files are shown under
                 local du="${f#$ROOT}"
-                [ "$scope" = system ] || du="~/${du#$base/}"
+                case "$du" in "$base"/*) [ "$scope" = system ] || du="~/${du#$base/}" ;; esac
                 while IFS= read -r g; do
                     matched=1
-                    emit "$scope" "$base" "$g" "$label" "" "$du"
+                    emit "$scope" "$base" "$g" "$label" "" "$whole$du"
                 done < <(find -L "$f" -type f 2>/dev/null | sort)
             elif [ -e "$f" ]; then
                 matched=1
@@ -333,7 +344,8 @@ resolve() {
 emit() {   # emit <scope> <home> <path-in-ROOT> <label> [<app> <unit>]
     local scope="$1" base="$2" src="$3" name="${3#$ROOT}" label="$4" app="${5:-}" unit="${6:--}"
     case "$name" in *$'\t'*|*$'\n'*|*' | '*) warn "a tab, newline or ' | ' in '$name' -- skipped"; return ;; esac
-    [ "$scope" = system ] || name="~/${name#$base/}"
+    # under the home: ~/...; a [user] file outside it keeps its path
+    case "$name" in "$base"/*) [ "$scope" = system ] || name="~/${name#$base/}" ;; esac
     local x
     for x in "${EXCLUDES[@]+"${EXCLUDES[@]}"}"; do
         # shellcheck disable=SC2053 -- a pattern, on purpose
@@ -405,7 +417,8 @@ U_CUR=""; U_LAB=""; U_N=0; U_S=0; U_LINES=()
 u_flush() {
     [ -n "$U_CUR" ] || return 0
     if [ "$U_N" -gt "$DIR_LINES" ]; then
-        printf '  %-9s %-48s %d file(s), %s\n' "$U_LAB" "$U_CUR/" "$U_N" "$(human "$U_S")"
+        printf '  %-9s %-48s %d file(s), %s%s\n' "$U_LAB" "${U_CUR#=}/" "$U_N" "$(human "$U_S")" \
+            "$([ "${U_CUR#=}" != "$U_CUR" ] && printf '   (whole)')"
     else
         printf '%s\n' "${U_LINES[@]}"
     fi
@@ -534,7 +547,7 @@ do_show() {
         # a directory of more than dl files: one line (1.3.11)
         function flush(   i) {
             if (cu == "") return
-            if (cn > dl) printf "  %-9s %-48s %d file(s)\n", cl, cu "/", cn
+            if (cn > dl) printf "  %-9s %-48s %d file(s)%s\n", cl, substr(cu, (cu ~ /^=/) ? 2 : 1) "/", cn, (cu ~ /^=/) ? "   (whole)" : ""
             else for (i = 1; i <= cn; i++) print buf[i]
             cu = ""; cn = 0
         }
@@ -649,6 +662,7 @@ do_plan() {
             # application data is not planned file by file: it is one
             # directory per account, restored whole by restore itself
             [ "$scope" = app ] && { napp=$((napp + 1)); continue; }
+            [ "${unit#=}" != "$unit" ] && { napp=$((napp + 1)); continue; }   # a whole unit
             t="$(target_for "$scope" "$name")"
             if [ -z "$t" ]; then state="no-home"; act=skip
             elif [ "$scope" = system ] && [ ! -d "$(dirname "$t")" ] && ! own_tree "${t#$ROOT}"; then state="no-dir"; act=restore
@@ -668,7 +682,7 @@ do_plan() {
         done < "$tmp/manifest"
     } > "$out"
     note "wrote $out: $n file(s), $k set to restore (identical ones are set to skip)"
-    [ "$napp" -gt 0 ] && note "not in it: $napp file(s) of application accounts -- restore takes them per account (--only/--skip pick the section)"
+    [ "$napp" -gt 0 ] && note "not in it: $napp file(s) of application accounts and whole directories -- restore takes each whole (--only/--skip pick the section)"
     note "   edit it, then:  $PROG restore $a --plan $out"
 }
 
@@ -733,10 +747,32 @@ do_restore() {
         fi
     done < "$tmp/manifest"
 
+    # WHOLE DIRECTORIES (1.3.12), the same rule: one this system has used --
+    # a file there that differs -- is left alone, all of it.
+    local -A wh_state=() wh_files=() wh_diff=()
+    local wh_units=()
+    while IFS=$'\t' read -r scope name mode owner group link label unit; do
+        case "$scope" in user|root|system) ;; *) continue ;; esac
+        [ "${unit#=}" != "${unit:-}" ] || continue
+        selected "$scope" "${label:-$scope}" || continue
+        [ -n "${wh_state[$unit]+x}" ] || { wh_units+=("$unit"); wh_state[$unit]=new; }
+        wh_files[$unit]=$(( ${wh_files[$unit]:-0} + 1 ))
+        target="$(target_for "$scope" "$name")"
+        [ -n "$target" ] || continue
+        if [ -e "$target" ] && ! cmp -s "$tmp/files/$scope/${name#\~/}" "$target"; then
+            wh_state[$unit]=used; wh_diff[$unit]=$(( ${wh_diff[$unit]:-0} + 1 ))
+        fi
+    done < "$tmp/manifest"
+
     while IFS=$'\t' read -r scope name mode owner group link label unit; do
         case "$scope" in ''|\#*) continue ;; esac
         label="${label:-$scope}"
         selected "$scope" "$label" || { unselected=$((unselected + 1)); continue; }
+        local whole_unit=0
+        if [ "${unit#=}" != "${unit:-}" ] && [ "$scope" != app ]; then
+            [ "${wh_state[$unit]}" = used ] && continue
+            whole_unit=1
+        fi
         if [ "$scope" = app ]; then
             a0="${name#\~}"; a0="${a0%%/*}"
             acct="$APFX$(app_map "$a0")"
@@ -763,7 +799,7 @@ do_restore() {
         rel="${name#\~/}"
         case "$scope" in user|root|system) ;; *) skipped+=("$name (unknown scope $scope)"); continue ;; esac
         planned="$name"
-        if [ -n "$PLAN" ]; then
+        if [ -n "$PLAN" ] && [ "$whole_unit" = 0 ]; then
             local line
             line="$(printf '%s\n' "$PLAN_MAP" | awk -F'\t' -v n="$scope:$name" '$1 == n { print; exit }')"
             if [ -z "$line" ]; then unplanned=$((unplanned + 1)); continue; fi
@@ -848,6 +884,11 @@ do_restore() {
                 for d in "${missing_dirs[@]}"; do
                     mkdir "$d" || { warn "cannot create $d"; continue 2; }
                     case "$d" in "$ROOT$uhome"/*) [ -n "$uhome" ] && chown "$(uid_of "$new_main"):$(gid_of "$new_main")" "$d" 2>/dev/null ;; esac
+                    # a [user] file outside the home: its directories are the user's too
+                    if [ "$scope" = user ] && [ "${name#/}" != "$name" ] && [ -n "$new_main" ]; then
+                        chown "$(uid_of "$new_main"):$(gid_of "$new_main")" "$d" 2>/dev/null
+                        chmod 755 "$d" 2>/dev/null
+                    fi
                 done
             fi
             install -m "$mode" -o "$(uid_of "$o")" -g "$(gid_of "$g")" "$src" "$dest" \
@@ -878,7 +919,7 @@ do_restore() {
     for ci in "${!created[@]}" end; do
         if [ "$ci" = end ] || [ "${created_u[$ci]}" != "$cu" ] || [ "$cu" = - ]; then
             if [ -n "$cu" ] && [ "$cu" != - ] && [ "$cn" -gt "$DIR_LINES" ]; then
-                say "    $cu/  ($cn files)"
+                say "    ${cu#=}/  ($cn files)"
             else
                 for x in ${cl[@]+"${cl[@]}"}; do say "$x"; done
             fi
@@ -923,6 +964,14 @@ do_restore() {
         [ "$nused" -gt 0 ] && say "    to take the backup's: close the program, move its directory away (mv DIR DIR.old)," \
                               && say "    then restore again"
     fi
+    local wu nwu=0
+    for wu in ${wh_units[@]+"${wh_units[@]}"}; do
+        [ "${wh_state[$wu]}" = used ] || continue
+        [ "$nwu" = 0 ] && say "whole directories this system has used -- left alone:"
+        nwu=$((nwu + 1))
+        say "    ${wu#=}/: IN USE HERE (${wh_diff[$wu]} of ${wh_files[$wu]} file(s) differ)"
+    done
+    [ "$nwu" -gt 0 ] && say "    to take the backup's: move it away (mv DIR DIR.old), then restore again"
     [ "$unselected" -gt 0 ] && say "not selected (--only/--skip): $unselected"
     [ "$planskip" -gt 0 ] && say "skip in the plan: $planskip"
     [ "$unplanned" -gt 0 ] && say "not in the plan: $unplanned  (left alone)"

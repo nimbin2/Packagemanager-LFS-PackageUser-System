@@ -27,7 +27,7 @@ copy that stopped at 1.14.320).
 
     make check
 
-In the sandbox it reads 863 PASS / 0 FAIL (1.14.507).  On the machine the
+In the sandbox it reads 868 PASS / 0 FAIL (1.14.511).  On the machine the
 blocks that need a package-user system have something to test against;
 whatever fails there is a real list worth reading.  A selection
 (`--only N`, `--from N`) can cut a here-document and report failures a full

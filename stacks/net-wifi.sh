@@ -1,10 +1,20 @@
 #!/bin/bash
 # net-wifi.sh -- REPORT what is still missing to bring a wireless link up.
-# AI-modified: Claude Opus 5.5 (1.14.503)
+# AI-modified: Claude Opus 5.5 (1.14.508)
 # Builds nothing, and writes nothing unless net-wifi.conf asks for it
 # (WRITE=yes, COPY_WPA=yes, USB_RENAME=yes, DISABLE_MISSING=yes -- all off
 # by default).  Every line names a file or a binary and says whether it is
 # there.
+#
+# EXCEPT THREE REPAIRS, MADE WHATEVER WRITE SAYS (1.14.508).  Each one is a
+# FAIL at every boot, and none touches a file of yours:
+#   - the group a wpa config of yours names for its control socket
+#     ("CTRL: Invalid group 'wpa_supplicant'": nothing starts without it)
+#   - ifconfig.*.bak-* moved out of /etc/sysconfig (an older net-wifi's
+#     backups; the network script brings them up like any profile)
+#   - a profile THIS script wrote, for a card a profile of yours brings up
+# As todos behind a check the stack had cached as done, they were shown
+# once and never again -- and the new system booted with all three.
 #
 # This exists because "wifi does not come up" has five separate causes on a
 # SysV system and the error from `ifup` names at most one of them: no DHCP
@@ -252,9 +262,9 @@ _BAKDIR="$SYSCONF/.net-wifi-backup"
 _backup() { install -d -m 700 "$_BAKDIR" && cp -p "$1" "$_BAKDIR/$(basename "$1").$(date +%Y%m%d-%H%M%S)"; }
 for _b in "$SYSCONF"/ifconfig.*.bak-*; do
     [ -f "$_b" ] || continue
-    if [ "$WRITE" = yes ]; then
-        install -d -m 700 "$_BAKDIR" && mv "$_b" "$_BAKDIR/" \
-            && did "moved $(basename "$_b") to $_BAKDIR -- at boot it was a profile like any other"
+    # a repair: whatever WRITE says (1.14.508)
+    if install -d -m 700 "$_BAKDIR" 2>/dev/null && mv "$_b" "$_BAKDIR/" 2>/dev/null; then
+        did "moved $(basename "$_b") to $_BAKDIR -- at boot it was a profile like any other"
     else
         todo "$_b: the network script brings it up at boot like any ifconfig.* -- move it out of $SYSCONF"
     fi
@@ -267,16 +277,31 @@ for i in $ifaces; do
         # YOUR PROFILE BRINGS THIS CARD UP; one of ours beside it brings it
         # up a second time at boot, without a config
         if [ -f "$f" ] && grep -qF "$MARKER" "$f" 2>/dev/null; then
-            if [ "$WRITE" = yes ]; then
-                install -d -m 700 "$_BAKDIR" \
-                    && mv "$f" "$_BAKDIR/$(basename "$f").$(date +%Y%m%d-%H%M%S)" \
-                    && did "retired $f (written here): your ifconfig.${_mine%% *} brings up $i already"
+            # a repair: whatever WRITE says (1.14.508)
+            if install -d -m 700 "$_BAKDIR" 2>/dev/null \
+               && mv "$f" "$_BAKDIR/$(basename "$f").$(date +%Y%m%d-%H%M%S)" 2>/dev/null; then
+                did "retired $f (written here): your ifconfig.${_mine%% *} brings up $i already"
             else
                 todo "$f (written here) and your ifconfig.${_mine%% *} both bring up $i -- delete $f"
             fi
         fi
         note "$i is brought up by your profile(s): $_mine"
+        # THE PROFILE THAT HAS ITS CONFIG is the one checked below; with
+        # two of yours for one card, each starts a wpa_supplicant at boot,
+        # and one without a config is a FAIL every time (1.14.508).
         _prof="${_mine%% *}"
+        for _mp in $_mine; do
+            [ -r "$(_wpa_conf_for "$_mp" "$i")" ] && { _prof="$_mp"; break; }
+        done
+        for _mp in $_mine; do
+            [ "$_mp" = "$_prof" ] && continue
+            grep -qE '^[[:space:]]*ONBOOT=.?yes' "$SYSCONF/ifconfig.$_mp" 2>/dev/null || continue
+            grep -qE '^[[:space:]]*SERVICE=.?wpa' "$SYSCONF/ifconfig.$_mp" 2>/dev/null || continue
+            [ -r "$(_wpa_conf_for "$_mp" "$i")" ] && continue
+            todo "ifconfig.$_mp brings up $i too, and $(_wpa_conf_for "$_mp" "$i") does not exist --"
+            note "   a FAIL at every boot (ifconfig.$_prof does it).  One profile per card:"
+            note "     install -d -m 700 $_BAKDIR && mv $SYSCONF/ifconfig.$_mp $_BAKDIR/"
+        done
         f="$SYSCONF/ifconfig.$_prof"
     fi
     # WHICH INTERFACE WINS.  The first PREFER pattern that matches something
@@ -522,7 +547,8 @@ else
         if [ -n "$_g" ] && ! getent group "$_g" >/dev/null 2>&1; then
             case " ${_groups_made:-} " in
                 *" $_g "*) ;;
-                *) if [ "$WRITE" = yes ] && groupadd -r "$_g" 2>/dev/null; then
+                # a repair: whatever WRITE says (1.14.508)
+                *) if groupadd -r "$_g" 2>/dev/null; then
                        did "made the group $_g: $(basename "$c") gives wpa_supplicant's control socket to it"
                        note "   (wpa_supplicant would not start without it; wpa_cli for you:  usermod -a -G $_g <you>)"
                        _groups_made="${_groups_made:-} $_g"

@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.507)
+# AI-modified: Claude Opus 5.5 (1.14.511)
 # End-to-end test for lfs crosschain script generation.
 #
 # Builds a REAL (tiny) package through a REAL generated script: unpack from a
@@ -28325,13 +28325,14 @@ printf '%s\n' "$_o2" | grep -q 'names wlan0, which this kernel does not have' &&
 grep -qx 'groupadd -r wpa_t502' "$_W2/calls" 2>/dev/null || _p="$_p;the control socket's group was not made"
 printf '%s\n' "$_o2" | grep -q 'wifi0.conf has no psk' && _p="$_p;an EAP (eduroam) config is called nothing to join with"
 printf '%s\n' "$_o2" | grep -q "ONBOOT=.*no.*ifconfig.wlan0" || _p="$_p;it does not say how to keep your profile off at boot"
-# without WRITE: said, not done
+# without WRITE: the three boot repairs are made all the same (1.14.508) --
+# as todos behind a cached check they were never seen again
 _nwsetup; printf 'WRITE=no\n' > "$_W2/conf"
 _o3="$(_nwr2)"
-[ -e "$_W2/sysconf/ifconfig.wlp194s0" ] || _p="$_p;WRITE=no removed a file"
-[ -e "$_W2/calls" ] && _p="$_p;WRITE=no made a group"
-printf '%s\n' "$_o3" | grep -q "both bring up wlp194s0" && printf '%s\n' "$_o3" | grep -q "groupadd -r wpa_t502" \
-    || _p="$_p;WRITE=no does not say what is wrong"
+[ -e "$_W2/sysconf/ifconfig.wlp194s0" ] && _p="$_p;WRITE=no leaves this script's duplicate profile at boot"
+grep -qx 'groupadd -r wpa_t502' "$_W2/calls" 2>/dev/null || _p="$_p;WRITE=no does not make the control socket's group"
+[ -e "$_W2/sysconf/ifconfig.wlp194s0.bak-20260101-000000" ] && _p="$_p;WRITE=no leaves a backup where the boot brings it up"
+grep -qx 'ONBOOT="yes"' "$_W2/sysconf/ifconfig.wlan0" || _p="$_p;WRITE=no edited the user's own profile"
 rm -rf "$_W2"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
@@ -28698,6 +28699,259 @@ if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
     ok "merge keeps this system's / and swap in fstab; big directories are one line; wifi list shows networks only"
+fi
+
+# ---- the second boot of the new system, read back  (1.14.508) -------------- #
+#     Starting wpa_supplicant on the wlp194s0 interface... CTRL: Invalid group
+#     'wpa_supplicant' ... FAIL
+#     wpa_supplicant configuration file .../wpa_supplicant-wlp194s0.conf not present FAIL
+#     wpa_supplicant configuration file .../wpa_supplicant-bak-20261202-140732.conf not present FAIL
+# net-wifi knew all three -- as todos (WRITE=no), behind a check the stack
+# had cached as done, so they were never shown again.  Repairs now, and a
+# changed check script runs again.
+_p=""
+_nw8="$(dirname "$LFS_TOOL")/stacks/net-wifi.sh"
+_W8="$T/nw508"; rm -rf "$_W8"
+mkdir -p "$_W8/sys/wlp194s0/wireless" "$_W8/sysconf/wpa_supplicant" "$_W8/svc" "$_W8/udev" "$_W8/bin"
+printf '#!/bin/bash\n. $IFCONFIG\nCFGFILE=/etc/sysconfig/wpa_supplicant-${IFCONFIG##*.}.conf\nif [ -n "${WPA_SERVICE}" ]; then :; fi\n' > "$_W8/svc/wpa"
+printf '#!/bin/bash\n' > "$_W8/svc/dhcpcd"; chmod +x "$_W8/svc/wpa" "$_W8/svc/dhcpcd"
+printf 'ONBOOT="yes"\nIFACE="wlp194s0"\nSERVICE="wpa"\nWPA_SERVICE="dhcpcd"\nDHCP_START="-b"\n' > "$_W8/sysconf/ifconfig.wlan0"
+printf 'ONBOOT="yes"\nIFACE="wlp194s0"\nSERVICE="wpa"\nWPA_SERVICE="dhcpcd"\nDHCP_START="-b"\n' > "$_W8/sysconf/ifconfig.wlp194s0"
+printf 'ONBOOT="yes"\nIFACE="wlp194s0"\nSERVICE="wpa"\n' > "$_W8/sysconf/ifconfig.wlp194s0.bak-20261202-140732"
+printf 'ctrl_interface=DIR=/var/run/wpa_supplicant GROUP=wpa_t508\nnetwork={\n ssid="h"\n psk="x"\n}\n' > "$_W8/sysconf/wpa_supplicant-wlan0.conf"
+chmod 600 "$_W8/sysconf/wpa_supplicant-wlan0.conf"
+printf '#!/bin/sh\necho "groupadd $*" >> "%s/calls"\n' "$_W8" > "$_W8/bin/groupadd"; chmod +x "$_W8/bin/groupadd"
+printf 'WRITE=no\n' > "$_W8/conf"
+_o8="$(PATH="$_W8/bin:$PATH" NET_WIFI_CONF="$_W8/conf" NET_WIFI_SYSCONF="$_W8/sysconf" NET_WIFI_SYSFS="$_W8/sys" \
+       NET_WIFI_UDEVDIR="$_W8/udev" NET_WIFI_SVCDIR="$_W8/svc" bash "$_nw8" 2>&1)"
+# (its exit status is the machine's: no wpa_supplicant or dhcpcd here is a !! line)
+grep -qx 'groupadd -r wpa_t508' "$_W8/calls" 2>/dev/null || _p="$_p;the group of the user's config is not made with WRITE=no"
+[ -e "$_W8/sysconf/ifconfig.wlp194s0.bak-20261202-140732" ] && _p="$_p;the old backup is still a profile at boot"
+ls "$_W8/sysconf/.net-wifi-backup/" 2>/dev/null | grep -q 'bak-20261202-140732' || _p="$_p;the old backup is not kept aside"
+# a second profile of the USER's (no marker): named with the command, not moved
+[ -e "$_W8/sysconf/ifconfig.wlp194s0" ] || _p="$_p;a profile of the user's was moved"
+printf '%s\n' "$_o8" | grep -q 'ifconfig.wlp194s0 brings up wlp194s0 too, and .*wpa_supplicant-wlp194s0.conf does not exist' \
+    && printf '%s\n' "$_o8" | grep -q "mv $_W8/sysconf/ifconfig.wlp194s0 " \
+    || _p="$_p;a second profile without a config is not reported: $(printf '%s\n' "$_o8" | grep -i 'wlp194s0' | tr '\n' '|')"
+printf '%s\n' "$_o8" | grep -q "wpa config $_W8/sysconf/wpa_supplicant-wlan0.conf" \
+    || _p="$_p;the profile WITH a config is not the one checked"
+rm -rf "$_W8"
+# a check whose script changed runs again (cfg did since 1.14.462)
+_cs="$T/chksum"; rm -rf "$_cs"; mkdir -p "$_cs/st"
+printf '#!/bin/bash\necho v1 >> %s/log\n' "$_cs" > "$_cs/ccheck.sh"; chmod +x "$_cs/ccheck.sh"
+printf 'check  ccheck\n' > "$_cs/cs.stack"
+_kgt8="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_csrun8() { ( cd "$_cs" && LFS_PKGUSR_DIR="$_cs/st" PATH="$_kgt8:$PATH" timeout 120 \
+              python3 "$_kgt8/packagemanager" stack "$_cs/cs.stack" --run --yes >/dev/null 2>&1 ); }
+if [ "$(id -u)" = 0 ]; then
+    _csrun8; _csrun8
+    [ "$(grep -c . "$_cs/log" 2>/dev/null)" = 1 ] || _p="$_p;an unchanged check runs again"
+    printf '#!/bin/bash\necho v2 >> %s/log\n' "$_cs" > "$_cs/ccheck.sh"; _csrun8
+    [ "$(grep -c . "$_cs/log" 2>/dev/null)" = 2 ] || _p="$_p;a check whose script changed is not run again"
+    _csrun8
+    [ "$(grep -c . "$_cs/log" 2>/dev/null)" = 2 ] || _p="$_p;the check's re-run is not recorded"
+fi
+rm -rf "$_cs"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "net-wifi repairs the boot (group, backups, its own duplicate) whatever WRITE says; a changed check runs again"
+fi
+
+# ---- wifi disconnect says what it did  (1.14.509) --------------------------- #
+#     root ~ # wifi disconnect
+#     wlp194s0: left the network
+# "dont realy understand that message" -- which network, what was stopped,
+# and is the card still on?
+_p=""
+_wf9="$(dirname "$LFS_TOOL")/stacks/mytools/wifi"
+_X="$T/wifi509"; rm -rf "$_X"; mkdir -p "$_X/sys/wlp194s0/wireless" "$_X/run" "$_X/bin"
+_stub() { printf '#!/bin/bash\n%s\n' "$2" > "$_X/bin/$1"; chmod +x "$_X/bin/$1"; }
+_stub id      'echo 0'
+_stub sleep   'exit 0'
+_stub ifdown  'exit 0'
+# (kill is bash's own; the stop is seen through pkill -9, which stop_card runs after it)
+_stub pkill   'rm -f "'"$_X"'/wpa"'
+_stub pgrep   'case "$*" in *wpa_supplicant*) [ -e "'"$_X"'/wpa" ] && echo 4194399 || exit 1 ;; *dhcpcd*) [ -e "'"$_X"'/dh" ] || exit 1 ;; esac'
+_stub dhcpcd  'case "$*" in *-k*) rm -f "'"$_X"'/dh" ;; esac'
+_stub wpa_cli 'case "$*" in *status) [ -e "'"$_X"'/wpa" ] && printf "ssid=HN1X\nwpa_state=COMPLETED\n" ;; esac; exit 0'
+_stub ip      'echo "ip $*" >> "'"$_X"'/calls"'
+_w9() { PATH="$_X/bin:$PATH" WIFI_SYSFS="$_X/sys" WIFI_RUN="$_X/run" bash "$_wf9" "$@" 2>&1 </dev/null; }
+touch "$_X/wpa" "$_X/dh"
+_c="$(_w9 disconnect)"
+printf '%s\n' "$_c" | grep -q "wlp194s0: disconnected from 'HN1X' -- stopped wpa_supplicant (pid 4194399), dhcpcd" \
+    && printf '%s\n' "$_c" | grep -q 'the card is still on' \
+    || _p="$_p;disconnect does not say which network and what it stopped: $(printf '%s' "$_c" | tr '\n' '|')"
+_c="$(_w9 disconnect)"
+printf '%s\n' "$_c" | grep -q 'wlp194s0: was not connected$' || _p="$_p;a second disconnect does not say there was nothing: $(printf '%s' "$_c" | tr '\n' '|')"
+touch "$_X/wpa" "$_X/dh"
+_c="$(_w9 down)"
+printf '%s\n' "$_c" | grep -q "disconnected from 'HN1X'" && printf '%s\n' "$_c" | grep -q 'the card is off' \
+    && grep -q 'ip link set wlp194s0 down' "$_X/calls" \
+    || _p="$_p;down does not say it switched the card off: $(printf '%s' "$_c" | tr '\n' '|')"
+rm -rf "$_X"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "wifi disconnect and down say which network, what they stopped, and whether the card is on"
+fi
+
+# ---- the dev projects come along to a new system  (1.14.510) --------------- #
+# "the backup mechanism dose not somehow keep track of my dev packages":
+# `packagemanager dev` listed six on the old system and "none yet" on the
+# new one.  lfs-backup carries dev-sources.conf and the hubs (each whole --
+# refs/heads/main.new would be a branch), as the main user's; `dev --setup`
+# makes each project work here (trust, permissions, a missing checkout).
+_p=""
+_bk="$(dirname "$LFS_TOOL")/lfs-backup"
+if [ -f "$_bk" ] && [ "$(id -u)" = 0 ]; then
+    _B="$T/bk510"; rm -rf "$_B"
+    for _t in old new; do
+        mkdir -p "$_B/$_t/etc/pkgusr" "$_B/$_t/home/bob" "$_B/$_t/root" "$_B/$_t/srv"
+        printf 'root:x:0:0::/root:/bin/bash\nbob:x:1700:1700::/home/bob:/bin/bash\n' > "$_B/$_t/etc/passwd"
+        printf 'root:x:0:\nbob:x:1700:\n' > "$_B/$_t/etc/group"
+        printf 'main_user=bob\n' > "$_B/$_t/etc/pkgusr/packagemanager.conf"
+    done
+    printf 'p_swas   /srv/git/SwAS.git   <-  /home/bob/Git/SwAS\n' > "$_B/old/etc/pkgusr/dev-sources.conf"
+    for _r in SwAS SwBr; do
+        _g="$_B/old/srv/git/$_r.git"; mkdir -p "$_g/refs/heads" "$_g/objects/ab"
+        echo 'ref: refs/heads/main' > "$_g/HEAD"; echo "c0ffee-$_r" > "$_g/refs/heads/main"
+        echo "[core]" > "$_g/config"; echo obj > "$_g/objects/ab/cdef"
+    done
+    chown -R 1700:1700 "$_B/old/srv/git"; chmod 755 "$_B/old/srv/git"
+    # the new system has used SwBr already: its main moved on
+    mkdir -p "$_B/new/srv/git/SwBr.git/refs/heads"; echo "beef-new" > "$_B/new/srv/git/SwBr.git/refs/heads/main"
+    sed -n '/^\[system:dev\]/,/^whole /p' "$(dirname "$LFS_TOOL")/backup.conf" > "$_B/conf"
+    grep -qx '/etc/pkgusr/dev-sources.conf' "$_B/conf" && grep -qx 'whole /srv/git/\*.git' "$_B/conf" \
+        || _p="$_p;backup.conf does not carry the dev sources and the hubs: $(tr '\n' '|' < "$_B/conf")"
+    LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/old" bash "$_bk" create --run "$_B/d.tgz" >/dev/null 2>&1 \
+        || _p="$_p;create failed"
+    tar -tzf "$_B/d.tgz" | grep -q 'files/user/srv/git/SwAS.git/refs/heads/main' || _p="$_p;a hub is not in the archive"
+    _r="$(LFS_BACKUP_ROOT="$_B/new" bash "$_bk" restore "$_B/d.tgz" --run 2>&1)"
+    [ -f "$_B/new/etc/pkgusr/dev-sources.conf" ] && [ "$(stat -c %u "$_B/new/etc/pkgusr/dev-sources.conf")" = 0 ] \
+        || _p="$_p;dev-sources.conf is not restored as root's"
+    grep -qx 'c0ffee-SwAS' "$_B/new/srv/git/SwAS.git/refs/heads/main" 2>/dev/null || _p="$_p;the hub SwAS is not restored"
+    # (/srv/git is there already: the new system used SwBr; SwAS.git is made)
+    [ "$(stat -c %u:%a "$_B/new/srv/git/SwAS.git/refs" 2>/dev/null)" = 1700:755 ] \
+        && [ "$(stat -c %u "$_B/new/srv/git/SwAS.git/HEAD" 2>/dev/null)" = 1700 ] \
+        || _p="$_p;the hub is not the main user's (git push local as him): $(stat -c %U:%a "$_B/new/srv/git/SwAS.git/refs" 2>&1)"
+    grep -qx 'beef-new' "$_B/new/srv/git/SwBr.git/refs/heads/main" && [ ! -e "$_B/new/srv/git/SwBr.git/HEAD" ] \
+        && ! ls "$_B/new/srv/git/SwBr.git/refs/heads/" | grep -q '\.new' \
+        || _p="$_p;a hub used here was mixed with the backup's"
+    printf '%s\n' "$_r" | grep -q '/srv/git/SwBr.git/: IN USE HERE' || _p="$_p;the hub left alone is not named: $(printf '%s' "$_r" | tr '\n' '|')"
+    rm -rf "$_B"
+fi
+# dev --setup: a missing checkout cloned from its hub, then --hub per project
+_ds="$T/dev510"; rm -rf "$_ds"; mkdir -p "$_ds/git/SwAS.git/refs" "$_ds/home/Git/SwOv/.git"
+echo 'ref: refs/heads/main' > "$_ds/git/SwAS.git/HEAD"
+{ printf 'p_swas  %s/git/SwAS.git  <-  %s/home/Git/SwAS\n' "$_ds" "$_ds"
+  printf 'p_swov  %s/git/SwOv.git  <-  %s/home/Git/SwOv\n' "$_ds" "$_ds"
+  printf 'p_odd   %s/git/Other.git  <-  %s/home/Git/Odd\n' "$_ds" "$_ds"; } > "$_ds/dev.conf"
+_do="$(PM_DEV_SOURCES="$_ds/dev.conf" PM_DEV_HUB="$_ds/git" PKGUSR_CONFIG=/dev/null \
+       python3 - "$(dirname "$LFS_TOOL")/packagemanager" 2>&1 <<'PYDS'
+import sys, types, argparse
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+log = []
+class R:
+    returncode = 0; stdout = ""; stderr = ""
+m.subprocess.run = lambda c, *a, **k: log.append(" ".join(c)) or R()
+m.pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_name="bob")
+m.pkgusr_prefix = lambda: "p_"
+real = m.cmd_dev
+m.cmd_dev = lambda a: log.append("HUB %s %s" % (a.name, a.hub)) or 0 if not getattr(a, "setup", False) else real(a)
+m.printInfo = m.printError = m.printSuccess = lambda s, *a, **k: log.append(str(s))
+rc = real(argparse.Namespace(name=None, path=None, off=False, hub=None, run=True, setup=True))
+print("RC", rc)
+print("\n".join(log))
+PYDS
+)"
+printf '%s\n' "$_do" | grep -q "git clone -q -o local $_ds/git/SwAS.git $_ds/home/Git/SwAS" \
+    || _p="$_p;dev --setup does not clone a missing checkout from its hub: $(printf '%s' "$_do" | tr '\n' '|')"
+printf '%s\n' "$_do" | grep -q "^HUB swas $_ds/home/Git/SwAS$" && printf '%s\n' "$_do" | grep -q "^HUB swov $_ds/home/Git/SwOv$" \
+    || _p="$_p;dev --setup does not run --hub for each project"
+printf '%s\n' "$_do" | grep -q 'Other.git is not .*/<checkout name>.git' && ! printf '%s\n' "$_do" | grep -q '^HUB odd' \
+    && printf '%s\n' "$_do" | grep -q '^RC 1' \
+    || _p="$_p;a hub that does not follow --hub's naming is set up anyway"
+rm -rf "$_ds"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "lfs-backup carries dev-sources.conf and the hubs (whole, the main user's); dev --setup sets each up"
+fi
+
+# ---- umpv alongside mpv: install_after  (1.14.510) -------------------------- #
+# "also we miss to install umpv alongside mpv".  It is TOOLS/umpv in mpv's
+# source; the install copies only mpv.  package-fixes.conf [mpv]
+# install_after puts it in, at the end of install_pkg, from the source top.
+_p=""
+grep -A8 '^\[mpv\]' "$(dirname "$LFS_TOOL")/stacks/package-fixes.conf" | grep -q '^install_after = install -vm755 TOOLS/umpv /usr/bin/umpv$' \
+    || _p="$_p;package-fixes.conf does not install umpv with mpv"
+_ia="$T/ia510"; rm -rf "$_ia"; mkdir -p "$_ia/src/TOOLS" "$_ia/src/build" "$_ia/bin"
+printf '#!/usr/bin/env python3\n' > "$_ia/src/TOOLS/umpv"
+printf '%s\n' '#!/bin/bash' 'name=mpvx' 'build_pkg() {' 'meson setup ..' '}' '' \
+    'install_pkg() {' 'ninja install' '}' '' '. "${PKGUSR_LIB:-lfs-phases}" && pkgusr_run "$@"' > "$_ia/install_mpvx"
+printf '[mpvx]\ninstall_after = install -m755 TOOLS/umpv %s/bin/umpv\n' "$_ia" > "$_ia/fixes.conf"
+_iarun() { PM_PACKAGE_FIXES="$_ia/fixes.conf" PM_MACHINE_CONF=/dev/null PKGUSR_CONFIG=/dev/null \
+           python3 - "$(dirname "$LFS_TOOL")/packagemanager" "$_ia/install_mpvx" >/dev/null 2>&1 <<'PYIA'
+import sys, types
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+m._apply_machine_opts_inner("mpvx", sys.argv[2])
+PYIA
+}
+_iarun; _iarun
+[ "$(grep -c '^# install_after \[mpvx\]' "$_ia/install_mpvx")" = 1 ] || _p="$_p;install_after is added twice, or not at all: $(tr '\n' '|' < "$_ia/install_mpvx")"
+# inside install_pkg, after the book's own install, and the function still closes
+awk '/^install_pkg\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$_ia/install_mpvx" | tr '\n' '|' \
+    | grep -q '^install_pkg() {|ninja install|# install_after \[mpvx\][^|]*|( _pp_enter_source || exit 1|install -m755 TOOLS/umpv .*/bin/umpv || exit 1|)|}|$' \
+    || _p="$_p;install_after is not at the end of install_pkg: $(tr '\n' '|' < "$_ia/install_mpvx")"
+bash -n "$_ia/install_mpvx" || _p="$_p;the script no longer parses"
+# it runs from the top of the source, and a failure fails the install
+_r="$( cd "$_ia/src/build" && eval "$(sed -n '/^install_pkg() {/,/^}/p' "$_ia/install_mpvx")"
+       ninja() { :; }; _pp_enter_source() { cd "$_ia/src"; }
+       install_pkg && echo INSTALLED; rm -f "$_ia/src/TOOLS/umpv"; install_pkg 2>/dev/null || echo FAILED )"
+[ -x "$_ia/bin/umpv" ] && printf '%s' "$_r" | grep -q INSTALLED && printf '%s' "$_r" | grep -q FAILED \
+    || _p="$_p;install_after does not run from the source top, or a failure passes: $_r"
+# a changed value replaces the block
+printf '[mpvx]\ninstall_after = true\n' > "$_ia/fixes.conf"; _iarun
+grep -q 'TOOLS/umpv' "$_ia/install_mpvx" && _p="$_p;a changed install_after keeps the old command"
+grep -qx 'true || exit 1' "$_ia/install_mpvx" || _p="$_p;a changed install_after is not written"
+rm -rf "$_ia"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "umpv is installed with mpv: install_after runs at the end of the install, from the source top"
+fi
+
+# ---- package-fixes.conf is the tools' file  (1.14.511) ---------------------- #
+# `packagemanager update mpv --reinstall --run` rebuilt mpv without umpv: the
+# booted system's package-fixes.conf came from `lfs run` (no .shipped
+# record), so `make install` took it for the user's, kept it, and left the
+# [mpv] install_after in package-fixes.conf.new.
+_p=""
+_mf="$T/mkfix511"; rm -rf "$_mf"
+( cd "$(dirname "$LFS_TOOL")" && make install DESTDIR="$_mf" ) >/dev/null 2>&1
+_pf="$_mf/etc/pkgusr/stacks/package-fixes.conf"
+if [ -f "$_pf" ]; then
+    printf '# an older release\n[cairo]\nc_args = -DHAVE_CTIME_R\n' > "$_pf"
+    rm -f "$_mf/etc/pkgusr/stacks/.shipped/package-fixes.conf"
+    printf '\n# MY MACHINE\n' >> "$_mf/etc/pkgusr/stacks/machine.conf"
+    rm -f "$_mf/etc/pkgusr/stacks/.shipped/machine.conf"
+    _o="$( cd "$(dirname "$LFS_TOOL")" && make install DESTDIR="$_mf" 2>&1 )"
+    grep -q 'TOOLS/umpv' "$_pf" || _p="$_p;package-fixes.conf without a record is kept as the user's"
+    grep -q '^# an older release$' "$_pf.bak" 2>/dev/null || _p="$_p;the old package-fixes.conf is not kept as .bak"
+    [ ! -e "$_pf.new" ] || _p="$_p;a package-fixes.conf.new is still written"
+    grep -q '^# MY MACHINE$' "$_mf/etc/pkgusr/stacks/machine.conf" \
+        || _p="$_p;machine.conf -- the user's -- was replaced too"
+    printf '%s\n' "$_o" | grep -q 'package-fixes.conf (updated -- the tools' \
+        || _p="$_p;make install does not say it replaced package-fixes.conf"
+else
+    _p="$_p;make install placed no package-fixes.conf"
+fi
+rm -rf "$_mf"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "make install replaces package-fixes.conf (the tools' fixes), keeps machine.conf (yours)"
 fi
 
 # ---- late-deps in the table every list uses  (1.14.494) ------------------- #

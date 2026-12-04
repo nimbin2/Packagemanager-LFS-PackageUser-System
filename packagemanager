@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.507)
+# AI-modified: Claude Opus 5.5 (1.14.511)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -189,7 +189,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.507"
+TOOL_VERSION = "1.14.511"
 
 
 def _build_id():
@@ -2909,7 +2909,7 @@ def _warn_unknown_meson_opts(anchor, opts):
     # `expect`/`book` steer the install, __NAME__ fills a placeholder.  The
     # build never sees them -- warning "'needs' is not an option of this
     # package" on every mesa build was noise about our own file.
-    ours = {"needs", "expect", "book"}
+    ours = {"needs", "expect", "book", "install_after"}
     bad = {k: v for k, v in opts.items()
            if k not in known and k not in builtin and k not in ours
            and not re.fullmatch(r"__[A-Z][A-Z0-9_]*__", k)}
@@ -3028,6 +3028,36 @@ def _apply_machine_opts_inner(anchor, script_path):
                 f.write(body)
             printInfo("  machine.conf [%s]: %s" % (anchor, ", ".join(
                 "%s=%s" % kv for kv in _ph.items())))
+        if not opts:
+            return
+    # MORE TO INSTALL THAN THE BOOK DOES (1.14.510).  mpv's source has
+    # TOOLS/umpv -- one player for everything opened, a second file joins
+    # the running one's playlist -- and neither the book nor mpv's install
+    # copies it.  `install_after` lines run at the end of install_pkg, from
+    # the top of the unpacked source, one command per line; a failing one
+    # fails the install.  Replaced, not added again, when the value changes.
+    _ia = opts.pop("install_after", None)
+    if _ia is not None:
+        _cmds = [c.strip() for c in _ia.splitlines() if c.strip()]
+        _mark = "# install_after [%s] -- machine.conf / package-fixes.conf" % anchor
+        _new = re.sub(r"(?m)^%s\n.*?^\)\n" % re.escape(_mark), "", body, flags=re.S)
+        _fn = re.search(r"(?ms)^install_pkg\(\) \{\n.*?^\}\n\n"
+                        r"(?=configure_pkg\(\) \{|\. \"\$\{PKGUSR_LIB)", _new)
+        if not _cmds:
+            pass
+        elif not _fn:
+            printWarning("  [%s] install_after: the script has no install_pkg()"
+                         " -- not applied" % anchor)
+        else:
+            _at = _fn.end() - 3            # before the "}\n\n" that closes it
+            _block = (_mark + "\n( _pp_enter_source || exit 1\n"
+                      + "".join("%s || exit 1\n" % c for c in _cmds) + ")\n")
+            _new = _new[:_at] + _block + _new[_at:]
+        if _new != body:
+            body = _new
+            with open(script_path, "w") as f:
+                f.write(body)
+            printInfo("  [%s] install_after: %s" % (anchor, "; ".join(_cmds)))
         if not opts:
             return
     # Same hazard, same answer: expect= is a post-install feature probe read
@@ -6993,6 +7023,12 @@ WHERE THINGS STAND
                                per project
   packagemanager dev <name>    the same for one
 
+ON A NEW SYSTEM
+  lfs-backup brings dev-sources.conf and the hubs; then, as root:
+    packagemanager dev --setup --run
+  sets every project up again: the hub's permissions, the package's trust,
+  the remote `local` -- and the checkout, cloned from its hub when missing.
+
 ALSO
   packagemanager dev <name> --off --run        back to its url=
   packagemanager rename <old> <new> --run      rename a package
@@ -7195,8 +7231,73 @@ def _dev_status(name, acct, src, co):
     return out
 
 
+def _dev_setup_all(args):
+    """EVERY PROJECT dev-sources.conf NAMES, SET UP ON THIS SYSTEM (1.14.510).
+    The new system had none: lfs-backup brings the file and the hubs now,
+    but the package accounts' trust, the hubs' permissions and the
+    checkouts are this system's.  A missing checkout is cloned from its hub
+    (remote `local`, as --hub names it); the rest is --hub, project by
+    project -- it makes a missing hub from the checkout."""
+    path = os.environ.get("PM_DEV_SOURCES", DEV_SOURCES)
+    ent = _dev_entries()
+    if not ent:
+        printInfo("no dev sources in %s -- lfs-backup restore brings them"
+                  " ([system:dev], [user:dev])" % path)
+        return 0
+    pre = pkgusr_prefix()
+    hubdir = os.environ.get("PM_DEV_HUB", DEV_HUB)
+    rc = 0
+    for acct, (src, co) in sorted(ent.items()):
+        name = acct[len(pre):] if pre and acct.startswith(pre) else acct
+        print()
+        printInfo("%s  (%s)" % (name, acct))
+        if not co:
+            printInfo("  built straight from %s (no hub) -- nothing to set up" % src)
+            continue
+        # --hub derives the hub from the checkout's name; a line that does
+        # not follow it would get a second hub
+        if src != os.path.join(hubdir, os.path.basename(co.rstrip("/")) + ".git"):
+            printError("  %s is not %s/<checkout name>.git -- set it up by hand:"
+                       " packagemanager dev %s --hub %s --run" % (src, hubdir, name, co))
+            rc = 1
+            continue
+        hub_ok, co_ok = _is_repo(src), os.path.isdir(os.path.join(co, ".git"))
+        if not hub_ok and not co_ok:
+            printError("  neither the hub %s nor the checkout %s is here" % (src, co))
+            rc = 1
+            continue
+        if not co_ok:
+            owner = pwd.getpwuid(os.stat(src).st_uid).pw_name
+            if owner == "root" and main_user():
+                owner = main_user()
+            if not args.run:
+                printInfo("  would clone %s to %s (as %s, remote `local`), then as --hub"
+                          % (src, co, owner))
+                continue
+            r = subprocess.run(["su", "-s", "/bin/sh", owner, "-c",
+                                "mkdir -p %s && git clone -q -o local %s %s"
+                                % (shlex.quote(os.path.dirname(co)), shlex.quote(src),
+                                   shlex.quote(co))],
+                               capture_output=True, text=True, cwd="/")
+            if r.returncode != 0:
+                printError("  could not clone %s to %s: %s" % (src, co, r.stderr.strip()))
+                rc = 1
+                continue
+            printInfo("  cloned %s from %s (as %s)" % (co, src, owner))
+        one = argparse.Namespace(name=name, path=None, off=False, hub=co,
+                                 run=args.run, setup=False)
+        if cmd_dev(one) != 0:
+            rc = 1
+    print()
+    if rc == 0 and args.run:
+        printInfo("next: packagemanager dev   -- what is installed, pushed and committed")
+    return rc
+
+
 def cmd_dev(args):
     """List, set or drop the repository a git package is built from."""
+    if getattr(args, "setup", False):
+        return _dev_setup_all(args)
     ent = _dev_entries()
     if not args.name:
         printHeader("dev sources (%s)" % os.environ.get("PM_DEV_SOURCES", DEV_SOURCES))
@@ -7204,18 +7305,26 @@ def cmd_dev(args):
             print("  none yet.\n")
             print("\n".join("  " + l if l else "" for l in _DEV_HOWTO.splitlines()))
             return 0
+        unset = 0
         for acct, (src, co) in sorted(ent.items()):
             pre = pkgusr_prefix()
             name = acct[len(pre):] if pre and acct.startswith(pre) else acct
             here = _is_repo(src)
             can = _dev_can_read(acct, src) if here else False
+            no_co = bool(co) and not os.path.isdir(os.path.join(co, ".git"))
+            unset += (not here) or (can is False) or no_co
             print()
-            print("  %s  (%s)%s" % (name, acct, "" if can or can is None else
+            print("  %s  (%s)%s%s" % (name, acct, "" if can or can is None else
                   ("   NO REPOSITORY AT %s" % src if not here
-                   else "   NOT READABLE by %s -- re-run the dev command" % acct)))
-            for ln in _dev_status(name, acct, src, co):
-                print(ln)
+                   else "   NOT READABLE by %s" % acct),
+                  ("   NO CHECKOUT AT %s" % co) if no_co else ""))
+            if here:
+                for ln in _dev_status(name, acct, src, co):
+                    print(ln)
         print()
+        if unset:
+            printInfo("  not set up on this system: %d -- packagemanager dev --setup --run" % unset)
+            print()
         return 0
     acct = pkgusr_name(args.name)
     old_src, old_co = ent.get(acct, ("", ""))
@@ -17511,14 +17620,18 @@ def cmd_stack(args):
                                              "the account is not there"
                                              if not _user_exists(_user_prefixed(e["target"]))
                                              else "its line changed since"))
-        if e["_key"] in donekeys and e["kind"] == "cfg":
+        # A CHECK IS RE-RUN WHEN ITS SCRIPT CHANGES TOO (1.14.508).  net-wifi
+        # learned to repair a boot failure; its check was cached as done by
+        # the version that only reported it, so the repair never ran and
+        # the new system booted with "CTRL: Invalid group".
+        if e["_key"] in donekeys and e["kind"] in ("cfg", "check"):
             _now = _cfg_sum(e, stack_dir)
             _was = _cfg_sums(path).get(e["_key"])
             if _now and _now != _was:
                 donekeys.discard(e["_key"])
                 if not getattr(args, "status", False):
-                    printWarning("  cfg %s is cached as done, but %s -- running it"
-                                 " again" % (e["target"],
+                    printWarning("  %s %s is cached as done, but %s -- running it"
+                                 " again" % (e["kind"], e["target"],
                                              "its files changed since"
                                              if _was else
                                              "the cache does not say which"
@@ -18144,7 +18257,7 @@ def cmd_stack(args):
                          % (target, _missing_what))
         else:
             _stack_mark_done(path, e["_key"],
-                             _cfg_sum(e, stack_dir) if kind == "cfg"
+                             _cfg_sum(e, stack_dir) if kind in ("cfg", "check")
                              else _app_sum(e) if kind == "app" else None)
         done += 1
     if _kg_failed:
@@ -19353,6 +19466,9 @@ def _build_parser():
     p.add_argument("name", nargs="?")
     p.add_argument("path", nargs="?", help="the checkout, e.g. ~/dev/SwAS")
     p.add_argument("--off", action="store_true", help="back to its url=")
+    p.add_argument("--setup", action="store_true",
+                   help="every project in dev-sources.conf, set up on this system"
+                        " (after lfs-backup restore): hub, trust, checkout")
     p.add_argument("--hub", metavar="CHECKOUT",
                    help="your checkout; a bare copy in /srv/git becomes the source,"
                         " fed by `git push local`")

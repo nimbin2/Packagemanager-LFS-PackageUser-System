@@ -9,16 +9,16 @@ SysV book (`lfs-sysvbook`: 13.1-sysv); BLFS from the **systemd** stable book
 (13.1-systemd), with the svn book -- the **System V Edition** -- for the
 pages that need SysV commands (media.stack `from-book svn`, elogind).
 
-    all six tools at 1.14.507  (lfs-backup has its own: 1.3.11)
-    lfs               d5a70c2
-    lfs-helper        65721c3
-    packagemanager    af485a8
-    blfs              8071905
-    lfs-phases        58463d0
+    all six tools at 1.14.511  (lfs-backup has its own: 1.3.12)
+    lfs               ecc1935
+    lfs-helper        2972760
+    packagemanager    33e767a
+    blfs              8a9b48c
+    lfs-phases        01a89d1
     lfs-kernel        38efa69   (no version line of its own)
-    lfs-backup        3bfa01c   (1.3.11; replaces lfs-config)
+    lfs-backup        6ab40bc   (1.3.12; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             863 PASS, 0 FAIL  (make check, with both books)
+    suite             868 PASS, 0 FAIL  (make check, with both books)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -51,7 +51,7 @@ is too long to read.
 
 ---
 
-## The state of the machine  (2026-12-03, 1.14.507)
+## The state of the machine  (2026-12-04, 1.14.511)
 
 One laptop (AMD Renoir, ThinkPad-class), two systems:
 
@@ -97,7 +97,17 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
 
 **On the booted new system:**
 
-3. Wi-Fi: still down after the second boot (14:10).  The net-wifi that ran
+3. Wi-Fi WORKS (12-03 16:13): after the manual fix the network restart
+   is clean (ifconfig.wlan0 joins with wpa_supplicant-wlan0.conf), and
+   wifiStudium joined HN1X (EAP, mt7925e, 5 GHz) and was online.  Left: a
+   WARN "dhcpcd is already running" for enp195s0f0 on a network restart.
+   Before: (12-03 13:39 boot) the `wifi` script worked; the
+   boot path still FAILs three times: no group wpa_supplicant, and
+   ifconfig.wlp194s0 + ifconfig.wlp194s0.bak-20261202-140732 are still in
+   /etc/sysconfig.  Manual fix given (groupadd, mv both to
+   .net-wifi-backup, `wifi disconnect`, network restart); 1.14.508 makes
+   net-wifi do it on the next stack run.
+   Earlier: still down after the second boot (12-02 14:10).  The net-wifi that ran
    was an OLD one -- it left ifconfig.wlp194s0.bak-20261202-140732 next to
    the profiles, which the boot brought up -- so no group was made.  The
    user was given the manual fix (groupadd -r wpa_supplicant, move the
@@ -116,6 +126,17 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
 4. sway: `exec xdg-runtime-share` in the sway config, or no account can open
    a window.  Where the user's sway config lives is not known (the old
    system's `~/.config/sway` held only backgroundImg.jpg); asked.
+7. DONE (12-04 01:27): dev projects fine on the new system; umpv
+   installed ("my fail, all good" -- the first mpv reinstall had run
+   without it).
+   Was: dev projects (12-04): `packagemanager dev` listed six (browser, gitsync,
+   swas, swbr, swov, vcam) in a CHROOT shell "on my old system", and "none
+   yet" on the booted new system.  Same tree by every other sign (the new
+   wifi reached the boot) -- not explained; asked for `ls -l
+   /etc/pkgusr/dev-sources.conf /srv/git` on the booted system.  Path
+   given: push, create --only dev on the system that has them, restore,
+   `packagemanager dev --setup --run`, then update swas/swbr/swov (built
+   from url=).  umpv: `packagemanager update mpv --reinstall --run`.
 5. Mail: copy the old `~/.claws-mail` into u_claws-mail's home and chown it.
    On the old host claws-mail ran as the main user, so [app:mail] has
    nothing there to take: this one move is by hand (given in the reply).
@@ -248,6 +269,67 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.511 -- make install replaces package-fixes.conf
+
+The first `update mpv --reinstall` on the new system built mpv without
+umpv: no `[mpv] install_after` line in its output.  A package-fixes.conf
+that came from `lfs run` has no .shipped record, so `make install` took a
+differing one for the user's, kept it and wrote package-fixes.conf.new.
+Its own header says it is the tools' file (yours go in machine.conf): it
+is now replaced like a check script, the old one kept as .bak.  (The user
+then said "my fail, all good" -- umpv is there; the cause on the machine
+is not confirmed, the Makefile gap is real either way.)
+
+## 1.14.510 -- the dev projects move with lfs-backup; umpv with mpv
+
+"the backup mechanism dose not somehow keep track of my dev packages".
+lfs-backup 1.3.12: `whole <path>` lines -- each directory matched is one
+unit (unit column "=<dir>"), restored whole or left alone when this system
+has used it (a .new inside a git repository is a branch); not in plans.
+[user] lines may be absolute: the main user's file outside the home, back
+as the new main user's, and so are the directories made for it (a hub
+owned by root breaks `git push local`).  backup.conf: [system:dev]
+/etc/pkgusr/dev-sources.conf, [user:dev] whole /srv/git/*.git.
+packagemanager: `dev --setup [--run]` -- every project in
+dev-sources.conf: a missing checkout is cloned from its hub (as the hub's
+owner, remote `local`), then --hub for it (permissions, trust, remote); a
+hub not named <hubdir>/<checkout name>.git is refused with the command.
+`dev` (list) says NO CHECKOUT AT and ends with the --setup line when a
+project is not set up.
+
+"also we miss to install umpv alongside mpv": TOOLS/umpv is not installed
+by mpv or the book.  New key `install_after` (machine.conf /
+package-fixes.conf): lines run at the end of install_pkg, in a subshell
+from the source top (_pp_enter_source), each `|| exit 1`; marked, so a
+changed value replaces the block.  package-fixes.conf [mpv] install_after
+= install -vm755 TOOLS/umpv /usr/bin/umpv.  "install_after" joins `ours`
+in _warn_unknown_meson_opts (else dropped as an unknown meson option).
+
+## 1.14.509 -- wifi disconnect says what it did
+
+"wlp194s0: left the network" -- "dont realy understand that message".
+disconnect and down now say which network was left, what was stopped
+(runs_on_card, shared with connect's "free card" line), and whether the
+card is still on; "was not connected" when nothing ran.  The test's fake
+wpa_supplicant pid is above pid_max: stop_card's `kill` is bash's own and
+cannot be stubbed.
+
+## 1.14.508 -- net-wifi repairs the boot whatever WRITE says; checks re-run
+
+Boot of the new system: "CTRL: Invalid group 'wpa_supplicant'", then
+wpa_supplicant-wlp194s0.conf and wpa_supplicant-bak-20261202-140732.conf
+"not present".  net-wifi knew all three, but with WRITE=no only as todos,
+and `check net-wifi` was cached as done by the 1.14.503 run -- a check's
+script change never re-ran it (only cfg had the md5 since 1.14.462).
+net-wifi now makes three repairs regardless of WRITE: the group a wpa
+config names for its control socket, ifconfig.*.bak-* moved to
+.net-wifi-backup, and its own (MARKER) profile beside one of the user's
+retired.  With several user profiles for one card, the one whose wpa
+config exists is checked, and each other ONBOOT=yes wpa profile without a
+config is a todo with its mv line.  packagemanager: check entries keep
+the md5 of their files like cfg, and run again when it changes.  The
+1.14.502 block's "WRITE=no: said, not done" now expects the repairs.
 
 ## 1.14.507 -- merge never takes an fstab whole; big directories one line
 

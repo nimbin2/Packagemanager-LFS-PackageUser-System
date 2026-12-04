@@ -167,7 +167,7 @@ offline. The rest needs the network `resolv` just gave you.
 
 | File | What it holds |
 |---|---|
-| `/etc/pkgusr/stacks/machine.conf` | this machine's build options (`[mesa] gallium-drivers = radeonsi`, `[iptables] configure_args = --enable-nftables`, `[dbus] systemd = disabled`). Merged into generated scripts when they are born, so set it **before** the stack runs |
+| `/etc/pkgusr/stacks/machine.conf` | this machine's build options (`[mesa] gallium-drivers = radeonsi`, `[iptables] configure_args = --enable-nftables`, `[dbus] systemd = disabled`; `install_after = <command>` runs at the end of the install, from the source top). Merged into generated scripts when they are born, so set it **before** the stack runs |
 | `/etc/pkgusr/stacks/package-fixes.conf` | workarounds the tools ship. Replaced on every `lfs run`; put yours in `machine.conf`, which wins |
 | `/etc/pkgusr/stacks/*.stack` | which packages, in order; `avoid` lines; `expect=` feature probes; `app` lines -- the application accounts (options in the header of `apps.stack`). git and tarball entries follow the newest release (`ref=latest`, `{version}`) |
 | `/etc/pkgusr/desktop-user` | the login that owns the desktop. Set once with `LFS_DESKTOP_USER=<name>`; `sway-session` and `mytools` both read the file |
