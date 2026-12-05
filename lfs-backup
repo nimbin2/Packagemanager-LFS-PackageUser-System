@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.510)
+# AI-modified: Claude Opus 5.5 (1.14.512)
 # lfs-backup -- back up the configuration files you changed, and put them on
 # another system without overwriting anything there.
 #
@@ -98,7 +98,7 @@
 # accounts' logins): created 0600, root.
 set -u
 
-VERSION="1.3.12"
+VERSION="1.3.13"
 PROG="lfs-backup"
 CONF="${LFS_BACKUP_CONF:-/etc/pkgusr/backup.conf}"
 # ROOT: the tree to read from (create) and write to (restore).  / on a
@@ -119,7 +119,9 @@ trap '[ -n "$TMPD" ] && rm -rf "$TMPD"' EXIT
 # first real backup recorded /etc/gshadow 644 and most Wi-Fi keys 664; a
 # restore that copies those modes spreads the mistake to the new system.
 # Group and other bits are dropped (a 664 key becomes 600).
-SECRET_RE='^/etc/(shadow|gshadow)$|^/etc/sysconfig/wpa_supplicant/|^/etc/sysconfig/wpa_supplicant-.*\.conf$|^/etc/ssh/ssh_host_.*_key$|^~/\.ssh/id_[^./]*$|^~/\.ssh/authorized_keys$'
+# All of ~/.ssh (1.3.13): a key is named whatever its owner chose --
+# gitsync_ed25519 is one -- and a .pub or known_hosts at 600 harms nothing.
+SECRET_RE='^/etc/(shadow|gshadow)$|^/etc/sysconfig/wpa_supplicant/|^/etc/sysconfig/wpa_supplicant-.*\.conf$|^/etc/ssh/ssh_host_.*_key$|^~/\.ssh/'
 
 # always .new: account databases are merged, never dropped in
 ALWAYS_NEW='^/etc/(passwd|group|shadow|gshadow)$'

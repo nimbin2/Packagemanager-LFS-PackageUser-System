@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.511)
+# AI-modified: Claude Opus 5.5 (1.14.524)
 
 # --------------------------------------------------------------------------- #
 # Read ourselves ONCE, before doing anything.
@@ -50,7 +50,7 @@ set -u
 # Bump on every change that alters behaviour.  `lfs-helper --version` makes it
 # possible to tell at a glance whether the copy inside the chroot is the one
 # that was just fixed -- guessing at that has wasted a lot of time.
-LFS_HELPER_VERSION="1.14.511"
+LFS_HELPER_VERSION="1.14.524"
 
 # A fingerprint of this file's own contents.  A hand-maintained version number
 # goes stale the moment someone forgets to bump it -- and the reason for
@@ -2871,12 +2871,41 @@ _install_missing_tool() {   # <log> -- returns 0 when something was installed
 # Install a package OF THAT NAME (or its pkg-config base, libdrm_intel ->
 # libdrm) when the book has one, and run the phase again.  One level only,
 # as with tools.
+# CONFIGURE THAT WENT ON WAS NOT STOPPED BY WHAT IT DID NOT FIND (1.14.519).
+# poppler's install phase failed on
+#     make: *** No rule to make target 'install'.  Stop.
+# and the repair read cmake's optional probe from the build phase,
+#     -- Package 'poppler-data' not found
+# as the cause: poppler rebuilt poppler, four times, nested.  cmake had
+# written its build files AFTER that line -- configure went on without it.
+# The line a finished configure prints last; 0 if none.
+_configure_done_line() {   # <file>
+    local n
+    n="$(grep -anE '(^|[[:space:]])-- Build files have been written to|^Build targets in project:|config\.status: creating ([^ ]*/)?Makefile[[:space:]]*$' \
+         "$1" 2>/dev/null | tail -n1 | cut -d: -f1)"
+    printf '%s' "${n:-0}"
+}
+
+# <dep> was looked for, not found, and configure finished after that.
+_configure_went_on() {   # <log> <dep>
+    local nd
+    nd="$(grep -anF -- "$2" "$1" 2>/dev/null \
+          | grep -aE "not found|No package|Could NOT find|[Cc]annot find|Invalid version|package configuration file" \
+          | tail -n1 | cut -d: -f1)"
+    [ -n "$nd" ] && [ "$(_configure_done_line "$1")" -gt "$nd" ]
+}
+
 _missing_dep_from_log() {
-    local log="$1" t
+    local log="$1" t tl done_at
     [ -f "$log" ] || return 1
-    t="$(tail -c 262144 "$log" 2>/dev/null | grep -aoE \
+    tl="$(mktemp)" || return 1
+    tail -c 262144 "$log" > "$tl" 2>/dev/null
+    # only what configure stopped on: a line before its last "done" was optional
+    done_at="$(_configure_done_line "$tl")"
+    t="$(grep -anoE \
           "Dependency [\"'][A-Za-z0-9_.+-]+[\"'] (is required but )?not found|Package requirements \(([A-Za-z0-9_.+-]+)|No package '[A-Za-z0-9_.+-]+' found|Package '[A-Za-z0-9_.+-]+' not found|Cannot find [A-Za-z0-9_.+-]+ headers|package configuration file provided by \"[A-Za-z0-9_.+-]+\"|[Cc]annot find [A-Za-z0-9_.+-]+ library|Invalid version, need '[A-Za-z0-9_.+-]+'" \
-        | head -n1)"
+          "$tl" 2>/dev/null | awk -F: -v d="$done_at" '$1 > d' | head -n1 | cut -d: -f2-)"
+    rm -f "$tl"
     [ -n "$t" ] || return 1
     t="$(printf '%s' "$t" | sed -E "s/^Dependency [\"']//; s/[\"'] (is required|not found).*//;
                                 s/^Package requirements \(//;
@@ -3181,6 +3210,15 @@ _install_missing_dep() {   # <log> -- returns 0 when something was installed
         # headers" is the stack's `git sdl3`, and `install SDL3` missed it
         cand="$(printf '%s\n' "$_anchors" | grep -ixF "$cand" | head -n1)"
         [ -n "$cand" ] || continue
+        # NOT THE PACKAGE THAT JUST FAILED.  Rebuilding it from inside its
+        # own failure is the same build again -- poppler, as 'provider' of
+        # poppler-data, ran four times, each one nested in the last.
+        if [ -n "${name:-}" ] && [ "$(printf '%s' "$cand" | tr 'A-Z' 'a-z')" \
+             = "$(unprefix_pkg_user "$name" | tr 'A-Z' 'a-z')" ]; then
+            note "# '$dep' would come from $cand -- the package that just failed;"
+            note "#   rebuilding it is the same build again, not a repair"
+            continue
+        fi
         note "# this build needs '$dep', and the plan did not build"
         note "#   it first.  '$cand' provides it -- installing that, then trying again."
         # --book-of: the requester's page was written against its OWN book
@@ -8645,6 +8683,12 @@ cmd_build() {
         [ -n "$_dep" ] || _dep="$(sed -n 's/.*Package requirements (\([A-Za-z0-9_.+-]*\)[^)]*) were not met.*/\1/p' \
                                  "$log" 2>/dev/null | head -1)"
         local _dep_provider=""
+        [ -n "$_dep" ] && _configure_went_on "$log" "$_dep" && {
+            fail "!"
+            fail "! (configure looked for '$_dep' and went on without it --"
+            fail "!  optional here; it is not why this failed)"
+            _dep=""
+        }
         [ -n "$_dep" ] && _has_compile_error "$log" && {
             fail "!"
             fail "! (configure also looked for '$_dep' and went on without it --"

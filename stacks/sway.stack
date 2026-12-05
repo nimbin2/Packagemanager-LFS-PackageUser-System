@@ -1,5 +1,5 @@
 # sway.stack -- the Sway desktop: the compositor, its tools, your programs.
-# stack-version: 1.14.511
+# stack-version: 1.14.524
 # AI-modified: Claude Opus 5.5 (1.14.490)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
@@ -194,7 +194,8 @@ git    wf-recorder url=https://github.com/ammen99/wf-recorder.git \
 # binary needs either setuid root or a udev rule putting those files in a
 # group you are in.  --with-udev installs 90-backlight.rules, which chgrps
 # them to `video`; that is the one to prefer, and it means the desktop user
-# must be in `video` (cfg power puts them in the power group, not this one).
+# must be in `video` -- cfg sway-session below puts them there
+# (DESKTOP_GROUPS, default "video audio").
 git    light url=https://gitlab.com/dpeukert/light.git ref=main prog=light \
        build="export CFLAGS='-O2 -fcommon'; rm -f config.status; ./autogen.sh; ./configure --prefix=/usr --with-udev; make" \
        install="make install" \
@@ -274,5 +275,8 @@ app    dokus    name=zdf          share=display,audio dir=no  run="browser-mini 
 # the sway config.  pipewire and wireplumber above are installed either way
 # -- apps link them; AUDIO decides only what runs.  Choose on this step:
 #     AUDIO=pipewire packagemanager stack sway --only sway-session --run
+# ...and gives the desktop user the device groups: video (backlight via
+# light's udev rule, cameras) and audio.  Others:
+#     DESKTOP_GROUPS="video audio input" packagemanager stack sway --only sway-session --run
 cfg    sway-session \
-       expect="test -x /usr/bin/audio-start && test -f /etc/sysconfig/audio"
+       expect='test -x /usr/bin/audio-start && test -f /etc/sysconfig/audio && { u="$(head -n1 /etc/pkgusr/desktop-user 2>/dev/null)"; [ -z "$u" ] || id -nG "$u" | tr " " "\n" | grep -qx video; }'

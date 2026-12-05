@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.511)
+# AI-modified: Claude Opus 5.5 (1.14.524)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -189,7 +189,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.511"
+TOOL_VERSION = "1.14.524"
 
 
 def _build_id():
@@ -567,6 +567,21 @@ def printHeader(msg):
     print(f"\n{colors.blue}{inner}{tail}{colors.normal}")
 
 
+def _section(title):
+    """A block inside a report: blank line, then the title, indented."""
+    print(f"\n  {colors.blue}{title}{colors.normal}")
+
+
+def _book_label(path):
+    """svn-combined-nochunks.html -> svn;  BLFS-BOOK-12_4-nochunks.html -> 12_4."""
+    b = os.path.basename(path or "")
+    for suf in (".html.gz", ".html", "-nochunks"):
+        if b.endswith(suf):
+            b = b[:-len(suf)]
+    b = re.sub(r"^BLFS-BOOK-", "", b)
+    return "svn" if b.startswith("svn") else (b or "?")
+
+
 def printLine():
     line = f"{colors.blue}{'-' * HEADER_WIDTH}{colors.normal}"
     print(line)
@@ -864,6 +879,8 @@ def _book_override(anchor):
             _BOOK_FOR_PKG[anchor] = sel
         else:
             _BOOK_FOR_PKG[anchor] = (_book_path_for(sel) or sel) if sel else ""
+        if not _BOOK_FOR_PKG[anchor]:
+            _BOOK_FOR_PKG[anchor] = _built_from_stack_book(anchor) or ""
     if _BOOK_FOR_PKG[anchor]:
         return _BOOK_FOR_PKG[anchor]
     _lk = _lockstep_book(anchor)
@@ -872,6 +889,44 @@ def _book_override(anchor):
     if _PLAN_BOOK and not _map_lookup(_versions_for(""), [anchor]) \
             and _map_lookup(_versions_for(_PLAN_BOOK), [anchor]):
         return _PLAN_BOOK
+    return None
+
+
+# A DEPENDENCY BUILT FROM A STACK'S BOOK STAYS WITH IT (1.14.523).
+# mpv and webkitgtk read svn; their plans built cracklib, gnupg2, libgcrypt,
+# ruby ... from svn too, because svn had them newer than the page asked for
+# (consider(): "UNLESS THE REQUESTER'S BOOK HAS IT NEWER").  That choice
+# lived for one run.  The next `update` read them against 13.1 and planned
+# eleven of them backwards -- "did we picked the svn version cause they
+# where deps? than we should stay at svn".  The installed version says
+# which book built it: newer than the default book, and a stack book has
+# it at that version or newer -> that book is the package's book.  When
+# the default book catches up, the package goes back to it.
+def _built_from_stack_book(anchor):
+    books = []
+    for sel in sorted(set(_stack_book_map().values())):
+        try:
+            bp = _book_path_for(sel) or sel
+        except Exception:
+            continue
+        if bp and os.path.isfile(bp) and bp not in books:
+            books.append(bp)
+    if not books:
+        return None
+    try:
+        u = gather_user(anchor)
+        iv = u.version if u.home else None
+    except Exception:
+        return None
+    if not iv:
+        return None
+    dnv = default_book_version(anchor)
+    if not dnv or _version_order(iv, dnv) != 1:
+        return None
+    for bp in books:
+        nv = _map_lookup(_versions_for(bp), [anchor])
+        if nv and _version_order(iv, nv) in (0, -1):
+            return bp
     return None
 
 
@@ -1291,6 +1346,35 @@ def _same_version(a, b):
     if not a or not b:
         return False
     return a.strip().lower() == b.strip().lower()
+
+
+# WHICH WAY IS THE BOOK (1.14.522)?  `update` planned eleven packages
+# BACKWARDS: CrackLib-2.10.4 -> 2.10.3, GnuPG-2.5.24 -> 2.5.21, Ruby-4.0.10
+# -> 4.0.6 ... they had been built from a newer book than the one it now
+# reads, and "not the same" was taken for "behind".
+def _version_part(nv):
+    """'xdg-dbus-proxy-0.1.9' -> '0.1.9': after the last '-' that a digit
+    follows; the whole string if there is none."""
+    m = re.search(r"-(\d[^-]*(?:-[^-]*)*)$", (nv or "").strip())
+    return m.group(1) if m else (nv or "").strip()
+
+
+def _version_order(installed, book):
+    """-1 installed is older than the book, 0 the same, 1 installed is NEWER,
+    None when the two cannot be ordered (different names, letters only)."""
+    if not installed or not book:
+        return None
+    if _same_version(installed, book):
+        return 0
+    a, b = installed.strip().lower(), book.strip().lower()
+    va, vb = _version_part(a), _version_part(b)
+    if a[:len(a) - len(va)] != b[:len(b) - len(vb)]:
+        return None                    # not two versions of one package
+    na = [int(x) for x in re.findall(r"\d+", va)]
+    nb = [int(x) for x in re.findall(r"\d+", vb)]
+    if not na or not nb or na == nb:
+        return None                    # 2.5.21 vs 2.5.21a: cannot say
+    return -1 if na < nb else 1
 
 
 def read_install_last(home):
@@ -1994,7 +2078,9 @@ def _report_stale_requires(names, _verbose=False):
     build and misbehave.  Nobody can tell from here, so this reports the
     numbers and leaves the decision alone -- refusing would break the one
     workflow it exists to serve, which is updating one package at a time.
+    Returns whether it printed anything.
     """
+    _said = False
     for name in names[:4]:
         u = gather_user(name)
         if not u.meta:
@@ -2009,14 +2095,18 @@ def _report_stale_requires(names, _verbose=False):
                 if a:
                     have = gather_user(a).version or \
                         (gather_user(a).meta or {}).get("name_version")
-                if have and want and not _same_version(have, want):
+                # OLDER, not different (1.14.523): gnupg2's page "differed"
+                # on libgcrypt 1.12.4 installed against the 1.12.2 it names
+                if have and want and not _same_version(have, want) \
+                        and _version_order(have, want) != 1:
                     _row = (kind, a or dep, have, want)
                     if _row not in rows:      # two deps can resolve alike
                         rows.append(_row)
         if not rows:
             continue
+        _said = True
         print()
-        printWarning("  %s's requirements that differ from the book here:"
+        printWarning("  %s's requirements are OLDER here than its page names:"
                      % name)
         _show = rows if _verbose else rows[:12]
         for kind, a, have, want in _show:
@@ -2031,6 +2121,7 @@ def _report_stale_requires(names, _verbose=False):
         printInfo("    you do not want to touch.  It is what the page was")
         printInfo("    written against, so if the build fails at configure,")
         printInfo("    start with these.")
+    return _said
 
 
 def _stop_if_prereqs_missing(args):
@@ -2205,7 +2296,7 @@ def resolve_script(user, name_version, script_dir, assume_yes=False,
         _lgv, _cgv = _script_gen_version(local), _blfs_gen_version()
         _stale_unedited = bool(_lgv and _cgv and _lgv != _cgv
                                and not _script_is_user_edited(local))
-        if _stale_unedited:
+        if _stale_unedited and not _PLAN_QUIET[0]:
             printWarning(f"  {os.path.basename(local)}: generated by blfs "
                          f"{_lgv}, this is {_cgv} -- regenerating")
     if (not force_regen and not _stale_unedited and os.path.isfile(local)
@@ -2280,8 +2371,9 @@ def resolve_script(user, name_version, script_dir, assume_yes=False,
         # older generator is regenerated.
         _cv, _gv = _script_gen_version(cached), _blfs_gen_version()
         if _cv and _gv and _cv != _gv:
-            printInfo(f"  cached script is from blfs {_cv}, this is {_gv} "
-                      f"-- regenerating")
+            if not _PLAN_QUIET[0]:
+                printInfo(f"  cached script is from blfs {_cv}, this is {_gv} "
+                          f"-- regenerating")
         else:
             # THE CACHED SCRIPT GETS THE OPTIONS TOO -- THE THIRD WAY OUT.
             # vala's script came from here: generated earlier into
@@ -2941,7 +3033,9 @@ def _restamp_md5(path):
         return False
     text = re.sub(r'\n### pm_md5=[0-9a-f]+', '', text)
     digest = hashlib.md5(text.encode()).hexdigest()
-    text = re.sub(r'(### generated by blfs[^\n]*script format v\d+)',
+    # after the WHOLE stamp line (1.14.519): after "format vN" alone put
+    # " origin=blfs" on the checksum line -- which then read as no checksum
+    text = re.sub(r'(### generated by blfs[^\n]*script format v\d+[^\n]*)',
                   lambda m: m.group(1) + f'\n### pm_md5={digest}', text, count=1)
     try:
         with open(path, "w") as f:
@@ -4971,6 +5065,9 @@ def install_tag(anchor, book_version_str):
     if u.state != "installed":
         return colors.yellow + "not installed" + colors.normal
     if u.version and book_version_str and u.version != book_version_str:
+        if _version_order(u.version, book_version_str) == 1:
+            return (colors.green + f"installed {u.version} (newer than the book)"
+                    + colors.normal)
         # "the book has moved on", not "this will be updated": nothing in a
         # stack run changes an installed package.
         return (colors.cyan + f"installed {u.version} (book is newer)"
@@ -5601,9 +5698,8 @@ def install_local(name, path, run, yes, verb="install", test=False, clean=False)
         # /usr/src/p_gitsync and opened with "misplaced home" warnings about
         # an account one second old.
         create_package_user(_acct)
-    if not yes and not ask_yes_no(f"Build and {verb} {name} now?"):
-        printWarning("Aborted.")
-        return
+    # --run WAS THE ANSWER (1.14.524): "we dont need that request as i
+    # already pass the --run arg".  A dry run shows; --run does.
     printHeader(f"{_verb_ing(verb)} {name} (local)")
     env = {**os.environ, "PM_YES": "1" if yes else "0",
            "PM_MODE": "update" if verb == "update" else "all"}
@@ -6179,11 +6275,8 @@ def cmd_install(args, _replanned=False):
             print(f"  lfs-helper pm-install {anchor} {path}")
         return
 
+    # --run was the answer (1.14.524): no second "now?"
     print()
-    if not args.yes and not ask_yes_no(f"Build and install {len(steps)} "
-                                       f"package(s) now?"):
-        printWarning("Aborted.")
-        return
 
     pm = find_pm_install()
     env = {**os.environ, "PM_MODE": "all", "PM_YES": "1" if args.yes else "0"}
@@ -6926,6 +7019,18 @@ def _git_pkg_line(st):
         return "  %-20s %-14s tag -- %d newer: %s" % (
             n, ref, len(nt), ", ".join(nt[-4:]))
     return "  %-20s %-14s %s %s" % (n, ref, st["kind"], st["note"])
+
+
+def _git_row(st):
+    """(name, ref, state) -- _git_pkg_line's facts as columns, for `update`."""
+    line = _git_pkg_line(st).strip()
+    n = st["name"]
+    ref = st["ref"] or "(default)"
+    rest = line[len(n):].lstrip()
+    if rest.startswith(ref):
+        rest = rest[len(ref):].lstrip()
+    rest = rest.replace("tag, nothing newer released", "nothing newer released")
+    return (n, ref, rest)
 
 
 def cmd_git_status(args):
@@ -8120,9 +8225,7 @@ def cmd_clean_old(args):
                      ("--stack %s " % args.stack if getattr(args, "stack", None)
                       and not args.packages else " ".join(args.packages) + " ")))
         return 0
-    if not args.yes and not ask_yes_no("Clean %d package(s) now?" % len(todo)):
-        printWarning("Aborted.")
-        return 0
+    # --run was the answer (1.14.524): no second "now?"
     env = {**os.environ, "PM_MODE": "install", "PM_NO_REFRESH": "1",
            "PM_REINSTALL": "1", "PM_YES": "1" if args.yes else "0"}
     failed, removed = [], 0
@@ -8478,7 +8581,7 @@ def _lfs_update_report(names):
 
 
 def _report_no_book(no_book, consult_lfs, no_record=(), unjudged=(),
-                    uptodate_n=None, total=None, named=()):
+                    uptodate_n=None, total=None, named=(), ahead_n=0):
     """Account for every package the BLFS plan could not judge, and let the
     LFS book answer for them.
 
@@ -8490,25 +8593,28 @@ def _report_no_book(no_book, consult_lfs, no_record=(), unjudged=(),
     if uptodate_n is not None and total is not None:
         print()
         printInfo(f"Of {total} checked: {uptodate_n} current with the BLFS "
-                  f"book, {len(rest)} it cannot judge.")
+                  f"book, " + (f"{ahead_n} newer here, " if ahead_n else "")
+                  + f"{len(rest)} it cannot judge.")
     if not rest:
         return
-    if not (uptodate_n is not None and total is not None):
-        print()
+    # ONE SECTION, ONE ROW PER KIND (1.14.523: the layout)
+    _section("NOT JUDGED HERE (%d)" % len(rest))
     if no_record:
-        printInfo(f"  {len(no_record)} installed, but no recorded version "
-                  f"here -- what the book carries is shown beside each:")
+        print("    no version recorded (%d)" % len(no_record))
         for _nr in sorted(no_record)[:12]:
-            printInfo("    " + _nr)
+            _n, _sep, _b = _nr.partition(" (book: ")
+            print("      %-22s %-16s %s" % (_n, "?", ("book " + _version_part(
+                _b.rstrip(")"))) if _sep else ""))
         if len(no_record) > 12:
-            printInfo("    ... and %d more" % (len(no_record) - 12))
-        printInfo("    the installed version, if the script still names it:"
-                  "  packagemanager info <name>")
+            print("      ... and %d more" % (len(no_record) - 12))
+        print(f"      {colors.dim}the installed version: packagemanager info "
+              f"<name>{colors.normal}")
     if unjudged:
-        printInfo(f"  {len(unjudged)} with no completed-install record here "
-                  f"(the LFS build tracks these in its own manifests):")
-        printInfo("    " + ", ".join(sorted(unjudged)[:12])
-                  + (" ..." if len(unjudged) > 12 else ""))
+        print("    no install record (%d)" % len(unjudged))
+        print("      %s" % (", ".join(sorted(unjudged)[:12])
+                             + (" ..." if len(unjudged) > 12 else "")))
+        print(f"      {colors.dim}the LFS build keeps its own records for these"
+              f"{colors.normal}")
         # SAY WHAT TO DO INSTEAD.  Asking to update a package this system has
         # never installed is a reasonable thing to try, and "cannot judge" is
         # a true answer to a question the user did not mean to ask.  If they
@@ -8518,25 +8624,25 @@ def _report_no_book(no_book, consult_lfs, no_record=(), unjudged=(),
             _want = [u for u in sorted(unjudged)
                      if any(u.lower() == n.lower() for n in _named)]
             if _want:
-                printInfo("  These have no record here because they are NOT "
-                          "INSTALLED.  To build them:")
-                printInfo("    packagemanager install %s --run --recursive"
+                printInfo("      they are NOT INSTALLED.  To build them:")
+                printInfo("        packagemanager install %s --run --recursive"
                           % " ".join(_want[:6]))
     if no_book:
-        printInfo(f"  {len(no_book)} not in the BLFS book at all.")
-    printInfo("  The LFS book answers for these:")
+        print("    not in BLFS (%d)" % len(no_book))
     if not consult_lfs:
-        printInfo("    check them with:  lfs update")
+        print(f"    {colors.dim}the LFS book answers for these: lfs update"
+              f"{colors.normal}")
         return
+    print(f"    {colors.dim}the LFS book's answer for these:{colors.normal}")
     kind, payload = _lfs_update_report(rest)
     if kind == "failed":
-        printWarning(f"    could not ask lfs ({payload}) -- these are UNCHECKED.")
-        printInfo("    run it yourself:  lfs update")
+        printWarning(f"      could not ask lfs ({payload}) -- these are UNCHECKED.")
+        printInfo("      run it yourself:  lfs update")
     elif kind == "current":
-        printInfo("    " + (payload or "all current with the LFS book."))
+        print("      " + (payload or "all current with the LFS book."))
     else:
         for ln in payload:
-            print("    " + ln)
+            print("      " + ln.strip())
 
 
 def _systemctl_users(steps):
@@ -8790,14 +8896,51 @@ def cmd_update(args):
         "R" if args.dependents else "",
         "e" if args.ignore_recommended else "", "o" if args.optional else "",
         "c" if getattr(args, "clean", False) else "",
-        "i" if getattr(args, "reinstall", False) else ""])
+        "i" if getattr(args, "reinstall", False) else "",
+        "d" if getattr(args, "downgrade", False) else ""])
     base = ",".join(sorted(args.packages)) if args.packages else "all"
     plan_key = base + (("#" + flag_sig) if flag_sig else "")
     kind_of = {}                                     # anchor -> required/recommended/...
 
     cached = use_stored_plan("update", plan_key, assume_yes=args.yes) if args.run else None
     no_book, no_record, unjudged, uptodate = [], [], [], []
-    git_tracked = []
+    git_tracked, ahead = [], []
+    _git_rows, _git_hints = [], []     # LEFT ALONE: (name, ref, state), (why, command)
+
+    def _show_left_alone():
+        """git packages and packages newer than the book: one section."""
+        if not (_git_rows or ahead):
+            return
+        _section("LEFT ALONE (%d)" % (len(_git_rows) + len(ahead)))
+        if _git_rows:
+            print("    from git (%d)%s" % (len(_git_rows),
+                  "" if _git_hints else "  -- all where their ref says"))
+            for _n, _ref, _state in _git_rows:
+                print("      %-22s %-16s %s" % (_n, _ref, _state))
+            for _why, _cmd in _git_hints:
+                print("      %s:" % _why)
+                print("        %s" % _cmd)
+            print("      %sdetails: packagemanager git-status%s"
+                  % (colors.dim, colors.normal))
+        if ahead:
+            print("    newer here than the book (%d)" % len(ahead))
+            for _n, _iv, _bv, _h in sorted(ahead):
+                print("      %-22s %-16s book %s" % (_n, _version_part(_iv),
+                                                    _version_part(_bv)))
+            print("      %sthe book's version instead: packagemanager update <pkg>"
+                  " --downgrade --run%s" % (colors.dim, colors.normal))
+
+    def _summary(n_plan):
+        """Where every checked package went, in one line -- the numbers add up."""
+        if not _checked:
+            return
+        _nj = len(no_book) + len(no_record) + len(unjudged)
+        _parts = ["%d to update" % n_plan, "%d current" % len(uptodate)]
+        if git_tracked or ahead:
+            _parts.append("%d left alone" % (len(git_tracked) + len(ahead)))
+        if _nj:
+            _parts.append("%d not judged here" % _nj)
+        printInfo("  " + " · ".join(_parts))
     _checked = 0
 
     if cached is not None:
@@ -8845,12 +8988,13 @@ def cmd_update(args):
             if _ob:
                 _k = os.path.basename(_ob)
                 _other[_k] = _other.get(_k, 0) + 1
-        _books_txt = (f" ({_bk})" if _bk else "")
+        # ONE LINE SAYS WHAT IS COMPARED WITH WHAT (1.14.523: the layout)
+        _books_txt = "BLFS " + (_bk or "(default book)")
         if _other:
-            _books_txt += "; " + ", ".join("%d from %s" % (v, k)
-                                            for k, v in sorted(_other.items()))
-        printInfo(f"Checking {len(names)} package(s) against the book"
-                  + _books_txt + "...")
+            _books_txt += "".join(" · %d read from %s" % (v, _book_label(k))
+                                  for k, v in sorted(_other.items()))
+        printHeader("update")
+        printInfo(f"  {len(names)} package(s) · {_books_txt}")
         named = set(args.packages) if args.packages else set()
         plan, not_installed = [], []
         # Two silent exits used to swallow most of a real system.  Every
@@ -8918,6 +9062,17 @@ def cmd_update(args):
                 git_tracked.append((name, u.version, bv))
                 continue
             outdated = not _same_version(bv, u.version)
+            # NEWER HERE THAN THE BOOK IS NOT AN UPDATE: built from a newer
+            # book (svn, an earlier default).  --reinstall does not take it
+            # back either -- late-deps and rebuild-needed pass --reinstall,
+            # and a rebuild that downgrades is not a rebuild.  Only
+            # --downgrade, naming it, builds the book's older version.
+            if outdated and _version_order(u.version, bv) == 1:
+                if getattr(args, "downgrade", False) and (name in named or anchor in named):
+                    plan.append((anchor, name, u.version, bv))
+                else:
+                    ahead.append((name, u.version, bv, u.home))
+                continue
             if outdated:
                 plan.append((anchor, name, u.version, bv))
             elif getattr(args, "reinstall", False):
@@ -8945,36 +9100,34 @@ def cmd_update(args):
             # question there is whether a newer tag exists, and taking it is a
             # decision, not an update.  Both are answered here rather than
             # left to the reader.
-            print()
-            printInfo("  %d package(s) follow GIT, not the book:"
-                      % len(git_tracked))
+            # collected; printed under LEFT ALONE with the rest
             _moved, _tagged = [], []
             for _n, _iv, _bv in git_tracked:
                 _st = _git_pkg_state(_n) if not getattr(args, "no_git_check",
                                                         False) else None
                 if _st:
-                    print(_git_pkg_line(_st))
+                    _git_rows.append(_git_row(_st))
                     if _st["kind"].endswith("branch") and _st["remote"] \
                             and _st["local"][:12] != _st["remote"][:12]:
                         _moved.append(_n)
                     if _st["newer_tags"]:
                         _tagged.append(_st)
                 else:
-                    printInfo("    %-22s tracked as %-20s (the book has %s)"
-                              % (_n, _iv, _bv or "no page"))
+                    _git_rows.append((_n, "git", "the book has %s"
+                                      % _version_part(_bv or "") if _bv else "no page"))
             _follow_new = [s["name"] for s in _tagged if s.get("follow")]
             _tagged = [s for s in _tagged if not s.get("follow")]
             if _moved:
-                printInfo("    behind their branch -- fetch, rebuild, install:")
-                printInfo("      packagemanager update %s --run" % " ".join(_moved))
+                _git_hints.append(("behind their branch -- fetch, rebuild, install",
+                                   "packagemanager update %s --run" % " ".join(_moved)))
             if _follow_new:
-                printInfo("    a newer release out (they follow the newest):")
-                printInfo("      packagemanager update %s --run" % " ".join(_follow_new))
+                _git_hints.append(("a newer release out (they follow the newest)",
+                                   "packagemanager update %s --run" % " ".join(_follow_new)))
             for _st in _tagged:
-                printInfo("    %s is pinned to %s, and %s is out:"
-                          % (_st["name"], _st["ref"], _st["newer_tags"][-1]))
-                printInfo("      packagemanager git-ref %s %s --run"
-                          % (_st["name"], _st["newer_tags"][-1]))
+                _git_hints.append(("%s is pinned to %s, and %s is out"
+                                   % (_st["name"], _st["ref"], _st["newer_tags"][-1]),
+                                   "packagemanager git-ref %s %s --run"
+                                   % (_st["name"], _st["newer_tags"][-1])))
             # --run DOES IT (1.14.490): `stack update <name> --run` listed
             # the git packages behind and built none of them
             _git_now = _moved + _follow_new
@@ -8984,13 +9137,25 @@ def cmd_update(args):
                 _ga = argparse.Namespace(**vars(args))
                 _ga.packages, _ga.stack, _ga.select = list(_git_now), None, False
                 cmd_update(_ga)
-            if not _moved and not _tagged and not _follow_new:
-                printInfo("    every one of them is where its ref says it"
-                          " should be")
-            printInfo("    the whole picture:  packagemanager git-status")
-            printInfo("    (taking the BOOK's page instead would be a"
-                      " different build:")
-            printInfo("     `packagemanager update <pkg> --reinstall --run`.)")
+
+        if ahead:
+            # listed under LEFT ALONE.  A rebuild that was ASKED for (late-deps, rebuild-needed, by hand)
+            # is the installed version again: its own script is there
+            _want = [a for a in ahead if getattr(args, "reinstall", False)
+                     and (a[0] in named)]
+            for _n, _iv, _bv, _h in _want:
+                _own = os.path.join(_h or "", "install_" + _iv) if _h else ""
+                _own = _own if _own and os.path.isfile(_own) else ""
+                if not _own and _h and os.path.isdir(_h):
+                    _vp = _version_part(_iv).lower()
+                    _own = next((os.path.join(_h, f) for f in sorted(os.listdir(_h))
+                                 if f.startswith("install_") and f.lower().endswith("-" + _vp)),
+                                "")
+                printWarning(f"  {_n}: NOT rebuilt -- --reinstall builds the book's "
+                             f"{_bv}, older than the {_iv} installed.")
+                if _own:
+                    printInfo(f"    to rebuild {_iv} itself:  packagemanager update {_n}"
+                              f" --local {_own} --run")
 
         # named packages that are already current: offer to re-apply
         for anchor, name, iv, bv in uptodate:
@@ -9014,17 +9179,16 @@ def cmd_update(args):
                 plan.append((anchor, name, "(reinstall)", bv))
 
     if not plan:
-        _bk = _current_blfs_book()
-        printSuccess("Nothing to update from the BLFS book"
-                     + (f" ({_bk})" if _bk else "")
-                     + " -- every package it carries is current.")
+        _summary(0)
+        _section("UPDATE")
+        printSuccess("    nothing -- every package the book carries is current"
+                     + (" (or newer here)" if ahead else ""))
+        _show_left_alone()
         # consulted on --run too: with no BLFS work to do, the run has time,
         # and "check them with: lfs update" is a worse answer than the answer
         _report_no_book(no_book, consult_lfs=True,
                         named=getattr(args, "packages", None) or [],
-                        no_record=no_record, unjudged=unjudged,
-                        uptodate_n=len(uptodate),
-                        total=_checked or None)
+                        no_record=no_record, unjudged=unjudged)
         clear_plan("update", plan_key)
         return
 
@@ -9051,18 +9215,29 @@ def cmd_update(args):
 
     script_dir = args.outdir or os.path.join(TMP_DIR, "install_files")
     os.makedirs(script_dir, exist_ok=True)
-    printHeader(f"Update plan ({len(plan)} package(s))")
-    print()
+    if cached is None:
+        _summary(len(plan))
+    _section(f"UPDATE ({len(plan)})")
     steps = []
-    for anchor, name, iv, bv in plan:
-        path = resolve_script(name, bv, script_dir, assume_yes=args.yes,
-                              force_regen=getattr(args, "regenerate", False))
-        if not path:
-            continue
-        steps.append((anchor, name, iv, bv, path))
-        reason = reason_str(anchor)
-        rc_col = f"  {colors.dim}({reason}){colors.normal}" if reason else ""
-        print(f"  {name:<22} {iv}  ->  {colors.cyan}{bv}{colors.normal}{rc_col}")
+    # the table, not the bookkeeping: "regenerating", "read from svn" are
+    # what the tool does on its own -- said during --run, not in the plan
+    _PLAN_QUIET[0] = _QUIET_BOOK_NOTES[0] = True
+    try:
+        for anchor, name, iv, bv in plan:
+            path = resolve_script(name, bv, script_dir, assume_yes=args.yes,
+                                  force_regen=getattr(args, "regenerate", False))
+            if not path:
+                continue
+            steps.append((anchor, name, iv, bv, path))
+            reason = reason_str(anchor)
+            _ob = _book_override(anchor)
+            _note = ", ".join(x for x in (reason, _book_label(_ob) if _ob else "") if x)
+            rc_col = f"  {colors.dim}{_note}{colors.normal}" if _note else ""
+            _iv = iv if iv.startswith("(") else _version_part(iv)
+            print(f"    {name:<22} {_iv:<16} ->  {colors.cyan}{_version_part(bv):<16}"
+                  f"{colors.normal}{rc_col}")
+    finally:
+        _PLAN_QUIET[0] = _QUIET_BOOK_NOTES[0] = False
 
     # loud warning if any package would build from an OLD-format script
     if not getattr(args, "regenerate", False):
@@ -9185,6 +9360,7 @@ def cmd_update(args):
     # "the LFS book answers for this" directly above the same package in the
     # plan printed every stale package twice.
     _planned_now = {n.lower() for _a, n, _i, _b, _p in steps}
+    _show_left_alone()
     _report_no_book([n for n in no_book if n.lower() not in _planned_now],
                     named=getattr(args, "packages", None) or [],
                     consult_lfs=False,
@@ -9195,7 +9371,6 @@ def cmd_update(args):
     _conflict_names = {c[0] for c in conflicts}
 
     if not args.run:
-        print()
         if args.select:
             printInfo(f"Dry run -- you narrowed this to {len(steps)} package(s). "
                       f"It's cached under key '{plan_key}'.\n"
@@ -9221,44 +9396,37 @@ def cmd_update(args):
                     "--keep-sources" if getattr(args, "keep_sources", False) else "",
                     "-e" if args.ignore_recommended else "",
                     "--optional" if args.optional else "") if f] + ["--run"])
-            _report_stale_requires([st[1] for st in steps],
-                                   _verbose=getattr(args, "verbose", False))
-            # WHERE THE WHOLE LIST IS.  Asking about one package tells you
-            # nothing about the rest, and the command for "everything the
-            # book has moved on from" is this one with no name after it.
-            # WHAT WILL ACTUALLY CHANGE, in one line.  The requirement
-            # report above lists a dozen packages and reads like a plan; it
-            # is not one, and saying so beats hoping the header is noticed.
-            printInfo("  this plan updates %d package(s): %s"
-                      % (len(steps), ", ".join(st[1] for st in steps[:10])
-                         + (" ..." if len(steps) > 10 else "")))
-            printInfo("    nothing else is touched -- the requirements above"
-                      " are a comparison, not a list of work.")
+            # WHAT WILL ACTUALLY CHANGE, in one line -- when the requirement
+            # report printed: it lists a dozen packages and reads like a
+            # plan; it is not one.  Without it the UPDATE table says it.
+            if _report_stale_requires([st[1] for st in steps],
+                                      _verbose=getattr(args, "verbose", False)):
+                printInfo("  this plan updates %d package(s): %s"
+                          % (len(steps), ", ".join(st[1] for st in steps[:10])
+                             + (" ..." if len(steps) > 10 else "")))
+                printInfo("    nothing else is touched -- the requirements above"
+                          " are a comparison, not a list of work.")
+            _section("RUN  (dry run -- nothing was changed)")
+            print(f"    {exact}")
             if args.packages and not getattr(args, "stack", None):
-                printInfo("  other ways to choose:")
-                printInfo("    packagemanager update                    #"
-                          " everything the book has moved past")
-                printInfo("    packagemanager stack update media        #"
-                          " just that stack's packages")
-                printInfo("    packagemanager stack update media --select"
-                          " --run   # pick from them")
-            printInfo(f"Dry run -- this exact command runs THIS plan ({len(steps)} "
-                      f"package(s)):\n    {exact}")
-            printInfo(f"(cached under key '{plan_key}', so --run reuses/resumes it).")
+                # WHERE THE WHOLE LIST IS: the command for "everything the
+                # book has moved on from" is this one with no name after it
+                print(f"    {colors.dim}other ways to choose:  packagemanager update"
+                      f"  (everything the book has moved past)  ·  packagemanager"
+                      f" stack update media [--select]{colors.normal}")
         if args.reinstall:
-            printInfo("Note: --reinstall reuses each package's edited "
-                      "install_<ver> script if present; add --regenerate to "
-                      "rebuild the scripts from the book instead.")
+            print(f"    {colors.dim}--reinstall reuses an edited install_<ver>;"
+                  f" --regenerate takes the book's{colors.normal}")
         if getattr(args, "clean", False):
-            printInfo("Old files: each package's files from the previous version "
-                      "that the new one no longer installs are removed after it "
-                      "installs (--no-clean keeps them).")
+            print(f"    {colors.dim}old files are removed after each install"
+                  f" (--no-clean keeps them){colors.normal}")
+        print(f"    {colors.dim}plan cached as '{plan_key}': --run resumes it{colors.normal}")
         return
 
+    # --run WAS THE ANSWER (1.14.524).  "Update 1 package(s) now?" right
+    # after `update --run` asked the same question twice; the dry run is
+    # where the plan is read, --run is the yes.
     print()
-    if not args.yes and not ask_yes_no(f"Update {len(steps)} package(s) now?"):
-        printWarning("Aborted.")
-        return
     pm = find_pm_install()
     install_only = getattr(args, "install_only", False)
     env = {**os.environ, "PM_MODE": "install" if install_only else "update",
@@ -14919,7 +15087,12 @@ def script_edited(text):
     Compares the embedded '### pm_md5=' checksum to the script's actual content.
     Returns True (edited), False (pristine), or None (no checksum -- unknown,
     e.g. a very old or hand-written script)."""
-    m = re.search(r'^### pm_md5=([0-9a-f]+)\s*$', text, re.M)
+    # NOT anchored at the line's end (1.14.519).  Restamps before 1.14.519
+    # split the stamp line: "### pm_md5=<hex> origin=blfs".  Taking the
+    # checksum line out (below) joins it again, so the checksum is good --
+    # but the anchored match saw no checksum, and migrate-scripts sent 207
+    # untouched scripts to a hand-merge as "no baseline".
+    m = re.search(r'^### pm_md5=([0-9a-f]+)', text, re.M)
     if not m:
         return None
     stored = m.group(1)
@@ -15025,7 +15198,9 @@ def _restamp_script(path):
             f'#!/bin/bash\n### generated by blfs (hand-merged) -- '
             f'script format v{cur}', 1)
     digest = hashlib.md5(text.encode()).hexdigest()
-    text = re.sub(r'(### generated by blfs[^\n]*script format v\d+)',
+    # after the WHOLE stamp line (1.14.519): after "format vN" alone put
+    # " origin=blfs" on the checksum line -- which then read as no checksum
+    text = re.sub(r'(### generated by blfs[^\n]*script format v\d+[^\n]*)',
                   lambda m: m.group(1) + f'\n### pm_md5={digest}', text, count=1)
     try:
         with open(path, "w") as f:
@@ -15043,7 +15218,8 @@ def _script_origin(text):
     wording, so an LFS-book script failed the format test and was reported as
     OLD-format -- with advice that would have rewritten it into a BLFS one.
     Recognising the other dialect was the containment; asking is the fix."""
-    m = re.search(r"script format v\d+\s+origin=(\w+)", text or "")
+    m = re.search(r"script format v\d+\s+origin=(\w+)",
+                  re.sub(r"\n### pm_md5=[0-9a-f]+", "", text or ""))
     if m:
         return m.group(1)
     # Legacy, before the shared stamp: infer from each tool's own mark.
@@ -15057,6 +15233,45 @@ def _script_origin(text):
 def _is_lfs_book_script(text):
     """Was this script generated by `lfs` from the LFS book?"""
     return _script_origin(text) == "lfs"
+
+
+# A STACK'S GIT OR TAR LINE IS NOT THE BOOK'S PAGE (1.14.521).
+# migrate-scripts offered sdl3 for a hand-merge: on the left the book's
+# SDL3-3.4.14 tarball, on the right sway.stack's `git sdl3 ref=latest:
+# release-3.*` (3.4.22) -- "i never modified them", and adopting the left
+# swapped gst-plugins-rs's git build for the book's tarball.  Those scripts
+# are written from the stack line on every stack run; the line is their
+# source, the book never was.  Same for `packagemanager template`.
+def _is_own_script(text):
+    """Written by packagemanager from a stack line or a template?"""
+    return (_script_origin(text) == "packagemanager"
+            or re.search(r'(?m)^is_git="1"', text or "") is not None)
+
+
+def _as_this_machine(name, book_path):
+    """The book's script as a generation HERE leaves it: machine.conf's
+    options, then the SysV page's switches -- resolve's order.  None if it
+    cannot be built."""
+    import tempfile as _tf, contextlib as _cl, io as _io
+    tpath = None
+    try:
+        with _tf.NamedTemporaryFile("w", delete=False, suffix=".sh") as tmp:
+            tmp.write(open(book_path, encoding="utf-8", errors="replace").read())
+            tpath = tmp.name
+        # quietly: a comparison, not a generation
+        with _cl.redirect_stdout(_io.StringIO()), _cl.redirect_stderr(_io.StringIO()):
+            if _machine_opts_for(name):
+                _apply_machine_opts_inner(name, tpath)
+            _apply_sysv_switches(name, tpath)
+        return open(tpath, encoding="utf-8", errors="replace").read()
+    except Exception:
+        return None
+    finally:
+        if tpath:
+            try:
+                os.unlink(tpath)
+            except OSError:
+                pass
 
 
 def _package_script_outdated(name, current_ver):
@@ -15081,8 +15296,11 @@ def _package_script_outdated(name, current_ver):
 
 
 def _script_norm(text):
-    """Script content for comparison: drop the derived checksum line."""
-    return re.sub(r'\n### pm_md5=[0-9a-f]+', '', text or '')
+    """Script content for comparison: drop the derived checksum line, and
+    which blfs release stamped it -- acpid from blfs 1.14.514 and from
+    1.14.519, line for line the same below the stamp, is up to date."""
+    t = re.sub(r'\n### pm_md5=[0-9a-f]+', '', text or '')
+    return re.sub(r'(?m)^(### generated by blfs) \S+ --', r'\1 _ --', t)
 
 
 def classify_script(name, script_dir):
@@ -15092,12 +15310,24 @@ def classify_script(name, script_dir):
       edited      -- you changed it (differs, and it's not pristine)
       outdated    -- book has newer commands, but you made no edits (safe to adopt)
       no-baseline -- differs and has no checksum (can't tell -- treat like edited)
+      lfs-book    -- written by `lfs` from the LFS book: not compared
+      own         -- written from a stack's git/tar line or a template: not compared
       no-script / not-in-book -- nothing to compare
     """
     cand = _canonical_script_path(name)
     if not cand:
         return ("no-script", None, None, None)
     old = open(cand, encoding="utf-8", errors="replace").read()
+    # AN LFS-BOOK SCRIPT IS NOT THE BLFS PAGE OF THE SAME NAME (1.14.515).
+    # migrate-scripts put gcc into a hand-merge: on the left BLFS's
+    # "GCC-16.2.0", a REBUILD with Fortran, Go, Objective-C and Modula-2, on
+    # the right the LFS chapter-8 gcc -- "totally dont know what to do
+    # here".  Two different jobs, not two versions of one.  `lfs` writes
+    # and regenerates these: lfs build-system crosschain <pkg> --regenerate.
+    if _is_lfs_book_script(old):
+        return ("lfs-book", cand, None, None)
+    if _is_own_script(old):
+        return ("own", cand, None, None)
     rc, out, err = run_blfs(["script", name, "-o", script_dir])
     m = re.search(r"^Created (.+)$", out, re.M)
     if rc != 0 or not m:
@@ -15106,6 +15336,14 @@ def classify_script(name, script_dir):
     book = open(book_path, encoding="utf-8", errors="replace").read()
     book_nv = _script_name_version(book_path) or _script_name_version(cand)
     if _script_norm(old) == _script_norm(book):
+        return ("up-to-date", cand, book_path, book_nv)
+    # WHAT A GENERATION HERE WRITES IS UP TO DATE (1.14.521).  mesa, cairo,
+    # shadow ... carry machine.conf's options or the SysV page's switches,
+    # merged in after the book: against the bare book they read "book
+    # changed", were "auto-migrated" to the bare book, got the merge again
+    # at the next build -- and were offered again, every run.
+    _here = _as_this_machine(name, book_path)
+    if _here is not None and _script_norm(old) == _script_norm(_here):
         return ("up-to-date", cand, book_path, book_nv)
     ed = script_edited(old)
     if ed is False:
@@ -15193,7 +15431,8 @@ def _only_machine_opts_differ(name, old, cand, book_path, book_nv):
 _SCRIPT_STATUS_COLOR = {"up-to-date": colors.green, "outdated": colors.cyan,
                         "machine.conf": colors.cyan,
                         "edited": colors.yellow, "no-baseline": colors.yellow,
-                        "no-script": colors.dim, "not-in-book": colors.dim}
+                        "no-script": colors.dim, "not-in-book": colors.dim,
+                        "own": colors.dim, "lfs-book": colors.dim}
 
 
 def cmd_script_status(args):
@@ -15242,7 +15481,11 @@ def cmd_script_status(args):
     print(f"\n  {colors.dim}up-to-date=matches book  edited=you changed it  "
           f"outdated=book newer (no edits)  no-baseline=can't tell{colors.normal}")
     print(f"  {colors.dim}machine.conf=differs only by machine.conf's options, "
-          f"which are re-applied: safe to --regenerate{colors.normal}\n")
+          f"which are re-applied: safe to --regenerate{colors.normal}")
+    print(f"  {colors.dim}lfs-book=written by lfs from the LFS book: lfs regenerates "
+          f"it, not compared with BLFS{colors.normal}")
+    print(f"  {colors.dim}own=written from a stack's git/tar line or a template: "
+          f"not the book's, not compared{colors.normal}\n")
     for name, st, cand in rows:
         color = _SCRIPT_STATUS_COLOR.get(st, "")
         print(f"  {name:<24} {color}{st:<12}{colors.normal} {cand or ''}")
@@ -15415,12 +15658,18 @@ def cmd_migrate_scripts(args):
     os.makedirs(script_dir, exist_ok=True)
     current_ver = _current_script_version()
 
-    pristine, edited, already, cannot = [], [], 0, 0
+    pristine, edited, already, cannot, lfs_book, own = [], [], 0, 0, 0, 0
     for name in sorted(set(names)):
         if not os.path.isdir(pkgusr_home(name)):
             continue
         st, cand, book_path, book_nv = classify_script(name, script_dir)
         if st == "no-script":
+            continue
+        if st == "lfs-book":
+            lfs_book += 1
+            continue
+        if st == "own":
+            own += 1
             continue
         if st == "not-in-book":
             cannot += 1
@@ -15441,10 +15690,19 @@ def cmd_migrate_scripts(args):
     # ---- compact report (no per-package warning spam) ----
     printHeader("migrate-scripts")
     print(f"\n  {len(pristine)} to auto-migrate  (book changed, no local edits)")
-    print(f"  {len(edited)} to hand-merge in {difftool()}  (you edited them)")
-    print(f"  {already} up to date" + (f"   {cannot} not in book" if cannot else ""))
+    # the names UNDER their own count: printed after the LFS-book line, 207
+    # BLFS packages read as "from the LFS book"
+    print(f"  {len(edited)} to hand-merge in {difftool()}  (edited, or no checksum"
+          f" to tell)")
     for name, _c, _b, _nv, _o, reason in edited:
-        print(f"    - {name:<22} ({'you edited it' if reason == 'edited' else 'no baseline'})")
+        print(f"    - {name:<22} ({'you edited it' if reason == 'edited' else 'no checksum'})")
+    print(f"  {already} up to date" + (f"   {cannot} not in book" if cannot else ""))
+    if lfs_book:
+        print(f"  {lfs_book} from the LFS book -- not BLFS's to migrate; lfs regenerates"
+              f" them (lfs build-system crosschain <pkg> --regenerate)")
+    if own:
+        print(f"  {own} from a stack's git/tar line or a template -- not the book's;"
+              f" the stack writes them again on every run")
 
     if not args.run and not args.vimdiff:
         print()
@@ -16583,6 +16841,7 @@ _STATE_COLOR = {
     "no install script": "yellow", "no file list": "yellow",
 }
 _QUIET_BOOK_NOTES = [False]      # a view prints its table, not "read from <book>"
+_PLAN_QUIET = [False]            # update's plan table: no "-- regenerating" notes
 
 
 def _print_table(head, rows, state_col=None, indent="  "):
@@ -16892,6 +17151,35 @@ def _lfs_core_line():
             % (len(rows), _book, ", ".join(x[0] for x in rows[:6]) + (" ..." if len(rows) > 6 else "")))
 
 
+def _stack_dep_packages(entries, avoid):
+    """THE PACKAGES A STACK'S BOOK ENTRIES PULL IN: [(anchor, name_version)]
+    in build order, and the names the avoid list kept out.  The walk the
+    build uses -- each entry's deps=, the avoid list -- and the one list
+    `stack <name> --status` and `stack update <name>` both read (1.14.514):
+    the status counted 175 dependencies "behind" and pointed at `stack
+    update`, which looked at the stack's own entries only."""
+    seen, pkgs, avoided = set(), [], set()
+    for e in entries:
+        if e["kind"] != "book":
+            continue
+        try:
+            order, _missing = blfs_order_anchors(
+                e["target"], no_recommended=(e["opts"].get("deps") == "required"))
+        except SystemExit:
+            continue
+        for anchor, nv, _kind, _parent in order:
+            # the entry itself is built even when avoided elsewhere: a
+            # package the stack NAMES is built, as on the command line
+            if (anchor.lower() != e["target"].lower()
+                    and any(anchor.lower() == a.lower() for a in avoid)):
+                avoided.add(anchor)
+                continue
+            if anchor not in seen:
+                seen.add(anchor)
+                pkgs.append((anchor, nv))
+    return pkgs, avoided
+
+
 def _stack_update(name, path, args):
     """`stack update <name>` (and `update --stack <name>`): ONE answer.
 
@@ -16906,6 +17194,26 @@ def _stack_update(name, path, args):
     entries, rows = _stack_rows(path, True)
     if rows is None:
         return 1
+    # WHAT THE ENTRIES PULLED IN (1.14.514).  "62 packages while my system
+    # has 387": the report judged the stack's own lines, never the book
+    # dependencies a build of them installed -- a libpng behind the book
+    # showed up nowhere but in `stack --status`.  Judged like any book
+    # package (each against its own book), as `dep` rows.
+    try:
+        _avoid = [e["target"] for e in _parse_stack_file(path) if e["kind"] == "avoid"]
+    except (OSError, ValueError):
+        _avoid = []
+    _named = {r[1].lower() for r in rows}
+    _real = [e for e in entries if e]
+    _nbook = sum(1 for e in _real if e.get("kind") == "book")
+    if _nbook:
+        printInfo("  walking what %d book entr%s pulled in ..."
+                  % (_nbook, "y" if _nbook == 1 else "ies"))
+    _pk, _avoided = _stack_dep_packages(_real, _avoid)
+    _vm = {}
+    dep_rows = [["dep", a] + list(_book_view(a, _vm))
+                for a, _nv in _pk if a.lower() not in _named]
+    rows = rows + dep_rows
     upd = [r for r in rows if r[-1] == "update available"]
     printHeader("update: stack %s" % name)
     if upd:
@@ -16915,16 +17223,19 @@ def _stack_update(name, path, args):
     print()
     n_book = sum(1 for r in rows if r[0] == "book" and r[-1] in ("current", "newer than book"))
     n_rel = sum(1 for r in rows if r[0] in ("git", "tar") and r[-1] == "current")
+    n_dep = sum(1 for r in dep_rows if r[-1] in ("current", "newer than book"))
     _labels = sorted({r[4] for r in rows if r[0] == "book" and r[4]})
     kinds = {}
     for r in upd:
-        k = "from the book" if r[0] == "book" else ("git" if r[0] == "git" else "releases")
+        k = ("from the book" if r[0] == "book" else "dependencies" if r[0] == "dep"
+             else "git" if r[0] == "git" else "releases")
         kinds[k] = kinds.get(k, 0) + 1
     if upd:
         printInfo("  %d update(s): %s" % (len(upd), ", ".join(
             "%d %s" % (v, k) for k, v in sorted(kinds.items()))))
-    printInfo("  current: %d with the book (%s), %d git/releases at their newest"
-              % (n_book, ", ".join(_labels) or "-", n_rel))
+    printInfo("  current: %d with the book (%s), %d git/releases at their newest,"
+              " %d dependencies with the book"
+              % (n_book, ", ".join(_labels) or "-", n_rel, n_dep))
     _pin = [r[1] for r in rows if r[0] == "tar" and r[4] == "tarball"]
     if _pin:
         printInfo("  fixed version, no release list to ask: %s" % ", ".join(_pin))
@@ -16937,6 +17248,21 @@ def _stack_update(name, path, args):
     _lc = _lfs_core_line()
     if _lc:
         printInfo("  " + _lc)
+    # EVERY PACKAGE ON THE SYSTEM, ACCOUNTED FOR: what this report judged,
+    # and what it did not, with the one command that judges all of them.
+    try:
+        _users = {u.lower() for u in list_all_users()}
+    except Exception:
+        _users = set()
+    if _users:
+        _ent = {r[1].lower() for r in rows if r[0] in ("book", "git", "tar")} & _users
+        _dep = {r[1].lower() for r in dep_rows} & _users - _ent
+        _rest = len(_users) - len(_ent) - len(_dep)
+        printInfo("  this system: %d packages -- %d entries of this stack, %d their"
+                  " dependencies, %d other (the LFS core above, config steps, and"
+                  " what no stack names)" % (len(_users), len(_ent), len(_dep), _rest))
+        if _rest:
+            printInfo("  every one of them:  packagemanager update")
     if not upd:
         return 0
     if not args.run:
@@ -17770,34 +18096,12 @@ def cmd_stack(args):
         # book entry's dependency order and report the PACKAGES -- installed,
         # remaining, and what comes next -- using install_tag, the same
         # judgement `search` and the install plan use, so all three agree.
-        seen, pkgs, skipped_by_avoid = set(), [], set()
-        for e, _st in rows:
-            if e["kind"] != "book":
-                continue
-            try:
-                # THE SAME GRAPH THE BUILD WILL USE.  Asking without the
-                # entry's deps= showed 272 packages for a plan that builds
-                # 99 -- a status that does not match the run is worse than
-                # no status.
-                order, _missing = blfs_order_anchors(
-                    e["target"],
-                    no_recommended=(e["opts"].get("deps") == "required"))
-            except SystemExit:
-                continue
-            for anchor, nv, _kind, _parent in order:
-                # THE STATUS MUST NOT COUNT WHAT THE RUN WILL SKIP.  The avoid
-                # list reaches the installer (1.12.78) and never reached this
-                # display, so it reported 273 packages for a run that skips
-                # qt6, okular, LibreOffice, CUPS and the rest by name.
-                # ...except the entry itself: a package the stack NAMES is
-                # built, as on the command line (see build_install_plan).
-                if (anchor.lower() != e["target"].lower()
-                        and any(anchor.lower() == a.lower() for a in avoid)):
-                    skipped_by_avoid.add(anchor)
-                    continue
-                if anchor not in seen:
-                    seen.add(anchor)
-                    pkgs.append((anchor, nv))
+        # THE SAME GRAPH THE BUILD WILL USE (each entry's deps=: asking
+        # without it showed 272 packages for a plan that builds 99), and
+        # NOT WHAT THE RUN WILL SKIP (the avoid list: 273 reported for a run
+        # that skips qt6, okular, LibreOffice ...).  One walk, shared with
+        # `stack update` (1.14.514).
+        pkgs, skipped_by_avoid = _stack_dep_packages([e for e, _st in rows], avoid)
         done_pkgs = [(a, v) for a, v in pkgs if "not installed" not in install_tag(a, v)]
         todo = [(a, v) for a, v in pkgs if (a, v) not in set(done_pkgs)]
         # DONE BY ANY STACK: media's entries are built through sway, which
@@ -19613,6 +19917,9 @@ def _build_parser():
                         "(custom or git-based); skips BLFS")
     p.add_argument("--reinstall", action="store_true",
                    help="rebuild even packages that are already up to date")
+    p.add_argument("--downgrade", action="store_true",
+                   help="build the book's version of the NAMED packages even where "
+                        "the installed one is newer (never done otherwise)")
     p.add_argument("--install-only", action="store_true",
                    help="run only the install phase (no recompile) -- use to "
                         "retry after an install-step failure without rebuilding")

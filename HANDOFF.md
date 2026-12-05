@@ -9,16 +9,16 @@ SysV book (`lfs-sysvbook`: 13.1-sysv); BLFS from the **systemd** stable book
 (13.1-systemd), with the svn book -- the **System V Edition** -- for the
 pages that need SysV commands (media.stack `from-book svn`, elogind).
 
-    all six tools at 1.14.511  (lfs-backup has its own: 1.3.12)
-    lfs               ecc1935
-    lfs-helper        2972760
-    packagemanager    33e767a
-    blfs              8a9b48c
-    lfs-phases        01a89d1
+    all six tools at 1.14.524  (lfs-backup has its own: 1.3.13)
+    lfs               7e95e2d
+    lfs-helper        ea43046
+    packagemanager    36e7da6
+    blfs              0918158
+    lfs-phases        3178b49
     lfs-kernel        38efa69   (no version line of its own)
-    lfs-backup        6ab40bc   (1.3.12; replaces lfs-config)
+    lfs-backup        8784604   (1.3.13; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             868 PASS, 0 FAIL  (make check, with both books)
+    suite             881 PASS, 0 FAIL  (make check, with both books)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -51,7 +51,7 @@ is too long to read.
 
 ---
 
-## The state of the machine  (2026-12-04, 1.14.511)
+## The state of the machine  (2026-12-04, 1.14.517)
 
 One laptop (AMD Renoir, ThinkPad-class), two systems:
 
@@ -126,6 +126,50 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
 4. sway: `exec xdg-runtime-share` in the sway config, or no account can open
    a window.  Where the user's sway config lives is not known (the old
    system's `~/.config/sway` held only backgroundImg.jpg); asked.
+21. --run asked again (12-05 03:26) -> 1.14.524, no "now?" after --run.
+20. update layout + svn deps (12-05 02:46) -> 1.14.523.  The 10 "newer
+   here" should now read as current (from svn); woff2 is the one update.
+19. tty1 login prompt twice (12-05 02:24): diagnosis steps sent (agetty
+   reload + --noclear?); no change yet.
+18. update downgrades (12-05 02:24): 11 packages newer than the book were
+   planned backwards -> 1.14.522 (ahead bucket, --downgrade).
+17. migrate-scripts (12-04 18:11): the 6 left were 5 stack git entries
+   (+ libdisplay-info, adopted) -> 1.14.521.  gst-plugins-rs's git script
+   was swapped for the book's: restore install_gst-plugins-rs.bak.
+16. migrate-scripts (12-04 15:45): 207 "hand-merge" scripts, none edited
+   -> 1.14.520 (split checksum line).  Told: Ctrl-C out of the vimdiff
+   round, install, dry run again; expect the hand-merge list near zero.
+15. poppler (12-04 15:01): late-deps --rebuild stopped on poppler's
+   `make prefix=/usr install` (poppler-data's half, run in the ninja build
+   dir).  1.14.519 fixes the generator.  Told: `packagemanager update
+   poppler --run --regenerate` (an old .edited sibling from the hand fix
+   would keep the broken script), then `late-deps --rebuild --run` (19 left).
+14. syswatch (12-04): the management service exists (1.14.518).  The user
+   takes a message to the SwBr chat: swbr drops its battery levels,
+   alert_cmd, the poweroff and its /proc sampling, and reads
+   /run/syswatch/battery and /run/syswatch/cpu; its FIFO gets `alert:`,
+   `critical:` and `info:` lines.  Not known yet: whether swbr's FIFO reader
+   stays open (syswatch drops a line nobody reads), and whether the user
+   wants hibernate (needs resume= and the swapfile's offset on btrfs).
+13. LEDs (12-04 12:41): lid-logo dot off -> cfg leds (1.14.517).  Then the
+   MANAGEMENT SERVICE question -> 14.
+12. umpv (12-04 11:26): /tmp/xdg-n76310/.umpv is u_mpv's, 600 -- the
+   user's own umpv cannot use it.  1.14.516: umpv is a launcher of the mpv
+   account (media.stack app line); `packagemanager stack services --only
+   app-users --run` writes ~/bin/umpv.
+11. migrate-scripts (12-04 11:10) put gcc into a vimdiff: BLFS's
+   GCC-16.2.0 page vs the LFS gcc script.  Told: answer n (keep yours);
+   1.14.515 no longer offers LFS-book scripts.
+10. `stack system update` (12-04 09:52): woff2 1.0.2 -> 1.0.3 (svn) and
+   openvpn v2.7.9 -> v2.7.10 available; 387 p_* homes vs 62+66 judged --
+   answered by 1.14.514 (dep rows, accounting).
+9. Backlight (12-04 01:54): n76310 is in `users` + u_*/nimgnu_* only --
+   no video, so light's 90-backlight.rules (root:video 664) shuts it out.
+   Given: usermod -aG video,audio n76310 now, or 1.14.513's sway-session.
+8. gitsync on the new system (12-04 01:45): no ~/.config/gitsync, no
+   ~/.ssh/gitsync_ed25519, no known_hosts.  The old system is mounted at
+   /mnt/OLD on the new one; path given: make install (1.14.512), then
+   LFS_BACKUP_ROOT=/mnt/OLD lfs-backup create --only ssh,git, restore.
 7. DONE (12-04 01:27): dev projects fine on the new system; umpv
    installed ("my fail, all good" -- the first mpv reinstall had run
    without it).
@@ -269,6 +313,204 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.524 -- --run is the yes
+
+`update --run` asked "Update 1 package(s) now?" -- "we dont need that
+request as i already pass the --run arg".  Removed the second confirmation
+from update, install, clean-old and a local build (install_local).  Kept:
+"Found a dry-run ... Use it?" (re-scan or not is a real choice) and
+"Package-user X doesn't exist -- create it?".
+
+## 1.14.523 -- update: one report in sections; svn-built deps stay svn
+
+"make it a better layout ... easier to view/read/understand".  `update` now
+prints: header + "N package(s) · BLFS <book> · k read from svn", one count
+line (to update · current · left alone · not judged here -- adds up to N),
+then sections UPDATE (versions without the name, book label), LEFT ALONE
+(from git + newer here than the book, one row each, the command under its
+group), NOT JUDGED HERE (no version recorded / no install record / not in
+BLFS + the LFS answer), RUN (the exact command; dim notes).  resolve_script's
+"-- regenerating" and run_blfs's "read from <book>" are quiet while the
+plan table is built (_PLAN_QUIET, _QUIET_BOOK_NOTES).  The requirement
+report names only requirements OLDER than the page asks (gnupg2's newer
+libgcrypt was listed) and returns whether it printed; "this plan updates
+N" is said only after it.
+"did we picked the svn version cause they where deps? than we should stay
+at svn": yes -- consider() builds a dependency from the requester's book
+when that book has it newer (mpv/webkitgtk read svn), but that lived one
+run.  _built_from_stack_book (in _book_override): installed newer than the
+default book, and a stack's from-book has it at that version or newer ->
+that book.  When the default book catches up, the package goes back to it.
+
+## 1.14.522 -- update: newer here than the book is not an update
+
+`packagemanager update` planned 11 packages backwards (CrackLib-2.10.4 ->
+2.10.3, GnuPG-2.5.24 -> 2.5.21, Ruby-4.0.10 -> 4.0.6 ...): built from a
+newer book than the 13.1 it reads now, and `not _same_version` was taken
+for "behind".  _version_order (numbers after the last '-' + digit; None
+when the names differ or only letters differ) -> installed newer goes to
+`ahead`, listed "NEWER here than the book -- left alone", counted in "Of N
+checked".  --reinstall does NOT take them back (late-deps and
+rebuild-needed pass --reinstall; a rebuild that downgrades is not one): a
+named --reinstall warns and points at `update <pkg> --local
+<home>/install_<installed>` when that script is there.  New --downgrade
+(named packages only) builds the book's older version.  install_tag says
+"(newer than the book)" instead of "(book is newer)".
+Also asked (not changed): tty1 shows the login prompt twice after boot,
+the other ttys once.  Most likely an agetty reload (/run/agetty.reload
+touched, or a netlink address event when /etc/issue has \4/\6): tty1 is
+--noclear, so the reprint lands below instead of on a cleared screen.
+Diagnosis steps given; waiting for the answer.
+
+## 1.14.521 -- migrate-scripts: stack git scripts are not the book's
+
+After 1.14.520: 6 hand-merges left -- gst-plugins-rs, opencv, sdl3, seatd,
+wlroots ("no checksum") and libdisplay-info.  The five are stack `git`
+entries: their scripts (origin=packagemanager, the template) are written
+from the stack line; sdl3's left side was the book's SDL3-3.4.14 tarball
+against release-3.4.22 from git.  The user adopted the left for
+gst-plugins-rs (its git script was replaced by the book's; told how to put
+the .bak back).  classify_script: `own` (origin=packagemanager, or
+is_git="1" in an older template) -> not compared, counted on its own line.
+And the 19 "book changed": scripts carrying machine.conf's options / the
+SysV page's switches were compared with the bare book, auto-migrated to it,
+merged again at the next build, offered again.  _as_this_machine builds
+the book script + _apply_machine_opts_inner + _apply_sysv_switches
+(resolve's order) quietly; equal -> up-to-date.
+
+## 1.14.520 -- migrate-scripts: no hand-merge for scripts nobody edited
+
+"207 to hand-merge (you edited them)" -- "i have not editted a single
+file".  acpid's vimdiff differed in the stamp alone; its right side read
+    ### generated by blfs 1.14.514 -- script format v23
+    ### pm_md5=4826abd0cee8f206faae033edf618d69 origin=blfs
+_restamp_md5 / _restamp_script (after a machine.conf merge, a SysV switch,
+a hand-merge) inserted the checksum after "format vN", so " origin=blfs"
+moved onto the checksum line, and script_edited's `\s*$`-anchored match
+saw no checksum: "no baseline" -> hand-merge.  Reproduced exactly: the
+sandbox's acpid with that restamp gives the same 4826abd0.  Now: the
+checksum goes after the whole stamp line (a restamp repairs a split one);
+script_edited reads the split form (removing the line joins it, so the
+checksum is valid); _script_origin too; _script_norm ignores which blfs
+release stamped it (acpid 1.14.514 == 1.14.519 below the stamp ->
+up-to-date).  The report lists the hand-merge names under their count --
+they were printed after the "from the LFS book" line and read as LFS's.
+
+## 1.14.519 -- poppler-data: a skipped block's `cd` takes its followers
+
+late-deps --rebuild stopped on poppler's install phase,
+`make: *** No rule to make target 'install'` -- the OPEN BUG below, back
+because the script was regenerated over the hand fix.  blfs: a block
+skipped for its "If ..." that ends in a source-tree directory (relative
+`cd`/`pushd`; not `..`, not an absolute path) skips every block after it up
+to the next heading -- they were written for a directory nobody entered.
+Those keep their stream (a root block stays in install) and come back with
+their variant when `_enable_one_alternative` enables it (webkitgtk,
+okular).  Whole-book diff, both books: poppler (fixed), webkitgtk (its
+second `ninja install` now commented -- `_drop_orphaned_variant_install`
+matched only the pre-1.14.212 marker), okular (a comment line).
+lfs-helper: a dependency line BEFORE configure's last "done" line (cmake's
+build files written, meson's build targets, config.status's Makefile) was
+optional -- not a cause (`_configure_went_on`); and the repair never
+installs the package that just failed as its own provider (poppler rebuilt
+poppler four times, nested).
+
+## 1.14.518 -- syswatch: battery alerts, the critical poweroff, the bar's data
+
+"maybe its better we create something like a management service/program,
+so my bar dose not have to do that": swbr read the battery, decided the
+warnings, ran `poweroff` at 1 % as the user (needs root) and sampled /proc
+for its workspace dots.  stacks/mytools/syswatch (python3, /usr/sbin, root,
+SysV service S45/K20) does it from boot, bar or no bar:
+/run/syswatch/battery (capacity status ac watts minutes updated, key=value),
+/run/syswatch/cpu (`# cores= interval= updated=`, then `pid ppid cores comm`,
+busiest first), /run/syswatch/state.  Alerts once per level on the way down
+(re-armed above the level or on the cable); at CRITICAL only the critical
+line, then CRITICAL_ACTION after CRITICAL_GRACE unless charging -- then
+`info: ... called off`.  Lines go to the desktop user's swbr.fifo with
+O_NONBLOCK: no reader, line dropped (and logged) -- never a hang.
+poweroff stays the default: hibernate needs resume= (and on btrfs the
+swapfile's offset); without resume= it falls back to poweroff.  LEDs stay
+a udev rule (they must be off at boot, before any daemon).
+stacks/syswatch.sh (cfg syswatch, after leds): /etc/sysconfig/syswatch
+once, the boot script, links only when the script is new, (re)start unless
+in a chroot.  backup.conf [system:boot] carries /etc/sysconfig/syswatch.
+
+## 1.14.517 -- cfg leds: LEDs that stay off
+
+"turn of my thinkpad dot light on startup (save battery)": echo 0 into
+tpacpi::lid_logo_dot lasted until the next boot.  stacks/leds.sh (after
+cfg lid in services.stack): /etc/sysconfig/leds (LEDS_OFF, written once,
+default tpacpi::lid_logo_dot), /etc/udev/rules.d/60-leds-off.rules (one
+add-rule per name, kept for LEDs not here yet), /usr/sbin/leds-off (now,
+and from /etc/acpi/lid.sh after "resumed": the firmware relights the dot
+on wake).  --check: list, rules, program -- not the live LEDs.
+backup.conf [system:boot] carries /etc/sysconfig/leds.
+
+## 1.14.516 -- umpv runs as u_mpv
+
+"the first user touching the socket file will be the only one able to use
+it": umpv reaches its player through $XDG_RUNTIME_DIR/.umpv, created by
+whoever started mpv, mode 600 (srw------- u_mpv) -- and umpv's connect
+raises PermissionError, uncaught, for anyone else.  media.stack: `app mpv
+name=umpv share=display,audio dir=no run="/usr/bin/umpv {}" desktop=no`
+-- a launcher ~/bin/umpv like the playlists, so every call runs umpv as
+u_mpv and files are handed over; the absolute path keeps the account's
+shell off a launcher of the same name.  The shared-users block counts 25
+launchers now.
+
+## 1.14.515 -- migrate-scripts leaves the LFS book's scripts alone
+
+migrate-scripts on the new system opened gcc for a hand-merge: LEFT the
+BLFS page "GCC-16.2.0" (a rebuild with fortran, go, objc, obj-c++, m2,
+no LD=ld / --disable-bootstrap, no cpp link, no sanity checks), RIGHT the
+LFS chapter-8 script (origin=lfs).  classify_script compared every
+canonical script with the BLFS page of the same name; _is_lfs_book_script
+existed and was used only by the format check.  Now an origin=lfs script
+is "lfs-book": not generated, not compared; migrate-scripts counts it
+("from the LFS book -- lfs regenerates them"), script-status shows it.
+
+## 1.14.514 -- stack update judges what the entries pulled in
+
+"how it comes that we just talk about 62 packages while my system has
+387".  `stack update` judged the stack's own lines (66 book, 62 git/tar);
+the book dependencies a build of them installed were judged nowhere but
+in `stack --status`, which counted them "behind" and pointed at `stack
+update`.  _stack_dep_packages(entries, avoid): the status walk (each book
+entry's deps=, the avoid list) as one function, used by both.
+_stack_update adds `dep` rows -- _book_view per dependency, each against
+its own book -- so --run updates them too, counts them in the summary,
+and accounts for every package user: "this system: N packages -- E
+entries, D dependencies, O other (the LFS core above, config steps, what
+no stack names)" with `packagemanager update` for all of them.  Entry
+names come from the rows (the 1.14.491 harness passes None entries).
+
+## 1.14.513 -- the desktop user's device groups
+
+"my default user is not able to set the backlight".  init-accounts makes
+the login account with `-G users` only, and nothing added more; light's
+udev rule gives /sys/class/{backlight,leds}/*/brightness to `video`
+(sway.stack's own comment said the user "must be in video" and only cfg
+power added a group).  sway-session.sh step 4: DESKTOP_GROUPS (default
+"video audio" -- backlight, cameras, /dev/snd; the seat is seatd's, no
+logind uaccess ACLs) via usermod -aG, each read back; a group the system
+lacks is skipped and said; added, never removed.  sway.stack's expect
+also wants the desktop user in video, so a done-cached step re-runs (and
+the script's md5 changed anyway).  mytools.sh's hint: `useradd -m -G
+users`, the groups come from sway-session.
+
+## 1.14.512 -- all of ~/.ssh, and gitsync's config
+
+gitsync on the new system: "no config at ~/.config/gitsync/gitsync.conf",
+then "Identity file ~/.ssh/gitsync_ed25519 not accessible" and "Host key
+verification failed".  [user:ssh] named config, authorized_keys and id_*;
+the old .ssh also held gitsync_ed25519(.pub), known_hosts(.orig/.old), an
+`agent` file.  backup.conf: [user:ssh] is ~/.ssh whole, without agent
+and known_hosts.old (editor ~ files were excluded already); [user:git]
+adds ~/.config/gitsync.  lfs-backup 1.3.13: SECRET_RE covers every file
+in ~/.ssh (a key's name is its owner's choice), so a loose key comes back
+600.
 
 ## 1.14.511 -- make install replaces package-fixes.conf
 
@@ -1365,7 +1607,7 @@ is the good half of that output: `/usr/share/gir-1.0 is owned by 'p_glib2'
 -- asking rather than opening it to every package`, then a collector group
 for the two of them.
 
-## OPEN BUG -- a skipped step leaves its privileged half live (poppler)
+## FIXED in 1.14.519 -- a skipped step leaves its privileged half live (poppler)
 
     make: *** No rule to make target 'install'.  Stop.
     !! phase 'install' FAILED (exit 2)     ...after 218 files installed fine

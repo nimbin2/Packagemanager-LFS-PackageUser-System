@@ -290,6 +290,10 @@ packagemanager list                      # every package, same columns as stack 
 packagemanager info <name>               # one package: state, newest version and its source, stacks, deps
 ```
 
+`stack update` judges the stack's entries and the book packages they pulled
+in (`dep` rows). Every package on the system, LFS core included:
+`packagemanager update`.
+
 `lfs update` compares the LFS packages with the book the system was built
 from -- a stable book does not change, so it finds nothing until you pick a
 newer one (`lfs update --book <version>`).
@@ -438,6 +442,32 @@ One file per network in `/etc/sysconfig/wpa_supplicant/`. Settings
 (`WIFI_IFACE`, `WIFI_MODULE`, `WIFI_PING`, ...) go in `/etc/sysconfig/wifi`.
 
 ---
+
+### LEDs that stay off
+
+`/etc/sysconfig/leds` lists LEDs from `/sys/class/leds` (default: the ThinkPad
+lid dot, `tpacpi::lid_logo_dot`). The services stack's `leds` step switches
+them off at every boot and after a resume. Edit the list, then:
+`packagemanager stack services --only leds --run`.
+
+### Battery and CPU: syswatch
+
+`syswatch` (from `mytools`, a boot service of the services stack) does what
+the bar should not have to:
+
+- warns at `ALERT_LEVELS` (default 30 20 10 5 %), once each on the way down;
+- at `CRITICAL` (1 %) runs `CRITICAL_ACTION` (poweroff) after 60 s, unless
+  the cable goes in;
+- writes `/run/syswatch/battery` and `/run/syswatch/cpu` for the bar.
+
+Warnings go to swbr's FIFO. Settings: `/etc/sysconfig/syswatch`, then
+`/etc/rc.d/init.d/syswatch reload`.
+
+### Your login account
+
+Created with `users` only. The sway stack's `sway-session` step adds
+`DESKTOP_GROUPS` (default `video audio`): backlight and cameras, sound.
+Log out and in again afterwards.
 
 ## Services
 

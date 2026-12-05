@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.451)
+# AI-modified: Claude Opus 5.5 (1.14.517)
 # lid.sh -- closing the lid suspends the laptop; `lid off` keeps it awake.
 #
 # WHAT THE BOOK LEFT.  The acpid page's lid example runs
@@ -63,6 +63,9 @@ logger -t lid "lid closed: suspending ($(cat /sys/power/mem_sleep 2>/dev/null))"
 sync
 echo mem > /sys/power/state || logger -t lid "suspend failed"
 logger -t lid "resumed"
+# the firmware lights LEDs again on wake (a ThinkPad's lid-logo dot):
+# whatever /etc/sysconfig/leds switches off, off again (stacks/leds.sh)
+[ -x /usr/sbin/leds-off ] && /usr/sbin/leds-off
 EOF
 chmod 755 /etc/acpi/lid.sh
 note "wrote /etc/acpi/events/lid and /etc/acpi/lid.sh"

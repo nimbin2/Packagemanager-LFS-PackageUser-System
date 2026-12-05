@@ -1,0 +1,434 @@
+#!/usr/bin/env python3
+# AI-modified: Claude Opus 5.5 (1.14.518)
+"""syswatch -- the machine's state, measured once, for whoever shows it.
+
+"maybe its better we create something like a management service/program, so
+my bar dose not have to do that" -- swbr read the battery, decided when to
+warn, ran `poweroff` at 1 % (which needs root), and sampled every process's
+CPU time for its workspace dots.  That is a system's job, not a bar's: it
+should happen with no bar running, and once, whoever wants to show it.
+
+Runs as root from /etc/rc.d/init.d/syswatch.  Settings: /etc/sysconfig/syswatch
+(read at start; SIGHUP reads them again).
+
+WRITES (each file replaced whole, readable by everyone):
+  /run/syswatch/battery   key=value, one per line:
+                            capacity=57  status=Discharging  ac=0
+                            watts=7.4  minutes=153  updated=<epoch>
+                          (watts/minutes empty when the battery does not say)
+  /run/syswatch/cpu       first line:  # cores=<busy cores> interval=<s> updated=<epoch>
+                          then one line per busy process, busiest first:
+                            <pid> <ppid> <cores> <comm>
+                          cores: 1.0 is one core kept busy for the interval
+  /run/syswatch/state     its own memory: which alert levels fired, and a
+                          pending critical action (survives a restart)
+
+TELLS the desktop user's swbr, through <runtime dir>/swbr.fifo (MSG_FIFO):
+  alert: battery 20 % -- 1:05 left            a level, on the way down
+  critical: battery 1 % -- poweroff in 60 s   the critical level
+  info: battery charging -- poweroff called off
+Each level fires once on the way down, and again after the charge came back
+above it or the cable went in.  No swbr reading: it is logged, nothing waits.
+
+AT CRITICAL % while discharging: CRITICAL_ACTION (poweroff | suspend |
+hibernate | none) after CRITICAL_GRACE seconds, unless the cable goes in.
+hibernate falls back to poweroff when the kernel has no resume= to wake from.
+
+  syswatch            run in the foreground (logs to syslog)
+  syswatch --daemon   detach; /run/syswatch.pid
+  syswatch --once     one pass: read, write, warn, act -- then exit
+"""
+import errno
+import os
+import signal
+import stat
+import subprocess
+import sys
+import syslog
+import time
+
+ENV = os.environ.get
+CONF = ENV("SYSWATCH_CONF", "/etc/sysconfig/syswatch")
+RUN = ENV("SYSWATCH_RUN", "/run/syswatch")
+POWER = ENV("SYSWATCH_POWER", "/sys/class/power_supply")
+PROC = ENV("SYSWATCH_PROC", "/proc")
+PIDFILE = ENV("SYSWATCH_PIDFILE", "/run/syswatch.pid")
+DESKTOP = ENV("SYSWATCH_DESKTOP_USER_FILE", "/etc/pkgusr/desktop-user")
+
+DEFAULTS = {
+    "BAT_INTERVAL": "10",
+    "ALERT_LEVELS": "30 20 10 5",
+    "CRITICAL": "1",
+    "CRITICAL_ACTION": "poweroff",
+    "CRITICAL_GRACE": "60",
+    "CPU_INTERVAL": "3",
+    "MSG_FIFO": "",
+}
+TO_STDERR = False
+
+
+def log(msg):
+    syslog.syslog(syslog.LOG_INFO, msg)
+    if TO_STDERR:
+        print("syswatch: " + msg, file=sys.stderr)
+
+
+def read_conf():
+    """KEY=value lines, as the shell would read them (quotes taken off)."""
+    c = dict(DEFAULTS)
+    try:
+        with open(CONF) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                v = v.split(" #", 1)[0].strip().strip('"').strip("'")
+                c[k.strip()] = v
+    except OSError:
+        pass
+    return c
+
+
+def num(c, k, kind=int):
+    try:
+        return kind(c.get(k) or DEFAULTS[k])
+    except (ValueError, TypeError):
+        return kind(DEFAULTS[k])
+
+
+def write_file(name, text):
+    """Replace RUN/name whole: a reader never sees half a file."""
+    os.makedirs(RUN, mode=0o755, exist_ok=True)
+    tmp = os.path.join(RUN, "." + name + ".tmp")
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, os.path.join(RUN, name))
+
+
+# ---- battery ---------------------------------------------------------------
+def _rd(d, f):
+    try:
+        with open(os.path.join(d, f)) as h:
+            return h.read().strip()
+    except OSError:
+        return ""
+
+
+def battery():
+    """capacity, status, ac, watts, minutes -- over every battery there is."""
+    try:
+        names = sorted(os.listdir(POWER))
+    except OSError:
+        return None
+    bats, ac = [], None
+    for n in names:
+        d = os.path.join(POWER, n)
+        t = _rd(d, "type")
+        if t == "Battery" and _rd(d, "present") != "0":
+            bats.append(d)
+        elif t == "Mains":
+            ac = (ac or 0) | (_rd(d, "online") == "1")
+    if not bats:
+        return None
+    now = full = watts = 0.0
+    have_energy, have_power, caps, states = True, True, [], []
+    for d in bats:
+        caps.append(int(_rd(d, "capacity") or 0))
+        states.append(_rd(d, "status") or "Unknown")
+        e_now, e_full = _rd(d, "energy_now"), _rd(d, "energy_full")
+        if e_now and e_full:                       # µWh
+            now += int(e_now) / 1e6
+            full += int(e_full) / 1e6
+        elif _rd(d, "charge_now") and _rd(d, "charge_full") and _rd(d, "voltage_now"):
+            v = int(_rd(d, "voltage_now")) / 1e6   # µAh * V -> Wh
+            now += int(_rd(d, "charge_now")) / 1e6 * v
+            full += int(_rd(d, "charge_full")) / 1e6 * v
+        else:
+            have_energy = False
+        p = _rd(d, "power_now")
+        if p:
+            watts += abs(int(p)) / 1e6
+        elif _rd(d, "current_now") and _rd(d, "voltage_now"):
+            watts += abs(int(_rd(d, "current_now"))) / 1e6 * int(_rd(d, "voltage_now")) / 1e6
+        else:
+            have_power = False
+    # one battery: its own figure, the one everything else shows; several:
+    # weighted by what each holds
+    if len(bats) == 1 or not (have_energy and full > 0):
+        cap = round(sum(caps) / len(caps))
+    else:
+        cap = round(100 * now / full)
+    status = ("Discharging" if "Discharging" in states else
+              "Charging" if "Charging" in states else
+              "Full" if all(s == "Full" for s in states) else states[0])
+    if ac is None:
+        ac = status != "Discharging"
+    minutes = ""
+    if have_energy and have_power and watts > 0.05:
+        if status == "Discharging":
+            minutes = str(int(now / watts * 60))
+        elif status == "Charging":
+            minutes = str(int(max(full - now, 0) / watts * 60))
+    return {"capacity": max(0, min(100, cap)), "status": status, "ac": 1 if ac else 0,
+            "watts": ("%.1f" % watts) if have_power else "", "minutes": minutes}
+
+
+# ---- cpu --------------------------------------------------------------------
+TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+
+
+def cpu_sample():
+    """{pid: (ppid, ticks, comm)} for every process /proc shows."""
+    out = {}
+    try:
+        names = os.listdir(PROC)
+    except OSError:
+        return out
+    for n in names:
+        if not n.isdigit():
+            continue
+        try:
+            with open(os.path.join(PROC, n, "stat")) as f:
+                s = f.read()
+        except OSError:
+            continue
+        # comm is in parentheses and may hold spaces and ')': cut at the last
+        l, r = s.find("("), s.rfind(")")
+        if l < 0 or r < 0:
+            continue
+        comm = s[l + 1:r].replace(" ", "_") or "?"
+        rest = s[r + 2:].split()
+        try:
+            out[int(n)] = (int(rest[1]), int(rest[11]) + int(rest[12]), comm)
+        except (IndexError, ValueError):
+            continue
+    return out
+
+
+def cpu_write(before, after, seconds):
+    rows, total = [], 0.0
+    for pid, (ppid, ticks, comm) in after.items():
+        if pid not in before:
+            continue
+        cores = (ticks - before[pid][1]) / TICK / seconds if seconds > 0 else 0.0
+        if cores >= 0.005:
+            rows.append((cores, pid, ppid, comm))
+            total += cores
+    rows.sort(reverse=True)
+    text = "# cores=%.2f interval=%.1f updated=%d\n" % (total, seconds, int(time.time()))
+    text += "".join("%d %d %.2f %s\n" % (pid, ppid, c, comm) for c, pid, ppid, comm in rows)
+    write_file("cpu", text)
+
+
+# ---- telling swbr -----------------------------------------------------------
+def fifo_path(c):
+    v = c.get("MSG_FIFO", "")
+    if v == "none":
+        return None
+    if v:
+        return v
+    try:
+        user = open(DESKTOP).read().split()[0]
+    except (OSError, IndexError):
+        return None
+    try:
+        import pwd
+        uid = pwd.getpwnam(user).pw_uid
+    except (KeyError, ImportError):
+        return None
+    for d in ("/run/user/%d" % uid, "/tmp/xdg-%s" % user, "/tmp/xdg-%d" % uid):
+        if os.path.isdir(d):
+            return os.path.join(d, "swbr.fifo")
+    return None
+
+
+def tell(c, line):
+    """One line to swbr; never waits for it."""
+    log(line)
+    p = fifo_path(c)
+    if not p:
+        return
+    try:
+        if not stat.S_ISFIFO(os.stat(p).st_mode):
+            return
+        fd = os.open(p, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError as e:
+        if e.errno not in (errno.ENOENT, errno.ENXIO):    # ENXIO: no reader
+            log("cannot write %s: %s" % (p, e.strerror))
+        return
+    try:
+        os.write(fd, (line + "\n").encode())
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+# ---- state, alerts, the critical action -------------------------------------
+def load_state():
+    st = {"fired": set(), "pending": 0.0}
+    try:
+        for line in open(os.path.join(RUN, "state")):
+            k, _, v = line.strip().partition("=")
+            if k == "fired" and v:
+                st["fired"] = {int(x) for x in v.split(",") if x.strip().isdigit()}
+            elif k == "pending" and v:
+                st["pending"] = float(v)
+    except (OSError, ValueError):
+        pass
+    return st
+
+
+def save_state(st):
+    write_file("state", "fired=%s\npending=%s\n"
+               % (",".join(str(x) for x in sorted(st["fired"])), st["pending"] or ""))
+
+
+def left(b):
+    m = b.get("minutes")
+    return (" -- %d:%02d left" % (int(m) // 60, int(m) % 60)) if m else ""
+
+
+def act(c):
+    what = c.get("CRITICAL_ACTION", "poweroff")
+    if what == "hibernate":
+        try:
+            ok = "disk" in open("/sys/power/state").read() and \
+                 "resume=" in open("/proc/cmdline").read()
+        except OSError:
+            ok = False
+        if not ok:
+            log("hibernate: no resume= on the kernel line -- powering off instead")
+            what = "poweroff"
+    log("battery critical: %s" % what)
+    if what == "none":
+        return
+    if what == "poweroff":
+        subprocess.run([ENV("SYSWATCH_POWEROFF", "/sbin/poweroff")])
+        return
+    try:
+        with open(ENV("SYSWATCH_POWER_STATE", "/sys/power/state"), "w") as f:
+            f.write("mem" if what == "suspend" else "disk")
+    except OSError as e:
+        log("%s failed: %s -- powering off" % (what, e.strerror))
+        subprocess.run([ENV("SYSWATCH_POWEROFF", "/sbin/poweroff")])
+        return
+    # back from sleep: what the firmware lit again (stacks/leds.sh)
+    if os.access("/usr/sbin/leds-off", os.X_OK):
+        subprocess.run(["/usr/sbin/leds-off"])
+
+
+def judge(c, b, st, now):
+    """Alerts on the way down, the critical action, and re-arming."""
+    levels = sorted({int(x) for x in c.get("ALERT_LEVELS", "").replace(",", " ").split()
+                     if x.isdigit()}, reverse=True)
+    crit = num(c, "CRITICAL")
+    cap, down = b["capacity"], b["status"] == "Discharging" and not b["ac"]
+    if not down:
+        if st["pending"]:
+            tell(c, "info: battery charging -- %s called off" % c.get("CRITICAL_ACTION", "poweroff"))
+        st["fired"], st["pending"] = set(), 0.0
+        return
+    # re-arm the levels the charge is back above
+    st["fired"] = {x for x in st["fired"] if cap <= x}
+    due = [x for x in levels if cap <= x and x not in st["fired"] and x > crit]
+    if due and cap <= crit:
+        st["fired"] |= set(due)        # the critical message says it all
+    elif due:
+        # only the lowest one: a start at 8 % is one warning, not three
+        tell(c, "alert: battery %d %%%s" % (cap, left(b)))
+        st["fired"] |= set(due)
+    if cap <= crit:
+        grace = num(c, "CRITICAL_GRACE")
+        if not st["pending"]:
+            st["pending"] = now
+            tell(c, "critical: battery %d %% -- %s in %d s, plug in to stop"
+                 % (cap, c.get("CRITICAL_ACTION", "poweroff"), grace))
+        if now - st["pending"] >= grace:
+            st["pending"] = 0.0
+            save_state(st)
+            act(c)
+
+
+# ---- the loop ---------------------------------------------------------------
+def one_pass(c, st, cpu_before):
+    b = battery()
+    if b:
+        write_file("battery", "".join("%s=%s\n" % (k, b[k]) for k in
+                                      ("capacity", "status", "ac", "watts", "minutes"))
+                   + "updated=%d\n" % int(time.time()))
+        judge(c, b, st, time.time())
+        save_state(st)
+    return b
+
+
+def daemonize():
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    if os.fork():
+        os._exit(0)
+    os.chdir("/")
+    os.umask(0o022)
+    nul = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(nul, fd)
+    with open(PIDFILE, "w") as f:
+        f.write("%d\n" % os.getpid())
+
+
+def main(argv):
+    global TO_STDERR
+    syslog.openlog("syswatch", syslog.LOG_PID, syslog.LOG_DAEMON)
+    once = "--once" in argv
+    TO_STDERR = once or "--daemon" not in argv
+    c = read_conf()
+    st = load_state()
+    if once:
+        before = cpu_sample()
+        one_pass(c, st, before)
+        ci = num(c, "CPU_INTERVAL", float)
+        if ci > 0:
+            t0 = time.monotonic()
+            time.sleep(min(ci, 1.0))
+            cpu_write(before, cpu_sample(), time.monotonic() - t0)
+        return 0
+    if "--daemon" in argv:
+        daemonize()
+    flags = {"reload": False, "stop": False}
+    signal.signal(signal.SIGHUP, lambda *a: flags.__setitem__("reload", True))
+    signal.signal(signal.SIGTERM, lambda *a: flags.__setitem__("stop", True))
+    signal.signal(signal.SIGINT, lambda *a: flags.__setitem__("stop", True))
+    log("started (battery every %ss, cpu every %ss)"
+        % (c["BAT_INTERVAL"], c["CPU_INTERVAL"]))
+    cpu_prev, cpu_t = cpu_sample(), time.monotonic()
+    next_bat = 0.0
+    while not flags["stop"]:
+        if flags["reload"]:
+            c, flags["reload"] = read_conf(), False
+            log("settings read again")
+        now = time.monotonic()
+        if now >= next_bat:
+            one_pass(c, st, None)
+            next_bat = now + max(num(c, "BAT_INTERVAL"), 2)
+        ci = num(c, "CPU_INTERVAL", float)
+        if ci > 0 and now - cpu_t >= ci:
+            cur = cpu_sample()
+            cpu_write(cpu_prev, cur, now - cpu_t)
+            cpu_prev, cpu_t = cur, now
+        wait = min([next_bat - time.monotonic()]
+                   + ([cpu_t + ci - time.monotonic()] if ci > 0 else []))
+        time.sleep(max(0.2, min(wait, 5)))
+    log("stopped")
+    try:
+        if "--daemon" in argv:
+            os.unlink(PIDFILE)
+    except OSError:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

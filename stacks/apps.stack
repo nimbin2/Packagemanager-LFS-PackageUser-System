@@ -1,6 +1,6 @@
 # apps.stack -- desktop applications: a document viewer, an image viewer, a
 # partition editor, an office suite and a mail client.
-# stack-version: 1.14.511
+# stack-version: 1.14.524
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.

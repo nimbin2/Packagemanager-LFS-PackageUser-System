@@ -1,16 +1,13 @@
-1.14.511: make install replaces package-fixes.conf
+1.14.524: --run is the yes -- no second "now?"
 
-A package-fixes.conf that came from `lfs run` has no .shipped record,
-so `make install` took a differing one for the user's, kept it and
-wrote package-fixes.conf.new -- a shipped fix (mpv's umpv) could miss
-the system.  Its header says it is the tools' file; your own options
-go in machine.conf.
+`packagemanager update --run` asked "Update 1 package(s) now?" after the
+user had already said --run.  The dry run is where a plan is read; --run
+is the answer.
 
-- Makefile: package-fixes.conf is replaced like a check script; the
-  old one is kept as .bak
-- test: a block for an unrecorded, older package-fixes.conf beside an
-  edited machine.conf (kept)
-- HANDOFF, NEXT-TASK: dev and umpv done, versions, suite 868 PASS
+- packagemanager: removed the "now?" confirmation from update, install,
+  clean-old and a local build.  The re-use-the-dry-run question and the
+  create-the-account question stay.
+- test block 504; HANDOFF, NEXT-TASK.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011fX6Wu4ytSyonAjwWr4mSA

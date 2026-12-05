@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.511)
+# AI-modified: Claude Opus 5.5 (1.14.524)
 # End-to-end test for lfs crosschain script generation.
 #
 # Builds a REAL (tiny) package through a REAL generated script: unpack from a
@@ -4917,7 +4917,8 @@ PYST
     # (1.14.307 replaced "left alone" with an answer: a branch is asked
     # whether it moved, a tag whether a newer one exists.  These two checks
     # still looked for the old wording until 1.14.313.)
-    grep -q 'follow GIT, not the book' "$pm_src" \
+    # (1.14.523: one LEFT ALONE section; the git group is "from git (N)")
+    grep -q 'from git (%d)' "$pm_src" \
         || _p="$_p;nothing says why those packages are not in the plan"
     grep -q 'behind their branch -- fetch, rebuild, install' "$pm_src" \
         || _p="$_p;it does not say how to move a git-tracked package"
@@ -28259,7 +28260,7 @@ print("GOOGLE", m._app_line(g))
 PYA1
 )"
 for _w in "ACCOUNTS browser chatgpt claude claws-mail codeberg deepseek discord dokus gemini git github grok libreoffice mercury mpv nrwgpt reddit youtube" \
-          "LAUNCHERS 24" "KEYS-UNIQUE True" "ORDER True True True True True" "CONF-LINES 0" \
+          "LAUNCHERS 25" "KEYS-UNIQUE True" "ORDER True True True True True" "CONF-LINES 0" \
           "GOOGLE browser | google | browser-mini https://www.google.com/search?q={https://www.google.com/} --download-dir ~/Shared | display,audio | yes | yes | yes | - | "; do
     printf '%s\n' "$_a1" | grep -qxF "$_w" || _p="$_p;expected '$_w': $(printf '%s' "$_a1" | grep -m1 -E "^${_w%% *}|Error")"
 done
@@ -28952,6 +28953,676 @@ if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
     ok "make install replaces package-fixes.conf (the tools' fixes), keeps machine.conf (yours)"
+fi
+
+# ---- ~/.ssh whole, and gitsync's config  (1.14.512) ------------------------- #
+#     error: no config at /home/n76310/.config/gitsync/gitsync.conf
+#     Warning: Identity file /home/n76310/.ssh/gitsync_ed25519 not accessible
+#     Host key verification failed.
+# [user:ssh] named config, authorized_keys and id_* -- the old system's
+# .ssh also had gitsync_ed25519 and known_hosts; ~/.config/gitsync was in
+# no section.
+_p=""
+_bk="$(dirname "$LFS_TOOL")/lfs-backup"
+if [ -f "$_bk" ] && [ "$(id -u)" = 0 ]; then
+    _B="$T/bk512"; rm -rf "$_B"
+    for _t in old new; do
+        mkdir -p "$_B/$_t/etc/pkgusr" "$_B/$_t/home/bob" "$_B/$_t/root"
+        printf 'root:x:0:0::/root:/bin/bash\nbob:x:1700:1700::/home/bob:/bin/bash\n' > "$_B/$_t/etc/passwd"
+        printf 'root:x:0:\nbob:x:1700:\n' > "$_B/$_t/etc/group"
+        printf 'main_user=bob\n' > "$_B/$_t/etc/pkgusr/packagemanager.conf"
+    done
+    _s="$_B/old/home/bob/.ssh"; mkdir -p "$_s" "$_B/old/home/bob/.config/gitsync"
+    for _f in agent authorized_keys config config~ gitsync_ed25519 gitsync_ed25519.pub id_rsa id_rsa.pub \
+              known_hosts known_hosts~ known_hosts.old known_hosts.orig; do echo "$_f" > "$_s/$_f"; done
+    chmod 644 "$_s/gitsync_ed25519"     # recorded loose: comes back 600 all the same
+    echo 'repos=...' > "$_B/old/home/bob/.config/gitsync/gitsync.conf"
+    chown -R 1700:1700 "$_B/old/home/bob"
+    { sed -n '/^!/p' "$(dirname "$LFS_TOOL")/backup.conf"
+      sed -n '/^\[user:git\]/,/^$/p; /^\[user:ssh\]/,/^$/p' "$(dirname "$LFS_TOOL")/backup.conf"; } > "$_B/conf"
+    _l="$(LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/old" bash "$_bk" list 2>&1)"
+    for _f in gitsync_ed25519 gitsync_ed25519.pub known_hosts known_hosts.orig config id_rsa authorized_keys; do
+        printf '%s\n' "$_l" | grep -q "~/.ssh/$_f$" || _p="$_p;~/.ssh/$_f is not backed up"
+    done
+    for _f in agent known_hosts.old 'config~' 'known_hosts~'; do
+        printf '%s\n' "$_l" | grep -qF "~/.ssh/$_f" && _p="$_p;~/.ssh/$_f is backed up"
+    done
+    printf '%s\n' "$_l" | grep -q '~/.config/gitsync/gitsync.conf' || _p="$_p;gitsync's config is not backed up"
+    LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/old" bash "$_bk" create --run "$_B/s.tgz" >/dev/null 2>&1 \
+        || _p="$_p;create failed"
+    LFS_BACKUP_ROOT="$_B/new" bash "$_bk" restore "$_B/s.tgz" --run >/dev/null 2>&1
+    [ "$(stat -c %u:%a "$_B/new/home/bob/.ssh/gitsync_ed25519" 2>/dev/null)" = 1700:600 ] \
+        || _p="$_p;gitsync_ed25519 is not back as bob's, 600: $(stat -c %U:%a "$_B/new/home/bob/.ssh/gitsync_ed25519" 2>&1)"
+    grep -qx known_hosts "$_B/new/home/bob/.ssh/known_hosts" 2>/dev/null || _p="$_p;known_hosts is not restored"
+    [ -f "$_B/new/home/bob/.config/gitsync/gitsync.conf" ] || _p="$_p;gitsync's config is not restored"
+    rm -rf "$_B"
+fi
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "lfs-backup carries all of ~/.ssh (keys of any name 600, known_hosts) and gitsync's config"
+fi
+
+# ---- the desktop user's device groups  (1.14.513) -------------------------- #
+#     ~ > groups
+#     n76310 users u_browser ... nimgnu_power
+#     -rw-rw-r-- 1 root video ... /sys/class/leds/tpacpi::kbd_backlight/brightness
+# "my default user is not able to set the backlight ... this should get set
+# up during the install".  init-accounts makes the account with `users`
+# only; light's udev rule gives brightness to `video`.  sway-session adds
+# DESKTOP_GROUPS (video audio), reading every change back.
+_p=""
+_sw="$(dirname "$LFS_TOOL")/stacks/sway-session.sh"
+grep -q '^DESKTOP_GROUPS="${DESKTOP_GROUPS:-video audio}"$' "$_sw" || _p="$_p;sway-session does not default to video and audio"
+grep -q 'grep -qx video' "$(dirname "$LFS_TOOL")/stacks/sway.stack" || _p="$_p;the sway-session step is done without the desktop user in video"
+_G="$T/grp513"; rm -rf "$_G"; mkdir -p "$_G/bin"
+printf 'video\naudio\nusers\n' > "$_G/groups"; printf 'users\n' > "$_G/member"
+printf '#!/bin/sh\n[ "$1" = group ] && grep -qx "$2" "%s/groups"\n' "$_G" > "$_G/bin/getent"
+printf '#!/bin/sh\ntr "\\n" " " < "%s/member"; echo\n' "$_G" > "$_G/bin/id"
+printf '#!/bin/sh\necho "usermod $*" >> "%s/calls"; [ -e "%s/broken" ] || echo "$2" >> "%s/member"\n' "$_G" "$_G" "$_G" > "$_G/bin/usermod"
+chmod +x "$_G/bin/"*
+_dg() { ( PATH="$_G/bin:$PATH"; eval "$(sed -n '/^desktop_groups() {/,/^}/p' "$_sw")"; desktop_groups bob "$@" ) 2>&1; }
+_o="$(_dg video audio)"; _rc=$?
+[ "$_rc" = 0 ] && grep -qx 'usermod -aG video bob' "$_G/calls" && grep -qx 'usermod -aG audio bob' "$_G/calls" \
+    && printf '%s\n' "$_o" | grep -q 'bob joined: video audio -- log out and in again' \
+    || _p="$_p;the desktop user is not added to video and audio: $(printf '%s' "$_o" | tr '\n' '|')"
+: > "$_G/calls"
+_o="$(_dg video audio input)"
+[ ! -s "$_G/calls" ] && printf '%s\n' "$_o" | grep -q 'bob is in: video audio$' \
+    && printf '%s\n' "$_o" | grep -q 'no group input on this system -- skipped' \
+    || _p="$_p;a second run changes something, or a missing group is not said: $(printf '%s' "$_o" | tr '\n' '|')"
+printf 'users\n' > "$_G/member"; touch "$_G/broken"
+_o="$(_dg video)"; _rc=$?
+[ "$_rc" = 1 ] && printf '%s\n' "$_o" | grep -q '!! bob is still not in video:  usermod -aG video bob' \
+    || _p="$_p;a usermod that changed nothing passes: $(printf '%s' "$_o" | tr '\n' '|')"
+rm -rf "$_G"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "sway-session puts the desktop user in video and audio (backlight, cameras, sound), read back"
+fi
+
+# ---- stack update judges what the entries pulled in  (1.14.514) ------------ #
+#     asking 62 git remote(s) and release site(s) what is newest
+#     current: 66 with the book (13.1-systemd, svn), 60 git/releases at their newest
+# "how it comes that we just talk about 62 packages while my system has 387"
+# -- the report judged the stack's own lines; the book dependencies a build
+# of them installed were judged nowhere but in `stack --status`, which
+# counted them "behind" and pointed at `stack update`.
+_p=""
+_su="$(PKGUSR_CONFIG=/dev/null python3 - "$(dirname "$LFS_TOOL")/packagemanager" 2>&1 <<'PYSU'
+import sys, types, argparse
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+E = lambda k, t, **o: {"kind": k, "target": t, "opts": o, "_key": "%s %s" % (k, t)}
+entries = [E("book", "mpv"), E("book", "gtk4", deps="required"), E("git", "sway")]
+m._stack_rows = lambda path, remote: (entries, [
+    ["book", "mpv", "0.42.0", "0.42.0", "svn", "current"],
+    ["book", "gtk4", "4.22.4", "4.22.4", "13.1-systemd", "current"],
+    ["git", "sway", "1.11", "1.11", "git", "current"]])
+m._parse_stack_file = lambda path: entries + [E("avoid", "qt6")]
+walked = []
+def order(name, no_recommended=False, optional=False, ignore=None):
+    walked.append((name, no_recommended))
+    return ({"mpv": [("libass", "libass-0.17.5", "required", "mpv"), ("qt6", "qt6-6.9", "optional", "mpv"),
+                     ("mpv", "mpv-0.42.0", "", "")],
+             "gtk4": [("libpng", "libpng-1.6.43", "required", "gtk4"), ("libass", "libass-0.17.5", "required", "x"),
+                      ("gtk4", "gtk4-4.22.4", "", "")]}[name], [])
+m.blfs_order_anchors = order
+m._book_view = lambda a, vm: {"libass": ("0.17.5", "0.17.5", "svn", "current"),
+                              "libpng": ("1.6.40", "1.6.43", "13.1-systemd", "update available")}[a]
+m.list_all_users = lambda: ["mpv", "gtk4", "sway", "libass", "libpng", "glibc", "bash", "bootscripts"]
+m._lfs_core_line = lambda: "LFS core: current with 13.1-sysv"
+rows_seen, argv_seen = [], []
+m._print_table = lambda hdr, rows: rows_seen.extend(rows)
+m.printHeader = lambda s, *a, **k: print("HEADER " + s)
+m.printInfo = m.printSuccess = lambda s, *a, **k: print(s)
+class P:
+    def parse_args(self, argv):
+        argv_seen.extend(argv); return argparse.Namespace(func=lambda ns: 0)
+m._build_parser = lambda: P()
+m._stack_update("system", "/x/system.stack", argparse.Namespace(run=True, yes=False, select=False))
+for r in rows_seen: print("ROW " + " ".join(r))
+print("WALK " + " ".join("%s:%s" % w for w in walked))
+print("ARGV " + " ".join(argv_seen))
+PYSU
+)"
+printf '%s\n' "$_su" | grep -qx 'ROW dep libpng 1.6.40 1.6.43 13.1-systemd update available' \
+    || _p="$_p;a dependency behind the book is not in the update table: $(printf '%s' "$_su" | tr '\n' '|')"
+printf '%s\n' "$_su" | grep -q '^ROW .*qt6' && _p="$_p;an avoided package is judged"
+printf '%s\n' "$_su" | grep -qx 'WALK mpv:False gtk4:True' || _p="$_p;the walk is not the build's (deps=required)"
+printf '%s\n' "$_su" | grep -q '1 dependencies with the book' && printf '%s\n' "$_su" | grep -q '1 update(s): 1 dependencies' \
+    || _p="$_p;the summary does not count the dependencies"
+printf '%s\n' "$_su" | grep -q 'this system: 8 packages -- 3 entries of this stack, 2 their dependencies, 3 other' \
+    && printf '%s\n' "$_su" | grep -q 'every one of them:  packagemanager update' \
+    || _p="$_p;the system's packages are not accounted for: $(printf '%s' "$_su" | grep 'this system' )"
+printf '%s\n' "$_su" | grep -qx 'ARGV update libpng --run' || _p="$_p;--run does not update the dependency"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "stack update judges the dependencies its entries pulled in, and accounts for every package"
+fi
+
+# ---- migrate-scripts leaves the LFS book's scripts alone  (1.14.515) ------- #
+# A hand-merge of gcc: LEFT "generated by blfs ... GCC-16.2.0" (BLFS's page:
+# a rebuild with fortran,go,objc,obj-c++,m2), RIGHT "lfs-crosschain-script
+# v18: gcc ... origin=lfs" -- "totally dont know what to do here".  Not two
+# versions of one script: lfs owns the LFS book's.
+_p=""
+_ms="$T/mig515"; rm -rf "$_ms"; mkdir -p "$_ms/home/gcc" "$_ms/home/zlib-ng"
+printf '#!/bin/bash\n### gcc  (GCC-16.2.0)\n### lfs-crosschain-script v18: gcc\n### script format v18 origin=lfs\nbuild_pkg() {\nmake\n}\n' > "$_ms/home/gcc/install_GCC-16.2.0"
+printf '#!/bin/bash\n### generated by blfs 1.14.400 -- script format v20 origin=blfs\nbuild_pkg() {\nmake\n}\n' > "$_ms/home/zlib-ng/install_zlib-ng-2.2"
+_mo="$(PKGUSR_CONFIG=/dev/null python3 - "$(dirname "$LFS_TOOL")/packagemanager" "$_ms" 2>&1 <<'PYMS'
+import sys, types, argparse, os
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+d = sys.argv[2]
+m._canonical_script_path = lambda n: {"gcc": d + "/home/gcc/install_GCC-16.2.0",
+                                      "zlib-ng": d + "/home/zlib-ng/install_zlib-ng-2.2"}.get(n)
+m.pkgusr_home = lambda n: d + "/home/" + n
+asked = []
+def blfs(argv, **k):
+    if argv[0] != "script":
+        return 0, "blfs 1.14.515 (script v23)\n", ""
+    asked.append(argv[1])
+    out = os.path.join(argv[3], "install_x")
+    open(out, "w").write("#!/bin/bash\n### generated by blfs 1.14.515 -- script format v23 origin=blfs\nnew\n")
+    return 0, "Created %s\n" % out, ""
+m.run_blfs = blfs
+m.TMP_DIR = d
+print("GCC", m.classify_script("gcc", d)[0])
+print("ASKED", " ".join(asked))
+m.classify_script("zlib-ng", d)
+print("ASKED", " ".join(asked))
+m.cmd_migrate_scripts(argparse.Namespace(packages=["gcc"], deps=False, run=False, vimdiff=False,
+                                         log=False, yes=False, all=False))
+PYMS
+)"
+printf '%s\n' "$_mo" | grep -qx 'GCC lfs-book' || _p="$_p;an LFS-book script is compared with BLFS: $(printf '%s' "$_mo" | grep '^GCC')"
+printf '%s\n' "$_mo" | grep -qx 'ASKED ' || _p="$_p;the BLFS page is generated for an LFS-book script"
+printf '%s\n' "$_mo" | grep -qx 'ASKED zlib-ng' || _p="$_p;a blfs script is no longer compared"
+printf '%s\n' "$_mo" | grep -q '0 to hand-merge' && printf '%s\n' "$_mo" | grep -q '1 from the LFS book -- not BLFS.s to migrate' \
+    || _p="$_p;migrate-scripts still offers gcc for a merge: $(printf '%s' "$_mo" | tr '\n' '|')"
+rm -rf "$_ms"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "migrate-scripts leaves the LFS book's scripts to lfs (gcc is not BLFS's GCC page)"
+fi
+
+# ---- umpv runs as u_mpv: one socket owner  (1.14.516) ---------------------- #
+#     srw------- 1 u_mpv nimgnu_xdg-runtime 0 Dec  4 09:23 /tmp/xdg-n76310/.umpv
+# "the first user touching the socket file will be the only one able to use
+# it".  umpv finds its player through that socket; whoever started mpv owns
+# it, mode 600.  umpv is now a launcher of the mpv account like the
+# playlists: every call reaches the player as u_mpv.
+_p=""
+_um="$T/umpv516"; rm -rf "$_um"; mkdir -p "$_um/home"
+_uo="$(PKGUSR_CONFIG=/dev/null python3 - "$(dirname "$LFS_TOOL")/packagemanager" "$(dirname "$LFS_TOOL")/stacks/media.stack" "$_um/home" 2>&1 <<'PYUM'
+import sys, types
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+es = [e for e in m._parse_stack_file(sys.argv[2]) if e["kind"] == "app" and e["opts"].get("name") == "umpv"]
+print("N", len(es))
+if es:
+    print("LINE", m._app_line(es[0]))
+m._home_of = lambda u: sys.argv[3]
+m._app_home = lambda u: "/home/shared_user/" + u
+m._run = lambda *a, **k: None
+m.printInfo = lambda *a, **k: None
+m._write_launcher("bob", "u_mpv", "/usr/bin/umpv {}", "umpv")
+PYUM
+)"
+printf '%s\n' "$_uo" | grep -qx 'N 1' || _p="$_p;media.stack has no umpv entry on the mpv account: $(printf '%s' "$_uo" | tr '\n' '|')"
+printf '%s\n' "$_uo" | grep -q '^LINE mpv | umpv | /usr/bin/umpv {} | display,audio | no | no | yes' \
+    || _p="$_p;the umpv line is not a launcher without a menu entry: $(printf '%s' "$_uo" | grep '^LINE')"
+_lf="$_um/home/bin/umpv"
+if [ -f "$_lf" ]; then
+    grep -q "^T=(/usr/bin/umpv '{}')$" "$_lf" || _p="$_p;the launcher does not run the real umpv by its path: $(grep '^T=' "$_lf")"
+    grep -q 'su - u_mpv -c "\$RUN"' "$_lf" || _p="$_p;the launcher does not run umpv as u_mpv"
+    bash -n "$_lf" || _p="$_p;the launcher does not parse"
+else
+    _p="$_p;no ~/bin/umpv launcher written"
+fi
+rm -rf "$_um"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "umpv is a launcher of the mpv account: one socket owner, whoever calls it"
+fi
+
+# ---- LEDs that stay off: the ThinkPad lid dot  (1.14.517) ------------------ #
+#     echo 0 >  /sys/class/leds/tpacpi\:\:lid_logo_dot/brightness
+# "turn of my thinkpad dot light on startup (save battery)" -- lasted until
+# the next boot.  cfg leds: /etc/sysconfig/leds (LEDS_OFF), a udev rule for
+# every boot, leds-off for now and for the lid script after a resume.
+_p=""
+_ld="$(dirname "$LFS_TOOL")/stacks/leds.sh"
+_L="$T/leds517"; rm -rf "$_L"; mkdir -p "$_L/sys/tpacpi::lid_logo_dot" "$_L/sys/tpacpi::power"
+echo 1 > "$_L/sys/tpacpi::lid_logo_dot/brightness"; echo 1 > "$_L/sys/tpacpi::power/brightness"
+_lr() { LEDS_SYSCONF="$_L/leds" LEDS_RULES="$_L/rules/60-leds-off.rules" LEDS_BIN="$_L/bin/leds-off" \
+        LEDS_SYSFS="$_L/sys" PATH="/usr/bin:/bin" bash "$_ld" "$@" 2>&1; }
+_lr --check >/dev/null && _p="$_p;--check passes before the step ran"
+_o="$(_lr)"; _rc=$?
+[ "$_rc" = 0 ] || _p="$_p;the step fails: $(printf '%s' "$_o" | tr '\n' '|')"
+grep -qx 'LEDS_OFF="tpacpi::lid_logo_dot"' "$_L/leds" || _p="$_p;the list is not written with the lid dot"
+grep -qx 'ACTION=="add", SUBSYSTEM=="leds", KERNEL=="tpacpi::lid_logo_dot", ATTR{brightness}="0"' "$_L/rules/60-leds-off.rules" \
+    || _p="$_p;no udev rule for the lid dot: $(tr '\n' '|' < "$_L/rules/60-leds-off.rules" 2>/dev/null)"
+[ "$(cat "$_L/sys/tpacpi::lid_logo_dot/brightness")" = 0 ] || _p="$_p;the lid dot is not off now"
+[ "$(cat "$_L/sys/tpacpi::power/brightness")" = 1 ] || _p="$_p;an LED not on the list was switched off"
+_lr --check >/dev/null || _p="$_p;--check fails after the step"
+# yours after the first run; a name this machine lacks waits in the rule
+printf 'LEDS_OFF="tpacpi::lid_logo_dot platform::micmute"\n' > "$_L/leds"
+echo 1 > "$_L/sys/tpacpi::lid_logo_dot/brightness"
+_o="$(_lr)"
+grep -q 'platform::micmute' "$_L/leds" || _p="$_p;the user's list was overwritten"
+grep -q 'KERNEL=="platform::micmute"' "$_L/rules/60-leds-off.rules" && printf '%s\n' "$_o" | grep -q 'platform::micmute: not on this machine (yet)' \
+    || _p="$_p;a missing LED is not kept in the rule, or not said"
+# after a resume: the lid script switches them off again
+echo 1 > "$_L/sys/tpacpi::lid_logo_dot/brightness"
+LEDS_SYSCONF="$_L/leds" LEDS_SYSFS="$_L/sys" "$_L/bin/leds-off"
+[ "$(cat "$_L/sys/tpacpi::lid_logo_dot/brightness")" = 0 ] || _p="$_p;leds-off does not switch the dot off"
+grep -A3 'logger -t lid "resumed"' "$(dirname "$LFS_TOOL")/stacks/lid.sh" | grep -q '\[ -x /usr/sbin/leds-off \] && /usr/sbin/leds-off' \
+    || _p="$_p;the lid script does not run leds-off after a resume"
+grep -q '^cfg    leds' "$(dirname "$LFS_TOOL")/stacks/services.stack" || _p="$_p;services.stack has no leds step"
+grep -qx '/etc/sysconfig/leds' "$(dirname "$LFS_TOOL")/backup.conf" || _p="$_p;the list is not backed up"
+rm -rf "$_L"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "cfg leds: the ThinkPad lid dot off at every boot and after a resume"
+fi
+
+# ---- syswatch: the machine's state, measured once  (1.14.518) -------------- #
+# "maybe its better we create something like a management service/program,
+# so my bar dose not have to do that" -- swbr read the battery, warned, ran
+# poweroff at 1 % (needs root) and sampled /proc for its workspace dots.
+# syswatch (root, from boot) does it; swbr shows /run/syswatch.
+_p=""
+_sw8="$(dirname "$LFS_TOOL")/stacks/mytools/syswatch"
+_W="$(mktemp -d "$T/sw518.XXXXXX")"
+mkdir -p "$_W/ps/BAT0" "$_W/ps/AC" "$_W/run"
+printf 'Battery' > "$_W/ps/BAT0/type"; echo 1 > "$_W/ps/BAT0/present"; echo Discharging > "$_W/ps/BAT0/status"
+echo 9000000 > "$_W/ps/BAT0/energy_now"; echo 50000000 > "$_W/ps/BAT0/energy_full"; echo 7400000 > "$_W/ps/BAT0/power_now"
+echo Mains > "$_W/ps/AC/type"; echo 0 > "$_W/ps/AC/online"
+mkfifo "$_W/fifo"
+printf '#!/bin/sh\necho POWEROFF >> "%s/actions"\n' "$_W" > "$_W/poweroff"; chmod +x "$_W/poweroff"
+_swc() { printf 'CPU_INTERVAL=%s\nMSG_FIFO=%s/fifo\nCRITICAL_GRACE=%s\n' "$1" "$_W" "$2" > "$_W/conf"; }
+_sw() { echo "$1" > "$_W/ps/BAT0/capacity"
+        SYSWATCH_CONF="$_W/conf" SYSWATCH_RUN="$_W/run" SYSWATCH_POWER="$_W/ps" SYSWATCH_POWEROFF="$_W/poweroff" \
+            timeout 20 python3 "$_sw8" --once >/dev/null 2>&1; }
+# nobody reading the FIFO: nothing waits
+_swc 0 60; _sw 50 || _p="$_p;syswatch --once fails, or hangs with no reader"
+# a reader that keeps the FIFO open, as swbr does
+python3 -c 'import os, select, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR); out = open(sys.argv[2], "wb"); end = time.time() + 15
+while time.time() < end:
+    r, _, _ = select.select([fd], [], [], 0.2)
+    if r: out.write(os.read(fd, 4096)); out.flush()' "$_W/fifo" "$_W/got" &
+_rd=$!; sleep 0.5
+_swc 0.5 60
+python3 -c 'import time; t = time.time()
+while time.time() - t < 2: pass' &
+_sw 18
+grep -qx 'capacity=18' "$_W/run/battery" && grep -qx 'status=Discharging' "$_W/run/battery" && grep -qx 'ac=0' "$_W/run/battery" \
+    && grep -qx 'watts=7.4' "$_W/run/battery" && grep -qx 'minutes=72' "$_W/run/battery" \
+    || _p="$_p;the battery file is wrong: $(tr '\n' '|' < "$_W/run/battery" 2>/dev/null)"
+head -1 "$_W/run/cpu" 2>/dev/null | grep -qE '^# cores=[0-9.]+ interval=[0-9.]+ updated=[0-9]+$' \
+    && awk 'NR > 1 && $4 == "python3" && $3 >= 0.3 { f = 1 } END { exit !f }' "$_W/run/cpu" \
+    || _p="$_p;the cpu file does not show a busy process: $(head -3 "$_W/run/cpu" 2>/dev/null | tr '\n' '|')"
+_swc 0 60
+_sw 17; _sw 9; _sw 1
+[ -e "$_W/actions" ] && _p="$_p;powered off before the grace was over"
+_sw 1; echo Charging > "$_W/ps/BAT0/status"; echo 1 > "$_W/ps/AC/online"; _sw 2
+echo Discharging > "$_W/ps/BAT0/status"; echo 0 > "$_W/ps/AC/online"; _swc 0 0; _sw 1
+sleep 0.6; kill "$_rd" 2>/dev/null; wait "$_rd" 2>/dev/null
+printf 'alert: battery 18 %% -- 1:12 left\nalert: battery 9 %% -- 1:12 left\ncritical: battery 1 %% -- poweroff in 60 s, plug in to stop\ninfo: battery charging -- poweroff called off\ncritical: battery 1 %% -- poweroff in 0 s, plug in to stop\n' > "$_W/want"
+cmp -s "$_W/got" "$_W/want" || _p="$_p;swbr is not told exactly this: $(tr '\n' '|' < "$_W/got" 2>/dev/null)"
+[ "$(cat "$_W/actions" 2>/dev/null)" = POWEROFF ] || _p="$_p;the critical level does not power off (once)"
+# the step: settings, boot script, links once, --check
+mkdir -p "$_W/rc" "$_W/bin"; printf '#!/bin/sh\n' > "$_W/bin/syswatch"; chmod +x "$_W/bin/syswatch"
+_ss() { SYSWATCH_BIN="$_W/bin/syswatch" SYSWATCH_CONF="$_W/sys.conf" SYSWATCH_INIT="$_W/rc/init.d/syswatch" \
+        SYSWATCH_RCD="$_W/rc" SYSWATCH_NO_START=1 bash "$(dirname "$LFS_TOOL")/stacks/syswatch.sh" "$@" >/dev/null 2>&1; }
+_ss --check && _p="$_p;--check passes before the step ran"
+_ss || _p="$_p;the syswatch step fails"
+_ss --check || _p="$_p;--check fails after the step"
+[ -L "$_W/rc/rc3.d/S45syswatch" ] && [ -L "$_W/rc/rc0.d/K20syswatch" ] || _p="$_p;no boot links"
+grep -qx 'CRITICAL_ACTION=poweroff' "$_W/sys.conf" || _p="$_p;the settings do not power off at the critical level"
+bash -n "$_W/rc/init.d/syswatch" || _p="$_p;the boot script does not parse"
+rm -f "$_W/rc/rc3.d/S45syswatch"; _ss
+[ -e "$_W/rc/rc3.d/S45syswatch" ] && _p="$_p;a disabled boot link comes back"
+grep -q "^'file|syswatch|syswatch|/usr/sbin|'" "$(dirname "$LFS_TOOL")/stacks/mytools/install_mytools" \
+    || _p="$_p;mytools does not ship syswatch"
+awk '/^cfg    mytools/ { m = NR } /^cfg    leds/ { l = NR } /^cfg    syswatch/ { s = NR } END { exit !(m && l && s > m && s > l) }' \
+    "$(dirname "$LFS_TOOL")/stacks/services.stack" || _p="$_p;the syswatch step is not after mytools and leds"
+rm -rf "$_W"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "syswatch: battery and cpu in /run/syswatch, alerts to swbr once each, poweroff after the grace"
+fi
+
+# ---- a skipped block that changed directory takes its followers  (1.14.519) #
+# late-deps --rebuild stopped on poppler:
+#     make: *** No rule to make target 'install'.  Stop.
+#     !! phase 'install' FAILED (exit 2)
+# The book's "Poppler Data" is `tar -xf ../../poppler-data-*.tar.gz && cd
+# poppler-data-*` (conditional, skipped) and then "Now, as the root user:
+# make prefix=/usr install" -- which ran in poppler's ninja build directory.
+# Then the repair took cmake's optional "poppler-data not found" for the
+# cause and rebuilt poppler as its own provider, four times, nested.
+_p=""
+_b519="$(dirname "$LFS_TOOL")/blfs"
+python3 - "$_b519" <<'PY519' || _p="$_p;blfs: the directory rule is wrong (see above)"
+import sys, importlib.machinery as m
+b = m.SourceFileLoader('b519', sys.argv[1]).load_module()
+L = b._left_in_dir
+assert L("tar -xf ../../poppler-data-0.4.12.tar.gz &&\ncd poppler-data-0.4.12") == "poppler-data-0.4.12"
+assert L("mkdir -vp build &&\ncd        build &&\ncmake .. && ninja") == "build"
+assert L("cd build && make && cd ..") is None, "a block that comes back"
+assert L("cd /usr/share/xdg-desktop-portal/portals\nln -sfv x y") is None, "a system dir"
+assert L("(cd doc && make)") is None, "a subshell"
+assert L("make && make docs") is None
+assert b._is_condition_skip("the book says: If you downloaded the additional encoding data package")
+assert not b._is_condition_skip("the book says: To test the results, issue: cd tests")
+assert not b._is_condition_skip("it IS the test suite -- these commands run it (`make check`)")
+# the repeat-dropper reads today's marker, not only the old one
+out = b._drop_orphaned_variant_install(
+    "ninja install\n## SKIPPED -- the book says: If you want the GTK-4 version:\n# cmake ..\nninja install")
+assert [l for l in out.splitlines() if l.strip() and not l.startswith("#")] == ["ninja install"], out
+PY519
+_bk519=""
+for _c in "$(dirname "$LFS_TOOL")"/BLFS-BOOK-*nochunks.html /usr/share/blfs/books/BLFS-BOOK-*nochunks.html; do
+    [ -f "$_c" ] && _bk519="$_c" && break
+done
+if [ -n "$_bk519" ]; then
+    _w519="$(mktemp -d "$T/pd519.XXXXXX")"
+    python3 "$_b519" --book-file "$_bk519" script poppler webkitgtk -o "$_w519" >/dev/null 2>&1
+    _ps="$(ls "$_w519"/install_Poppler-* 2>/dev/null | head -1)"
+    _ws="$(ls "$_w519"/install_WebKitGTK-* 2>/dev/null | head -1)"
+    if [ -n "$_ps" ] && [ -n "$_ws" ]; then
+        _pi="$(sed -n '/^install_pkg() {/,/^}/p' "$_ps")"
+        printf '%s\n' "$_pi" | grep -qx 'make prefix=/usr install' \
+            && _p="$_p;poppler's install still runs make in the ninja build directory"
+        printf '%s\n' "$_pi" | grep -q '^## SKIPPED -- it runs in poppler-data-.*which the skipped block above enters' \
+            || _p="$_p;poppler's skipped make install does not say why"
+        printf '%s\n' "$_pi" | grep -qx 'ninja install' || _p="$_p;poppler no longer installs"
+        bash -n "$_ps" || _p="$_p;poppler's script does not parse"
+        # webkitgtk: the enabled variant keeps its install, once
+        _wi="$(sed -n '/^install_pkg() {/,/^}/p' "$_ws")"
+        [ "$(printf '%s\n' "$_wi" | grep -cx 'ninja install')" = 1 ] \
+            || _p="$_p;webkitgtk installs $(printf '%s\n' "$_wi" | grep -cx 'ninja install') time(s), not once"
+        sed -n '/^build_pkg() {/,/^}/p' "$_ws" | grep -q '^ninja || exit' \
+            || _p="$_p;webkitgtk builds no variant"
+        bash -n "$_ws" || _p="$_p;webkitgtk's script does not parse"
+    else
+        _p="$_p;blfs script wrote no poppler/webkitgtk script from $_bk519"
+    fi
+    rm -rf "$_w519"
+fi
+# lfs-helper: what configure went on without did not stop it
+_lh="$(dirname "$LFS_TOOL")/lfs-helper"
+eval "$(_slice_fn "$_lh" _configure_done_line)"
+eval "$(_slice_fn "$_lh" _configure_went_on)"
+eval "$(_slice_fn "$_lh" _missing_dep_from_log)"
+if type _missing_dep_from_log >/dev/null 2>&1 && type _configure_went_on >/dev/null 2>&1; then
+    printf -- "-- Checking for module 'poppler-data'\n--   No package 'poppler-data' found\n-- Configuring done\n-- Generating done\n-- Build files have been written to: /x/build\n[100%%] Built target poppler\n'a.html' -> '/usr/share/doc/a.html'\nmake: *** No rule to make target 'install'.  Stop.\n!! phase 'install' FAILED (exit 2)\n" > "$T/pd519a.log"
+    _d="$(_missing_dep_from_log "$T/pd519a.log")" && _p="$_p;an optional cmake probe is still taken for the cause ($_d)"
+    _configure_went_on "$T/pd519a.log" poppler-data || _p="$_p;configure going on after poppler-data is not seen"
+    printf -- "Run-time dependency libglvnd found: NO\nmeson.build:1:0: ERROR: Dependency \"libglvnd\" not found\n" > "$T/pd519b.log"
+    [ "$(_missing_dep_from_log "$T/pd519b.log")" = libglvnd ] || _p="$_p;a dependency meson stopped on is no longer found"
+    printf -- "Build targets in project: 9\nninja install\nERROR: Dependency 'harfbuzz' is required but not found.\n" > "$T/pd519c.log"
+    [ "$(_missing_dep_from_log "$T/pd519c.log")" = harfbuzz ] || _p="$_p;a second configure's stop is missed after a first that finished"
+    rm -f "$T"/pd519?.log
+else
+    _p="$_p;_configure_went_on / _missing_dep_from_log missing"
+fi
+sed -n '/^_install_missing_dep() {/,/^}/p' "$_lh" | grep -q "the package that just failed" \
+    || _p="$_p;the repair still rebuilds the package that failed as its own provider"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a skipped block's cd takes its followers (poppler-data); optional probes are not the cause"
+fi
+
+# ---- a restamped script keeps its checksum readable  (1.14.520) ---------- #
+# migrate-scripts: "207 to hand-merge (you edited them)" -- "i have not
+# editted a single file".  acpid's vimdiff differed in the stamp alone:
+#     ### generated by blfs 1.14.514 -- script format v23
+#     ### pm_md5=4826abd0cee8f206faae033edf618d69 origin=blfs
+# The restamp after a machine.conf merge put the checksum after
+# "format vN", splitting " origin=blfs" onto the checksum line, and
+# script_edited's anchored match then found no checksum: "no baseline".
+_p=""
+PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$(dirname "$LFS_TOOL")/packagemanager")" "$T" <<'PY520' || _p="$_p;the checksum line is still misread (see above)"
+import sys, types, re, hashlib, os
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+body = ("#!/bin/bash\n####\n### acpid-2.0.34\n"
+        "### generated by blfs 1.14.514 -- script format v23 origin=blfs\n"
+        "### phases: all\n\nbuild_pkg() {\n./configure --prefix=/usr\nmake\n}\n"
+        "install_pkg() {\nmake install\n}\n")
+d = hashlib.md5(body.encode()).hexdigest()
+# what the machine has: the split line
+split = body.replace("format v23 origin=blfs", "format v23\n### pm_md5=%s origin=blfs" % d)
+assert m.script_edited(split) is False, "a split, untouched script reads as edited/unknown"
+assert m._script_origin(split) == "blfs", m._script_origin(split)
+assert m.script_edited(split.replace("make install\n", "make install DESTDIR=x\n")) is True
+# which blfs stamped it is no difference
+fresh = body.replace("1.14.514", "1.14.520").replace(
+    "origin=blfs", "origin=blfs\n### pm_md5=" + "0" * 32)
+assert m._script_norm(split) == m._script_norm(fresh)
+assert m._script_norm(split) != m._script_norm(fresh.replace("make\n", "make -j1\n"))
+# a restamp repairs the split and no longer makes one
+f = os.path.join(sys.argv[2], "install_acpid-520")
+open(f, "w").write(split)
+assert m._restamp_md5(f)
+r = open(f).read().splitlines()
+assert r[3].endswith("format v23 origin=blfs") and re.fullmatch(r"### pm_md5=[0-9a-f]{32}", r[4]), r[3:5]
+assert m.script_edited("\n".join(r) + "\n") is False
+open(f, "w").write(body.replace("origin=blfs", "origin=blfs\n### pm_md5=" + d))
+assert m._restamp_script(f)
+r = open(f).read().splitlines()
+assert r[3].endswith("origin=blfs") and re.fullmatch(r"### pm_md5=[0-9a-f]{32}", r[4]), r[3:5]
+os.remove(f)
+# the report: the hand-merge names under their own count, not under "LFS book"
+src = open(sys.argv[1]).read()
+i = src.index("def cmd_migrate_scripts(")
+s = src[i:src.index("\ndef ", i + 10)]
+assert s.index("for name, _c, _b, _nv, _o, reason in edited:") < s.index("from the LFS book -- not BLFS"), "list order"
+PY520
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a restamped script keeps a readable checksum; migrate-scripts sends no untouched script to vimdiff"
+fi
+
+# ---- migrate-scripts: a stack's git script is not the book's  (1.14.521) -- #
+# "still im getting many files where i dont know what to do as i never
+# modified them": sdl3's left side was the book's SDL3-3.4.14 tarball, the
+# right sway.stack's git line (release-3.4.22).  And 19 "book changed"
+# scripts were only machine.conf's / the SysV page's merges, offered again
+# after every build.
+_p=""
+PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$(dirname "$LFS_TOOL")/packagemanager")" "$T" <<'PY521' || _p="$_p;migrate-scripts still offers what is not the book's (see above)"
+import sys, types, os, hashlib
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+d = sys.argv[2]
+git = ('#!/bin/bash\n####\n### sdl3-git\n### script format v17 origin=packagemanager\n'
+       'name="sdl3"\nlink="https://github.com/libsdl-org/SDL"\nis_git="1"\ngit_ref="release-3.4.22"\n')
+old_git = git.replace(" origin=packagemanager", "")            # an older template: no origin
+f = os.path.join(d, "install_sdl3"); open(f, "w").write(git)
+m._canonical_script_path = lambda n: f
+def _no_book(*a, **k):
+    raise AssertionError("a stack's git script was compared with the book")
+m.run_blfs = _no_book
+assert m.classify_script("sdl3", d)[0] == "own"
+open(f, "w").write(old_git)
+assert m.classify_script("sdl3", d)[0] == "own", "is_git without an origin"
+blfs = ('#!/bin/bash\n####\n### cairo-1.18.4\n### generated by blfs 1.14.520 -- script format v23 origin=blfs\n'
+        '\nbuild_pkg() {\n./configure --prefix=/usr\nmake\n}\n')
+assert not m._is_own_script(blfs)
+# the book's script + what every generation here adds == up to date
+book = os.path.join(d, "install_Cairo-1.18.4")
+open(book, "w").write(blfs.replace("origin=blfs", "origin=blfs\n### pm_md5=" + "1" * 32))
+here = blfs.replace("./configure --prefix=/usr", "./configure --prefix=/usr --disable-x")
+open(f, "w").write(here.replace("origin=blfs", "origin=blfs\n### pm_md5=" + hashlib.md5(here.encode()).hexdigest()))
+m.run_blfs = lambda *a, **k: (0, "Created %s\n" % book, "")
+m._machine_opts_for = lambda n: {"configure_args": "--disable-x"}
+def _inner(n, path):
+    s = open(path).read().replace("./configure --prefix=/usr", "./configure --prefix=/usr --disable-x")
+    open(path, "w").write(s)
+m._apply_machine_opts_inner = _inner
+m._apply_sysv_switches = lambda n, path: []
+assert m.classify_script("cairo", d)[0] == "up-to-date", m.classify_script("cairo", d)
+# a page that really changed is still outdated
+open(book, "w").write(blfs.replace("make\n", "make -j1\n"))
+assert m.classify_script("cairo", d)[0] == "outdated", m.classify_script("cairo", d)
+src = open(sys.argv[1]).read()
+i = src.index("def cmd_migrate_scripts(")
+assert 'if st == "own":' in src[i:src.index("\ndef ", i + 10)]
+PY521
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "migrate-scripts: stack git/tar scripts are not compared; machine.conf merges are up to date"
+fi
+
+# ---- update: newer here than the book is not an update  (1.14.522) ------- #
+# `packagemanager update` planned eleven packages BACKWARDS -- CrackLib-2.10.4
+# -> 2.10.3, GnuPG-2.5.24 -> 2.5.21, Ruby-4.0.10 -> 4.0.6: built from a newer
+# book than the one it reads now, and "not the same" was "behind".
+_p=""
+PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$(dirname "$LFS_TOOL")/packagemanager")" <<'PY522' || _p="$_p;versions are not ordered (see above)"
+import sys, types
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+o = m._version_order
+assert o("CrackLib-2.10.4", "CrackLib-2.10.3") == 1
+assert o("libsecret-0.21.8.2", "libsecret-0.21.7") == 1
+assert o("Ruby-4.0.10", "Ruby-4.0.6") == 1, "4.0.10 is newer than 4.0.6"
+assert o("xdg-dbus-proxy-0.1.9", "xdg-dbus-proxy-0.1.8") == 1
+assert o("woff2-1.0.2", "woff2-1.0.3") == -1, "a real update stays one"
+assert o("Mesa-26.1.7", "mesa-26.1.7") == 0
+assert o("opencv-git", "opencv-4.13.0") is None
+assert o("gst-plugins-base-1.28.9", "gst-plugins-base-1.28.10") == -1
+assert o("tzdata-2025b", "tzdata-2025a") is None, "letters: cannot say"
+ns = m._build_parser().parse_args(["update", "cracklib", "--downgrade"])
+assert ns.downgrade is True
+assert "--downgrade" not in m._rebuild_cmd("cracklib"), "late-deps must not downgrade"
+PY522
+_cu="$(_slice_def "$pm_src" cmd_update)"
+printf '%s' "$_cu" | grep -q '_version_order(u.version, bv) == 1' \
+    || _p="$_p;the plan does not ask which way the book is"
+printf '%s' "$_cu" | grep -A3 '_version_order(u.version, bv) == 1' | grep -q 'getattr(args, "downgrade", False)' \
+    || _p="$_p;something other than --downgrade can take a package backwards"
+printf '%s' "$_cu" | grep -q 'newer here than the book (%d)' \
+    || _p="$_p;the packages left alone are not named"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "update: a package newer than the book is left alone; only --downgrade takes it back"
+fi
+
+# ---- update: one layout, and a dependency built from svn stays svn  (1.14.523)
+# "make it a better layout ... easier to view/read/understand" -- and "how is
+# it possible that we have packages newer than their books? did we picked
+# the svn version cause they where deps? than we should stay at svn".
+_p=""
+PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$(dirname "$LFS_TOOL")/packagemanager")" <<'PY523' || _p="$_p;the update report or the svn rule is wrong (see above)"
+import sys, types, io, contextlib, os
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+SVN = "/tmp/svn-combined-nochunks.html"
+# the svn rule: installed newer than the default book, svn has it
+class U:
+    def __init__(s, n):
+        s.home = "/x/" + n
+        s.version = {"cracklib": "CrackLib-2.10.4", "zlib": "Zlib-1.3.1",
+                     "gnupg2": "GnuPG-2.5.30"}.get(n)
+m.gather_user = U
+m._stack_book_map = lambda: {"mpv": "svn"}
+m._book_path_for = lambda sel, refresh=False: SVN
+_isf = os.path.isfile
+m.os = types.SimpleNamespace(**{k: getattr(os, k) for k in dir(os) if not k.startswith("__")})
+m.os.path = types.SimpleNamespace(**{k: getattr(os.path, k) for k in dir(os.path) if not k.startswith("__")})
+m.os.path.isfile = lambda p: p == SVN or _isf(p)
+m._VERSION_MAPS.clear()
+m._VERSION_MAPS[""] = {"cracklib": "CrackLib-2.10.3", "zlib": "Zlib-1.3.1", "gnupg2": "GnuPG-2.5.21"}
+m._VERSION_MAPS[SVN] = {"cracklib": "CrackLib-2.10.4", "zlib": "Zlib-1.3.2", "gnupg2": "GnuPG-2.5.24"}
+assert m._built_from_stack_book("cracklib") == SVN, "built from svn: stays svn"
+assert m._built_from_stack_book("zlib") is None, "the default book's version: the default book"
+assert m._built_from_stack_book("gnupg2") is None, "newer than svn too: no book claims it"
+m.os = os
+# the report: sections in order, versions without names
+inst = {"woff2": "woff2-1.0.2", "ruby": "Ruby-4.0.10", "glib2": "GLib-2.88.0",
+        "sdl3": "sdl3-git", "certifi": None, "pkgusr": "u"}
+book = {"woff2": "woff2-1.0.3", "ruby": "Ruby-4.0.6", "glib2": "GLib-2.88.0",
+        "sdl3": "SDL3-3.4.14", "certifi": "certifi-2026.6.17"}
+class V:
+    def __init__(s, n):
+        s.home = "/x/" + n
+        v = inst.get(n)
+        s.state = "installed" if n != "pkgusr" else "none"
+        s.version = v if v != "u" else None
+        s.meta = {"is_git": "1"} if (v or "").endswith("-git") else {}
+m.gather_user = V
+m._VERSION_MAPS.clear()
+m._versions_for = lambda b: dict(book)
+m.list_all_users = lambda: list(inst)
+m.book_versions_all = lambda b=None: dict(book)
+m._current_blfs_book = lambda: "13.1-systemd"
+m._book_override = lambda a: SVN if a == "woff2" else None
+m._git_pkg_state = lambda n: {"name": n, "ref": "release-3.4.22", "kind": "tag", "note": "",
+                              "remote": "", "local": "", "newer_tags": [], "behind": 0}
+m.resolve_script = lambda name, bv, d, **k: "/tmp/x"
+m._package_script_outdated = lambda n, v: False
+m._pending_edit_conflict = lambda *a: False
+m._lfs_stale_list = lambda include_current=False: []
+m._systemctl_users = lambda s: []
+m._report_stale_requires = lambda n, _verbose=False: False
+m.use_stored_plan = lambda *a, **k: None
+m.save_plan = m.clear_plan = lambda *a, **k: None
+m._stack_source_map = lambda: {}
+ns = m._build_parser().parse_args(["update"]); ns.outdir = os.environ.get("TMPDIR", "/tmp")
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    m.cmd_update(ns)
+out = buf.getvalue()
+order = [out.find(s) for s in ("### update", "1 to update · 1 current · 2 left alone · 2 not judged here",
+                               "UPDATE (1)", "LEFT ALONE (2)", "NOT JUDGED HERE (2)", "RUN")]
+assert -1 not in order and order == sorted(order), (order, out)
+assert "woff2                  1.0.2            ->  1.0.3" in out, out
+assert "ruby                   4.0.10           book 4.0.6" in out, out
+assert "regenerating" not in out and ": read from" not in out, out
+# the requirement report: older only
+src = open(sys.argv[1]).read()
+i = src.index("def _report_stale_requires(")
+assert "_version_order(have, want) != 1" in src[i:src.index("\ndef ", i + 10)]
+PY523
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "update: one report in sections; a dependency built from svn stays with svn"
+fi
+
+# ---- --run is the yes: no second "now?"  (1.14.524) ----------------------- #
+# `packagemanager update --run` ... "Update 1 package(s) now? [y|n]" -- "we
+# dont need that request as i already pass the --run arg".  Same for
+# install, clean-old and a local build.
+_p=""
+python3 - "$pm_src" <<'PY524' || _p="$_p;a command still asks again after --run (see above)"
+import re, sys
+src = open(sys.argv[1]).read()
+left = re.findall(r'ask_yes_no\([^)]*now\?', src)
+assert not left, left
+for f in ("cmd_update", "cmd_install"):
+    i = src.index("def %s(" % f)
+    seg = src[i:src.index("\ndef ", i + 10)]
+    assert "--run was the answer" in seg.lower(), f
+PY524
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "--run is the yes: update, install, clean-old and a local build do not ask again"
 fi
 
 # ---- late-deps in the table every list uses  (1.14.494) ------------------- #

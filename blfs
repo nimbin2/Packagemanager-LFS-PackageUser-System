@@ -2,7 +2,7 @@
 #
 # blfs -- offline BLFS book parser / install-script generator.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.511)
+# AI-modified: Claude Opus 5.5 (1.14.524)
 #
 # This program is free software; you can redistribute it and/or modify it under
 # the terms of the GNU General Public License as published by the Free Software
@@ -131,7 +131,7 @@ CACHE_VERSION = 56   # v56: a skipped build variant does not keep its install st
 # tool + generated-script format versions.  Bump SCRIPT_VERSION when the shape
 # of generated install scripts changes (phases, dispatcher, ...), and
 # CACHE_VERSION when the parsed/cached data structure changes.
-BLFS_VERSION = "1.14.511"
+BLFS_VERSION = "1.14.524"
 
 
 def _build_id():
@@ -1883,6 +1883,86 @@ def _commented(text):
                      for l in text.splitlines())
 
 
+# A SKIPPED BLOCK THAT CHANGED DIRECTORY TAKES WHAT FOLLOWS WITH IT (1.14.519).
+#
+# poppler's "Poppler Data" is two blocks:
+#     If you downloaded the additional encoding data package, ...
+#         tar -xf ../../poppler-data-0.4.12.tar.gz && cd poppler-data-0.4.12
+#     Now, as the root user:
+#         make prefix=/usr install
+# The first is conditional and was skipped; the second's sentence is not,
+# so it ran -- in poppler's ninja build directory, where it found nothing:
+#     make: *** No rule to make target 'install'.  Stop.
+# A block runs where the block before it left the shell.  When that block
+# was skipped and ended inside another directory, every block after it in
+# the same section was written for a directory nobody entered.
+_CD_RE = re.compile(r"(?:^|&&|;|\|\|)\s*(cd|pushd|popd)\b\s*([^\s;&|)]*)")
+
+
+# Only a directory of the package's own tree (relative: build, a bundled
+# sub-package).  Plasma's skipped block ends in
+#     cd /usr/share/xdg-desktop-portal/portals
+# and the block after it names its own absolute path -- a system directory
+# is a place to work, not a tree the page builds in.  Only a block skipped
+# for its CONDITION counts: a skipped test block runs in its own phase.
+INHERIT_MARK = "which the skipped block above enters -- "
+
+
+def _left_in_dir(text):
+    """The source-tree directory a block ends in, if it moved; else None."""
+    last = None
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith("("):
+            continue
+        for m in _CD_RE.finditer(s):
+            last = (m.group(1), m.group(2))
+    if last is None:
+        return None
+    cmd, arg = last
+    if cmd == "popd" or arg in ("-", "") or arg.startswith(("/", "$", "~")):
+        return None
+    if arg.strip("./") == "":                  # .. / ../.. : back up the tree
+        return None
+    return arg
+
+
+def _is_condition_skip(guard):
+    """A block skipped for the book's "If ..." -- not a test, not root-only."""
+    if not guard or not guard.startswith("the book says: "):
+        return False
+    return not _TEST_BLOCK_RE.search(guard[len("the book says: "):])
+
+
+def _enable_followers(cmds, enabled):
+    """Restore the blocks that only followed the variant now ENABLED.
+
+    WebKitGTK: every build is conditional, _enable_one_alternative restores
+    the first (GTK-3: mkdir build && cd build ...) -- and its `ninja install`,
+    skipped for running in that build directory, has to come back with it."""
+    if not enabled:
+        return cmds
+    lines = (cmds or "").split("\n")
+    out, on = [], False
+    for l in lines:
+        st = l.strip()
+        if _is_skip_line(l):
+            src = st.split(INHERIT_MARK, 1)[-1] if INHERIT_MARK in st else ""
+            if "the book says:" in src:
+                src = src.split("the book says:", 1)[-1]
+            on = bool(src) and src.strip()[:110] == enabled
+            if on:
+                out.append("## (restored with the variant enabled above)")
+                continue
+        elif on and st.startswith("#"):
+            out.append(l.replace("#", "", 1).lstrip() if st != "#" else "")
+            continue
+        elif st:
+            on = False
+        out.append(l)
+    return "\n".join(out)
+
+
 def extract_commands_phased(sec):
     """Split the installation section into (build, install).  BLFS marks the
     privileged install step as <pre class="root"> (make install, install -v ...);
@@ -1902,6 +1982,7 @@ def extract_commands_phased(sec):
     # children found nothing at all and produced an empty, silently useless
     # script.
     seen = set()
+    _skipped_in = None      # (dir, why) -- see _left_in_dir
     for el in inst.find_all(["pre", "h3", "h4", "div"]):
         if id(el) in seen:
             continue
@@ -1951,11 +2032,20 @@ def extract_commands_phased(sec):
             # when meson failed the following `ninja install` still ran:
             #     ninja: error: loading 'build.ninja': No such file
             guard = _conditional_guard(el)
-            is_root = "root" in classes and not guard
+            inherited = bool(not guard and _skipped_in)
+            if inherited:
+                guard = "it runs in %s, %s%s" % (_skipped_in[0], INHERIT_MARK,
+                                                 _skipped_in[1])
+            # an inherited skip keeps its block's place: restored with its
+            # variant (_enable_followers), a root block installs
+            is_root = "root" in classes and (not guard or inherited)
             stream = install if (is_root or install) else build
             if guard:
                 stream.append(SKIP_MARK + guard)
                 stream.append(_commented(text))
+                _d = _left_in_dir(text)
+                if _d and (inherited or _is_condition_skip(guard)):
+                    _skipped_in = (_d, _skipped_in[1] if inherited else guard)
                 continue
             text, _dropped = _strip_test_lines(text)
             if _dropped:
@@ -1967,6 +2057,7 @@ def extract_commands_phased(sec):
                 continue
             stream.append(text)
         else:                                            # h3 / h4
+            _skipped_in = None          # a new section starts where it says
             title = " ".join(el.get_text().split())
             if title:
                 build.append("\n### " + title)
@@ -3614,7 +3705,9 @@ def _drop_orphaned_variant_install(cmds):
     out, last_active, pending_skip = [], None, False
     for line in lines:
         st = line.strip()
-        if st.startswith("## OPTIONAL, skipped"):
+        # either spelling of the marker (1.14.519): it matched only the old
+        # one, so webkitgtk's install ran `ninja install` twice again
+        if _is_skip_line(line):
             pending_skip = True
             out.append(line)
             continue
@@ -3786,6 +3879,10 @@ def render_script(data, source_url, book_version=""):
     # where cachecontrol and 145 others failed `bash -n`.
     # ...and if every way of building it was skipped, enable one
     build_cmds = _enable_one_alternative(build_cmds)
+    _en = re.search(r"^## ENABLED HERE: (.*)$", build_cmds or "", re.M)
+    if _en:
+        build_cmds = _enable_followers(build_cmds, _en.group(1).strip())
+        install_root = _enable_followers(install_root, _en.group(1).strip())
     install_root = _drop_orphaned_variant_install(install_root)
     build_cmds = _repair_dangling_operators(build_cmds)
     install_root = _repair_dangling_operators(install_root)

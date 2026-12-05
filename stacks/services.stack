@@ -1,6 +1,6 @@
 # services.stack -- the boot-time services a SysV desktop needs.
-# stack-version: 1.14.511
-# AI-modified: Claude Opus 5.5 (1.14.490)
+# stack-version: 1.14.524
+# AI-modified: Claude Opus 5.5 (1.14.518)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -277,3 +277,19 @@ cfg    mountpoints \
 # with suspend-on-close.  After acpid, the bootscripts and power (/run/lid).
 cfg    lid \
        expect='grep -q lfs-pkgusr /etc/acpi/lid.sh 2>/dev/null && grep -q "%e" /etc/acpi/events/lid 2>/dev/null'
+
+# LEDS OFF -- at every boot (a udev rule) and after a resume (the lid
+# script runs leds-off).  The list is /etc/sysconfig/leds, written once:
+# LEDS_OFF="tpacpi::lid_logo_dot", the red dot in a ThinkPad's lid logo;
+# names from /sys/class/leds, one this machine lacks is skipped.  After
+# lid, whose script calls leds-off.
+cfg    leds \
+       expect='bash "${PM_STACK_DIR:-/etc/pkgusr/stacks}/leds.sh" --check'
+
+# SYSWATCH -- the machine's state, measured once: battery alerts through
+# swbr's FIFO, the critical poweroff (as root, bar or no bar), and the
+# battery and per-process CPU in /run/syswatch for the bar to show.  A boot
+# service; settings in /etc/sysconfig/syswatch.  After mytools (the program)
+# and leds (leds-off after a suspend).
+cfg    syswatch \
+       expect='bash "${PM_STACK_DIR:-/etc/pkgusr/stacks}/syswatch.sh" --check'

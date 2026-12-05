@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.504)
+# AI-modified: Claude Opus 5.5 (1.14.518)
 ############################################
 ### mytools -- everything of your own, under one package user
 ###
@@ -53,6 +53,10 @@ SOURCES=(
 'file|microphone|microphone|/usr/sbin|'
 # lid on/off: suspend on close, or keep working -- the desktop user runs it
 'file|lid|lid|/usr/bin|'
+# syswatch: battery alerts, the critical poweroff, the battery and per-process
+# CPU for the bar (1.14.518).  Root runs it from boot: /usr/sbin.  Its boot
+# script and settings come from the services stack's syswatch step.
+'file|syswatch|syswatch|/usr/sbin|'
 'tar|seatd-user|https://git.christianimmanuel.de/sway/seatd-user/archive/seatd-user.tar.gz|/usr/bin|gcc seatd-user.c -DSEATD_USER=$DESKTOP_USER -o $OUT/seatd-$DESKTOP_USER'
 # The sway helpers.  They are separate package users today; move them here by
 # uncommenting, then `packagemanager remove swas swov swbr browser`.

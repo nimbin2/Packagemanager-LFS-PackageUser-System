@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.463)
+# AI-modified: Claude Opus 5.5 (1.14.513)
 # sway-session.sh -- wire the session together (root step, idempotent).
 set -u
 # The desktop user: LFS_DESKTOP_USER, or what mytools.sh recorded in
@@ -194,4 +194,48 @@ if [ -d "$HOME_DIR" ] && [ ! -f "$HOME_DIR/.config/sway/config" ]; then
     echo "# wrote $HOME_DIR/.config/sway/config"
 fi
 [ -n "$HOME_USER" ] || echo "# no desktop user known (LFS_DESKTOP_USER unset, no /etc/pkgusr/desktop-user): sway config skeleton skipped"
+
+# 4. THE DESKTOP USER'S DEVICE GROUPS (1.14.513).
+#
+# init-accounts makes the login account with `users` only, and nothing gave
+# it more: the keyboard backlight said no to its own user.  light's
+# 90-backlight.rules hands /sys/class/backlight/*/brightness and
+# /sys/class/leds/*/brightness to `video`; /dev/video* (cameras) are
+# video's too, and /dev/snd/* audio's.  The seat is seatd's, not a logind
+# session's, so no uaccess ACL opens those devices -- the groups do.
+#   DESKTOP_GROUPS="video audio"   (the default; on this step's line, or
+#                                   in the environment)
+# Added, never removed: taking someone out of a group is a decision.
+DESKTOP_GROUPS="${DESKTOP_GROUPS:-video audio}"
+desktop_groups() {   # desktop_groups <user> <group>...
+    local u="$1" g added="" have="" fail=0; shift
+    for g in "$@"; do
+        if ! getent group "$g" >/dev/null 2>&1; then
+            echo "#  no group $g on this system -- skipped"
+            continue
+        fi
+        have="$have $g"
+        id -nG "$u" 2>/dev/null | tr ' ' '\n' | grep -qx "$g" && continue
+        usermod -aG "$g" "$u" 2>/dev/null
+        # usermod has returned 0 and changed nothing before: read it back
+        if id -nG "$u" 2>/dev/null | tr ' ' '\n' | grep -qx "$g"; then
+            added="$added $g"
+        else
+            echo "!! $u is still not in $g:  usermod -aG $g $u"
+            fail=1
+        fi
+    done
+    if [ -n "$added" ]; then
+        echo "# $u joined:$added -- log out and in again for it to count"
+    elif [ -n "$have" ]; then
+        echo "# $u is in:$have"
+    fi
+    return "$fail"
+}
+if [ -n "$HOME_USER" ] && id "$HOME_USER" >/dev/null 2>&1; then
+    # shellcheck disable=SC2086 -- a list of names, split on purpose
+    desktop_groups "$HOME_USER" $DESKTOP_GROUPS || exit 1
+else
+    echo "# no desktop user known: device groups ($DESKTOP_GROUPS) not given to anyone"
+fi
 echo "# session wired: log in on a tty and run: sway  (alias for sway_start)"

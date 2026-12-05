@@ -1,4 +1,5 @@
 #!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.513)
 # mytools.sh -- install everything of your own under ONE package user.
 #
 # The work is in stacks/mytools/install_mytools, an ordinary package-user
@@ -16,7 +17,8 @@ u="${LFS_DESKTOP_USER:-}"
 [ -z "$u" ] && [ -r /etc/pkgusr/desktop-user ] && u="$(head -n1 /etc/pkgusr/desktop-user)"
 if [ -z "$u" ] || ! id "$u" >/dev/null 2>&1; then
     echo "!! no desktop user.  seatd-user is compiled for ONE username."
-    echo "     useradd -m -G audio,video,input,wheel <name> && passwd <name>"
+    echo "     useradd -m -G users <name> && passwd <name>"
+    echo "     (the sway stack's sway-session step adds video and audio)"
     echo "     LFS_DESKTOP_USER=<name> packagemanager stack services --run"
     exit 1
 fi
