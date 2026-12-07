@@ -1,5 +1,5 @@
 # network.stack -- wired and wireless networking, for a SysV system.
-# stack-version: 1.14.524
+# stack-version: 1.14.542
 # AI-modified: Claude Opus 5.5 (1.14.490)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack

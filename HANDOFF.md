@@ -9,16 +9,16 @@ SysV book (`lfs-sysvbook`: 13.1-sysv); BLFS from the **systemd** stable book
 (13.1-systemd), with the svn book -- the **System V Edition** -- for the
 pages that need SysV commands (media.stack `from-book svn`, elogind).
 
-    all six tools at 1.14.524  (lfs-backup has its own: 1.3.13)
-    lfs               7e95e2d
-    lfs-helper        ea43046
-    packagemanager    36e7da6
-    blfs              0918158
-    lfs-phases        3178b49
+    all six tools at 1.14.542  (lfs-backup has its own: 1.3.13)
+    lfs               12cd158
+    lfs-helper        0941857
+    packagemanager    7cf1ddc
+    blfs              c106574
+    lfs-phases        a265ce0
     lfs-kernel        38efa69   (no version line of its own)
     lfs-backup        8784604   (1.3.13; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             881 PASS, 0 FAIL  (make check, with both books)
+    suite             891 PASS, 0 FAIL  (make check, with both books)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -126,6 +126,40 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
 4. sway: `exec xdg-runtime-share` in the sway config, or no account can open
    a window.  Where the user's sway config lives is not known (the old
    system's `~/.config/sway` held only backgroundImg.jpg); asked.
+40. browser's answer: u_youtube has no config (12-07 21:16) -> 1.14.542.
+39. umpv from the browser; git-nimbin missing (12-07 17:43) -> 1.14.541,
+   umpv output asked for.
+38. cups configure: own 0444 /etc/pam.d/cups (12-07 17:02) -> 1.14.540.
+37. Signal run: libcups, own ~/bin/signal (12-07 13:50) -> 1.14.539.
+36. Signal (12-07 12:39) -> 1.14.538; agetty output still to come.
+35. tty1 double prompt, again (12-07 11:21): the inittab sed (drop
+   --noclear) cleared the boot log -- not wanted.  Told: put --noclear
+   back; sent diagnosis (inittab tty1 lines, cat -A /etc/issue,
+   issue.d, /run/agetty.reload, agetty start times).  Suspect: agetty's
+   reload reprint (\4/\6 in issue -> netlink when wifi comes up), which
+   with --noclear lands below the first prompt.  No code change.
+34. lfs-kernel layout, colour (12-07 10:14) -> 1.14.537.
+33. git-nimbin; enable output; kernel.local over ESP (12-07 09:50) -> 1.14.536.
+32. ~/bin/git hid git; btusb built in (12-07 00:18) -> 1.14.535.
+31. private browser, btusb off, tty1 prompt (12-06 22:59) -> 1.14.534.
+30. no ~/bin/image_to_text (12-06 16:12) -> 1.14.533.  Waiting: the end
+   of `packagemanager stack vision --run` (which step stopped it).
+29. vision run output + image_to_text as n76310 (12-06 04:12) -> 1.14.532.
+28. OCR as before (12-06 03:41) -> 1.14.531: tesseract, image_to_text.
+27. "who relies on rust" (12-06 03:28) -> 1.14.530, deps --reverse.
+26. webkitgtk/woff2 + app-users skipped (12-06 03:14) -> 1.14.529.  Told:
+   app-users again, freetype2 probe, remove woff2 if nothing links it.
+25. late-deps after the 53 rebuilds (12-05 16:33): 18 more listed, all
+   from rebuilt deps -> 1.14.528.  Open: webkitgtk woff2 probe fails (asked
+   for ldd + links output); leds/syswatch steps not run yet.
+24. links output (12-05 11:35/11:38): rust->libreoffice, glibc empty;
+   whole-system tree wanted -> 1.14.527.
+23. "an update must not break" (12-05 11:15) -> 1.14.526: link graph,
+   `links`, follow-up rebuilds.  For the woff2 state now:
+   `packagemanager rebuild-needed --run` (rebuilds webkitgtk, then drops
+   woff2's 1.0.2 libraries).
+22. woff2 broke webkitgtk (12-05 10:40) -> 1.14.525.  Waiting: did a copy
+   of libwoff2common.so.1.0.2 turn up, or is webkitgtk being rebuilt?
 21. --run asked again (12-05 03:26) -> 1.14.524, no "now?" after --run.
 20. update layout + svn deps (12-05 02:46) -> 1.14.523.  The 10 "newer
    here" should now read as current (from svn); woff2 is the one update.
@@ -313,6 +347,371 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.542 -- the video sites hand links to umpv
+
+- The browser's own chat found it: u_youtube had no
+  ~/.config/browser-mini/config (the config path follows the binary's id,
+  not --app-id), so `player` was unset and media mode off.  `--player CMD`
+  sets the player AND starts in media mode; absolute path, since the
+  account's PATH is its own.  sway.stack: youtube, arte, ard, zdf get
+  `--player /usr/bin/umpv` -- declared in the stack line, nothing per
+  account to lose (the user had asked about backing up the config;
+  [app:logins] does carry ~/.config/browser-mini of each account, there
+  was just none).  umpv runs as the site's account: its own player, not
+  u_mpv's (the "join the one player" edge is still only offered).
+  Browser 4.53.0 adds a `media_mode` config key; not needed for the flag.
+
+## 1.14.541 -- the sweep writes the renamed launcher; umpv from the browser (open)
+
+- "i cannot find my own git anymore in my applications": `stack apps`
+  ran app-users.sh (APP_USERS_ONLY=signal), its --hiding sweep removed
+  ~/bin/git -- and git-nimbin, declared in sway.stack, was written by
+  nothing (sway.stack had not run since the rename).
+  _write_renamed_launchers(acct, run): after removing a hiding launcher,
+  every launcher _app_entries_all() declares for that account and that
+  _app_launcher_missing reports is written (cmd_user_launcher), whichever
+  stack has the line.  On the machine ~/bin/git is gone already: told
+  `packagemanager stack sway --run` (the plan re-runs an app entry whose
+  launcher is missing, 1.14.534).
+- Browser -> umpv ("click on a link to pip it into umpv ... not working
+  anymore").  Read the Browser repo (web): media_spawn() parses `player`
+  with g_shell_parse_argv, appends the URL, g_spawn_async with
+  G_SPAWN_SEARCH_PATH, stdout/stderr to /dev/null, the browser's own
+  environment.  So it runs `umpv` AS u_browser: PATH from skel-u_xdg
+  (/usr/lib/pkgusr:/bin:/usr/bin:/sbin:/usr/sbin, ~/bin if present),
+  XDG_RUNTIME_DIR /tmp/runtime-u_browser -- its own umpv socket, its own
+  mpv, NOT the u_mpv player (1.14.516); an app account cannot su to
+  another.  Asked for the output of the same call as u_browser.  If links
+  should join the one u_mpv player: a declared edge (u_browser in group
+  u_mpv -> su_u_user lets it su; a launcher ~u_browser/bin/umpv) -- not
+  built yet.
+
+## 1.14.540 -- a configure may write its own read-only file (cups)
+
+- cups 2.4.19 failed in configure: `install_Cups-2.4.19: line 91:
+  /etc/pam.d/cups: Permission denied`.  The file was p_cups's own, 0444 --
+  CUPS installs its data r--r--r-- -- and the page's `cat >` rewrites it,
+  which root may do and p_cups may not.  The report said "could not write
+  into a directory owned by another package ... fix-perms", and showed the
+  parent as "what matters": both wrong.
+- lfs-phases: _pp_phase_configure calls _pp_own_readonly_open -- every
+  absolute `>`/`>>` target in `declare -f configure_pkg` that is ours
+  (-O), a plain file and not writable gets u+w; an EXIT trap
+  (_pp_own_readonly_close) puts each mode back, failed or not (each phase
+  is its own process under set -e).  NOT in the root lease: tried first,
+  but in phase `all` the lease runs before make install, which recreates
+  the file 0444 -- only the configure phase can open it.
+- lfs-helper: the path report says "(p_x's own, but read-only -- this is
+  what matters)" instead of the parent line for such a file; the failure
+  hint names the read-only file instead of fix-perms.
+- Test: as nobody (runuser) when the suite runs as root.
+
+## 1.14.539 -- Signal: cups for libcups.so.2; no second download
+
+- The first `stack apps --run` (13:50): gnupg2 and nss were already
+  installed; u_signal made; Signal 8.37.0 fetched (138M), signature good;
+  then "libcups.so.2  book: cups" -- Electron links it.  Also: the git
+  sweep removed ~/bin/git and its menu entry and icon, as meant; and
+  "~/bin/signal exists and was not written by these tools -- left alone"
+  (the user's own, from before: told to look and rm it).
+- apps.stack: `book cups` with gnupg2 and nss before the step.  avoid.stack
+  keeps `avoid cups` with "NAMES it" in its comment (the clash test's
+  excuse, as libreoffice).  cupsd never starts: blfs comments the page's
+  `make install-cups`, bootscripts.conf has no cups line.
+- signal-appimage.sh: an installed AppImage is not fetched again -- only
+  libs_missing runs on it (the run that stopped at libcups would otherwise
+  download 138 MB once more).  Remove the file to fetch anew.
+
+## 1.14.538 -- Signal Desktop as u_signal, from Signal's AppImage
+
+- "i somehow need a shared user for the signal web (think using
+  browser-mini should be enough...)".  Signal has no web version (the
+  Chrome app ended 2017).  Asked: Signal Desktop prebuilt or Flare; the
+  answer was signal.org/download/linux, then "maybe we can somehow make
+  use oif the app image".
+- apps.stack: `book gnupg2`, `book nss`, `app signal share=display,audio,
+  camera dir=yes run="env APPIMAGE_EXTRACT_AND_RUN=1
+  ~/signal/signal-desktop.AppImage --ozone-platform=wayland"`, then
+  `cfg signal-appimage` (stacks/signal-appimage.sh): fetch the AppImage,
+  .gpg and appimage.asc; verify in a scratch GNUPGHOME, VALIDSIG must
+  carry the pinned 4B16B7232DFAA439AD791002EF9F501F13EED94C (signing or
+  primary); --appimage-extract once, ldd its ELF programs, name what is
+  missing with its book (book_of); install into ~u_signal/signal/, owned
+  by the account so Signal's updater can replace it.  --check: there,
+  executable, the account's.  Account from the user-prefix like
+  app-users.sh.
+- No FUSE 2 (the AppImage dlopens libfuse.so.2; BLFS has fuse3):
+  APPIMAGE_EXTRACT_AND_RUN=1 unpacks at each start, cleans up at quit, and
+  is inherited by the updater's relaunch.  NOT VERIFIED on the machine:
+  that the updater works in extract-and-run mode, and where the runtime
+  unpacks (/tmp, maybe TMPDIR).
+- avoid.stack: nss no longer avoided (Electron links libnss3); poppler
+  keeps ENABLE_NSS3=OFF.  Tests: poppler-children loop without nss; the
+  thin-probe check accepts ` --check`; accounts + signal, LAUNCHERS 30.
+- Also asked: the agetty diagnostics came back without output.
+
+## 1.14.537 -- lfs-kernel in colour and columns
+
+- "im still not a fan of the layout of the output! maybe color!" with the
+  plan: a 2000-column `then set` line, `# newest stable` before it, the
+  `# kernel X -> ESP` line repeating the plan.  lfs-kernel gets the
+  packagemanager colours (C_T title blue, C_N names cyan, C_OK green, C_W
+  yellow, C_E red, C_D dim; only with -t 1 and no NO_COLOR) and helpers
+  _title/_row/_more/_warn/_cmd/_wrapw/_row_list: label column 10, notes dim
+  in parentheses.  The header (settings, ESP) uses _row; the kernel.local
+  note _warn + _cmd.  The plan: version with _VER_WHY (kernel.org /
+  /sources / kernel.conf / given here -- no line before the plan), tree,
+  config, symbols PER GROUP (yours, then CONFIG_SET_<X> as x-y) wrapped at
+  50, installs, firmware list wrapped, headers, also; REPLACES in yellow;
+  the commands green.  --run: `_title "Building linux X"`, tree, installs.
+  kernel.conf diff: + green, - red, changes yellow, wrapped on what is seen.
+- Test re-anchored: "firmware code before the build" now finds the plan
+  marker comment instead of the old `echo "# kernel $VERSION -> $ESP`.
+
+## 1.14.536 -- git-nimbin; lfs-kernel names its settings, kernel.conf changes as a diff
+
+- "we will call git git-nimbin (not mygit!)": sway.stack name=git-nimbin
+  (`git nimbin` reaches it too: git runs git-<word> from PATH).
+- `lfs-kernel enable bluetooth-mtk` output "is hard to read": _conf_set_var
+  printed the whole new value (FIRMWARE_BUILTIN, 200 columns, for one
+  pattern out).  Now _conf_said: "kernel.conf changed (the old one: bak)",
+  then per KEY the _words_diff -- `SYM y -> m`, `+ new`, `- gone`, `old ->
+  new` for one-word values -- wrapped at 72; an optional note.  No write,
+  no backup, no line when nothing changes (same entries in another order
+  included); "kernel.conf already says so".  _conf_next is the shared tail
+  (`lfs-kernel` / `lfs-kernel --run ... to $ESP` / after the reboot).
+  Rows print as `  name   description`; bluetooth-mtk's shortened.
+- "tell about the config file we use ... where it is located": every run
+  after the config loads prints `# settings  $CONF` and `# ESP  <dir>`; an
+  ESP from kernel.local says so, with kernel.conf's beside it.
+- ESP had stayed NimGnu-dev from kernel.local (1.14.472) after editing
+  kernel.conf -- "super irritating"; then "think we need the local file
+  for the lfs buildsystem, but im now booting it normally... so best would
+  to inform to remove".  Kept for the chroot; outside one (/proc/1/root
+  same as /, root only) a run says `rm /etc/pkgusr/kernel.local`.  README.
+
+## 1.14.535 -- no launcher hides a system command; Bluetooth as modules
+
+- "we cannot call the script "git" ... as that will get called instead of
+  the original git command".  sway.stack: `app git name=mygit` (git-nimbin in 536; the account
+  stays u_git: its browser profile and logins).  _launcher_hides(who, app):
+  /usr/local/sbin.. /bin (PM_SYSTEM_BIN_DIRS for tests) has <who>, and the
+  launcher does not run that very command (browser-mini's does: hiding the
+  plain one is its job).  _write_launcher refuses it and removes an older
+  one of ours by that name (_launcher_files, shared with remove-launcher).
+  `user remove-launcher --hiding [--run]` sweeps every one of ours that
+  hides a command; app-users.sh runs it after the launcher pass (a rename
+  leaves the old ~/bin/git behind).  The plan warns before the run
+  (_app_name_hides) and re-runs a cached entry that hides one.
+- modinfo btusb: "(builtin)".  "bluetooth should be a module ... i dont
+  auto load modules i think ... as we do for cam and mic".  modules-off
+  (1.14.534) is gone again: script, services.stack step, backup.conf line,
+  README.  lfs-kernel bluetooth-mtk: BT=m BT_HCIBTUSB=m (BT_HCIBTUSB_MTK=y,
+  a bool of btusb) BT_RFCOMM=m BT_BNEP=m, no built-in firmware.
+  _KDEV_FW_RETIRED: `enable`/`disable` of the row take the old
+  mediatek/mt7925/BT_* out of FIRMWARE_BUILTIN.  To apply:
+  `lfs-kernel enable bluetooth-mtk`, `lfs-kernel`, reboot.  If udev does
+  autoload btusb after all, that is the next question (not assumed).
+- Tests: block after 534's -- hides/entry/writer/sweep/stack name, the
+  kernel row; the app-users stub knows `user remove-launcher`.
+
+## 1.14.534 -- private launchers; an app entry needs its launcher; modules-off
+
+- "a temporary user to run the big or mini browser in private mode ... big
+  will need acces to cam and mic ... such a temp user ... i could easily
+  create".  App lines take private=yes (10th app-users.conf field; `user
+  launcher --private`): the launcher's su -c line gets a prelude -- a home
+  in /dev/shm/private-<acct>.XXXXXX (HOME and the XDG dirs), a flock on
+  <dir>/.lock held by the session and everything it starts, trap rm -rf on
+  EXIT, and at each start every such dir whose lock nobody holds is swept.
+  sway.stack: u_private with private-big (display,audio,camera),
+  private-mini (display,audio) and `private` (run="{}": the program is what
+  you type -- cmd_user_launcher accepts {} as the first word).  No
+  bubblewrap: the account already cannot read other homes, and webkitgtk
+  runs its own bwrap sandbox inside (nesting is the risk).  apps.stack
+  documents private=.
+- vision.stack showed `app tesseract/image_to_text done` with no
+  ~/bin/image_to_text.  Cause on the machine unknown (asked for ls ~/bin and
+  PATH).  The plan now re-runs a cached app entry whose launcher is missing
+  (_app_launcher_missing: launcher or desktop wanted, ~main/bin/<name> absent).
+- "the kernel module should not be loaded by default. we handle that with
+  the bluetooth script": cfg modules-off (services.stack, after leds) --
+  /etc/sysconfig/modules-off MODULES_OFF="btusb" written once,
+  /etc/modprobe.d/modules-off.conf "blacklist btusb"; --check; says when a
+  module is built in (a blacklist cannot stop it) or loaded now (left
+  loaded: a headset may be connected).  backup.conf carries the list.
+- tty1 double prompt: told the inittab sed (drop --noclear for tty1).
+- Tests: accounts + private, LAUNCHERS 29.
+
+## 1.14.533 -- no image_to_text as the desktop user; tesseract check ignores TESSDATA_PREFIX
+
+"type image_to_text: /usr/bin/image_to_text ... im missing the local
+script".  The launcher comes from vision.stack's LAST entry (the app line);
+anything that stops the stack earlier leaves none.  Not known which step
+stopped it on the machine -- asked for the run's end.  One candidate made
+impossible: tesseract's expect= read TESSDATA_PREFIX (the old system's
+/usr/src/tesseract/tessdata may be set in a profile) -> now
+`env -u TESSDATA_PREFIX tesseract --list-langs | grep -qx eng`.
+image_to_text, run by the desktop user (/etc/pkgusr/desktop-user) with no
+launcher, now refuses and names `packagemanager stack vision --run`
+instead of reading the screen as that user.
+
+## 1.14.532 -- quieter stack runs; no first-install pause; image_to_text as the account
+
+From `stack vision --run`: "it feels a bit spammed".
+- _install_via_self prints `--ignore <80 from avoid.stack>` instead of the
+  names, and runs the install with PM_IN_STACK=1; build_install_plan then
+  skips its 4-line avoided note (the stack header said it).
+- "N installed dependency(ies) are older than the book" listed cracklib
+  2.10.4 vs 2.10.3: behind only when _version_order != 1.
+- lfs-phases _pp_fetch: a nested _pp_wget (nested so tests that slice
+  _pp_fetch keep working): "fetching <file> from <host>", wget -nv captured,
+  "  <file>: <size>"; on failure wget's text with URLs over 80 chars cut.
+- "First check the install file ... Press enter to continue" (lfs-helper
+  pm-install, first install): packagemanager's main() sets
+  PM_FROM_PACKAGEMANAGER=1 for its children; then one line instead.  Still
+  asked when someone runs `lfs-helper pm-install` by hand.  PM_YES is NOT
+  used for this: it answers real questions (groups, other trees).
+image_to_text, run by n76310 straight from /usr/bin (the app line had not
+run yet; the stack was still building): "no language data in
+/usr/src/tesseract/tessdata" -- the old profile's TESSDATA_PREFIX.  Now it
+hands over to ~/bin/image_to_text when that launcher exists (so it runs as
+u_tesseract whatever PATH says), and takes TESSDATA_PREFIX only if it holds
+*.traineddata, else /usr/share/tessdata (exported for tesseract).
+
+## 1.14.531 -- tesseract + image_to_text as u_tesseract
+
+"on my old system i had ... su - u_tesseract -c image_to_text | tee
+/dev/stderr | wl-copy".  tesseract-5.5.3 IS a BLFS 13.1 page (leptonica
+required); the page installs the engine only.
+- vision.stack: `book tesseract` (expect: --list-langs has eng) and
+  `app tesseract name=image_to_text share=display dir=no desktop=no icon=-
+  run="/usr/bin/image_to_text {}"`.
+- machine.conf [tesseract]: install_after downloads tessdata_fast's eng,
+  deu, osd into /usr/share/tessdata (tesseract's own dir, its files; no
+  TESSDATA_PREFIX).  Branch `main` and the three files checked with git.
+- mytools/image_to_text (/usr/bin): no arg -> slurp + grim region; FILE; -
+  for stdin; languages = every *.traineddata but osd (IMAGE_TO_TEXT_LANGS
+  overrides), each checked; Esc -> exit 1, no output.
+- Launcher template: when stdout is not a terminal the script(1) output
+  goes through `tr -d '\r'` (the pty made CR LF; the clipboard got CRs),
+  exit status from PIPESTATUS[0].
+- Tests updated deliberately: accounts list + tesseract, LAUNCHERS 26,
+  vision targets + tesseract.  README: one paragraph.
+
+## 1.14.530 -- deps --reverse: who relies on a package
+
+"do we have a command to list all packages that rely on rust?"  `links
+rust` says linked by 0 (nothing loads its libraries) -- true and useless
+for rust.  `deps <pkg> --reverse` (-R): every installed package whose page
+names it (required/recommended/optional, from install_last, resolved with
+late-deps' _resolve_dep), whose build script runs one of its programs
+(the target's /usr/bin and /usr/sbin names, whole-word: cargo-c is not
+cargo; the dependency lists are cut out of the script first), or whose
+files load its libraries (the link graph).  One row per package, the
+reasons joined.  Grouped help: "deps <pkg> --reverse".
+
+## 1.14.529 -- web fonts via FreeType+brotli (no woff2); a step undone mid-run runs
+
+webkitgtk 2.54, rebuilt with machine.conf's USE_WOFF2 = ON, links no woff2
+(ldd/links show none); the svn book keeps -D USE_WOFF2=OFF: "upstream now
+prefers FreeType (built with its optional dependency Brotli) for the WOFF
+support", woff2 "(deprecated)".  1.14.203's approach is reversed:
+media.stack no longer builds woff2 nor probes webkitgtk for it;
+machine.conf drops USE_WOFF2 = ON; wayland.stack builds brotli before
+harfbuzz (whose plan brings freetype2) and adds `book freetype2` with
+expect "ldd libfreetype.so.6 | grep libbrotlidec".  The 1.14.203 test now
+asserts the opposite.
+`stack services --run`: shadow-pam rewrote /etc/pam.d/su without app-users'
+pam_exec line and said "services.stack runs it next" -- the plan had judged
+app-users done (its expect passed at plan time) and the run skipped it.
+The run loop now re-checks a cached cfg/check's expect= where it would run.
+
+## 1.14.528 -- late-deps reads a dependency's FIRST install; probe once each
+
+After `late-deps --rebuild --run` (53 rebuilt), `late-deps` listed 18 more:
+git "built 12-04, curl installed 1 day later" -- curl had just been
+rebuilt.  The dependency's time was _built_when (pkg.lst = LAST install),
+so every rebuild made its dependents look early: it never converges.
+_first_installed(home): <home>/.first-installed, written on first sight,
+seeded from the oldest of pkg.lst / install_last / log/* (logs keep the
+10 newest, so the seed is good while a package has had few runs).  Used
+for the dependency in the problem scan and in the per-package view; the
+package's own time stays its last install.
+`probe` walked every stack WITH its includes: webkitgtk 3x, leds/syswatch
+2x (once sent to `stack system --only leds`), "7 of 139 failed" = 3.  Now
+each (target, check) once, under the stack whose own lines declare it
+(_stack_own_targets).
+Told: leds/syswatch were never run (`stack services --run`); webkitgtk's
+woff2 probe: asked for ldd / `links webkitgtk` output.
+
+## 1.14.527 -- links: resolved like the loader; the whole system as one tree
+
+First look on the machine: `links rust` said "links to libreoffice",
+`links curl --tree` had python under libreoffice and libreoffice under
+python, and `links glibc` was all zeros ("5 from no package: libc.so.6").
+Two causes: (1) a NEEDED soname was matched to whichever package announced
+it -- libreoffice keeps private copies of system libraries in its own
+program/ dir; (2) the LFS book's packages have no pkg.lst (their build
+keeps manifests) and early ones are root's files.  Now each ELF's
+RPATH/RUNPATH ($ORIGIN expanded) is cached with its NEEDED (_elf_dyn_full;
+_elf_dynamic keeps its 2-tuple), and _link_graph resolves like the loader:
+the file's own dirs, then `ldconfig -p`, then the system lib dirs; the file
+found belongs to its owner (_path_owner_pkg: uid, or for root's files the
+LFS manifest index).  Unresolved -> "!" (shown as MISSING).  The graph is a
+dict now: {'edges': pkg -> {provider: {sonames}}, 'provides': ...}.
+_pkg_files: pkg.lst, else $LFS_PKGUSR_DIR/manifests/<pkg>.files.
+"also id like to have a command to get a whole system tree for all
+packages": `links` with no name / --all -- from what nothing loads down
+(--up: from the bottom), each package spelled out once then "(above)",
+cycles reached afterwards, a line of packages with no links, and the
+MISSING list.
+
+## 1.14.526 -- the link graph; an update rebuilds what loads a renamed library
+
+"if updating woff id hope that all my programs use the new wof,- so we
+should upgrdade thoose packages too ... something like a tree structure
+where we keep track of all deps (must be bidirectional) ... we shall not
+brak with an update".
+- The link graph: per package, from its pkg.lst, each ELF file's SONAME
+  (provides) and DT_NEEDED (needs, minus its own) -- _pkg_links, cached in
+  LINKS_DIR (/var/lib/pkgusr/links/<acct>.json, PKGUSR_LINKS_DIR) keyed by
+  pkg.lst mtime+size.  _link_graph / _linked_by / _links_to.
+- `packagemanager links <pkg>` (alias deps-of): provides (old kept ones
+  marked), links to, linked by; --tree walks "what loads it" (--down: what
+  it loads), --depth, repeats marked "(above)".
+- update --run: _orphan_sweep records what it KEPT for other packages
+  (_KEPT_LIBS); after the plan, _follow_library_changes asks _needed_by who
+  still loads each kept library, rebuilds them (`update <them> --reinstall
+  --run`, nested with _no_follow), then _drop_kept_libs sweeps the old
+  libraries again (still loaded -> kept, else removed, manifest rewritten).
+  A failed follow-up leaves the old library: nothing breaks.  --no-follow
+  says it and skips.
+- The dry run's UPDATE rows say "linked by N: ... -- rebuilt in this run if
+  a library name changes" (graph read once per dry run).
+- rebuild-needed --run: after rebuilding the users of an old library
+  (_RB_LEFTOVERS now package -> paths) it drops those old libraries too.
+- README: the update guarantee + `links`.
+
+## 1.14.525 -- --clean keeps what a kept library loads; rebuild-needed blames its users
+
+After `update woff2` (1.0.2 -> 1.0.3; woff2's soname is the full version):
+"browser-big: error while loading shared libraries: libwoff2common.so.1.0.2".
+_orphan_sweep kept libwoff2dec.so.1.0.2 (webkitgtk links it) but removed
+libwoff2common.so.1.0.2, needed only by that kept file of the same package
+("files of this package go with it" -- not a kept one).  Reproduced with
+the 1.14.524 code on a gcc fixture.  Now a closure: every kept library's
+DT_NEEDED that a vanishing file of this package serves is kept too.
+Then `update browser --run --yes` ran rebuild-needed: "woff2 links
+libwoff2common.so.1.0.2, which nothing here provides" -> rebuilt woff2
+(1.0.3; never touches the 1.0.2 file) -> same report.  _old_version_lib
+(the package's dev link points at another file) -> the packages that load
+the old library are named instead ("webkitgtk links libwoff2dec.so.1.0.2 --
+woff2's old library, kept for it ..."), plus "then: clean-old woff2 --run";
+an old library nothing uses -> "(woff2's old files)" row, clean-old hint.
+User told: restore libwoff2common.so.1.0.2 from the old build tree or
+/mnt/OLD if there is a copy, else rebuild webkitgtk; then clean-old woff2.
 
 ## 1.14.524 -- --run is the yes
 

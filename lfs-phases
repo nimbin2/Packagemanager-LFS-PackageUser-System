@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.524)
+# AI-modified: Claude Opus 5.5 (1.14.542)
 # lfs-phases -- the shared phase runner sourced by every generated install
 # script.  The script holds what is specific to the package: its variables at
 # the top and its commands in build_pkg / install_pkg / configure_pkg /
@@ -35,7 +35,7 @@
 # scripts are also SOURCED by lfs-helper to read their metadata, and this file
 # comes along -- it must not shadow anything in the sourcing shell.
 
-PKGUSR_LIB_VERSION="1.14.524"
+PKGUSR_LIB_VERSION="1.14.542"
 
 _pp_build_id() {
     local f="${BASH_SOURCE[0]}"
@@ -248,6 +248,23 @@ _pp_is_html() {   # <file> -> 0 when it is a web page, not what was asked for
 }
 
 _pp_fetch() {
+    # ONE LINE PER DOWNLOAD (1.14.532).  wget's own output for leptonica was
+    # seventy lines: a signed redirect URL of nine hundred characters, twice,
+    # and a dot line per 50K.  Now: what is fetched and from where, and what
+    # arrived; on a failure wget's own words, the long URLs cut.
+    _pp_wget() {
+        local _f="" _a _prev="" _out _rc
+        for _a in "$@"; do [ "$_prev" = -O ] && _f="$_a"; _prev="$_a"; done
+        _a="${*: -1}"; [ -n "$_f" ] || _f="${_a##*/}"
+        _pp_say "fetching ${_f##*/} from $(printf '%s' "$_a" | sed -E 's#^[a-z]+://([^/]+).*#\1#')"
+        _out="$(wget -nv "$@" 2>&1)"; _rc=$?
+        if [ "$_rc" = 0 ]; then
+            _pp_say "  ${_f##*/}: $(du -h "$_f" 2>/dev/null | cut -f1)"
+        else
+            printf '%s\n' "$_out" | sed -E 's#https?://[^ ]{80,}#<long url>#g' >&2
+        fi
+        return "$_rc"
+    }
     # SAVE IT AS THE NAME THE SCRIPT ASKS FOR.
     #
     # A GitHub archive URL ends in the TAG, not the project:
@@ -268,7 +285,7 @@ _pp_fetch() {
                 # a web page left by an earlier try is not a partial download:
                 # -c would "resume" it
                 _pp_is_html "$out" && rm -f "$out"
-                if wget -4 -c -O "$out" "$u"; then
+                if _pp_wget -4 -c -O "$out" "$u"; then
                     _pp_is_html "$out" || return 0
                     _pp_say "$u sent a web page, not ${out##*/} (a bot wall or an"
                     _pp_say "  error page) -- trying the next source"
@@ -279,7 +296,7 @@ _pp_fetch() {
                 # "resume" it for ever
                 [ -s "$out" ] || rm -f "$out"
             else
-                if wget -4 -c "$u"; then
+                if _pp_wget -4 -c "$u"; then
                     _pp_is_html "${u##*/}" || return 0
                     _pp_say "$u sent a web page, not ${u##*/} -- trying the next source"
                     rm -f "${u##*/}"
@@ -847,7 +864,40 @@ _pp_phase_install() {
 _pp_phase_configure() {
     declare -F configure_pkg >/dev/null || return 0
     _pp_enter_build || return 1
+    _pp_own_readonly_open
     configure_pkg
+}
+
+# OUR OWN FILES, READ-ONLY (1.14.540).  cups' `make install` puts
+# /etc/pam.d/cups in place 0444 (CUPS installs its data r--r--r--), and the
+# page's configuration rewrites it with `cat >` -- which root may do, and
+# the package user may not:
+#     install_Cups-2.4.19: line 91: /etc/pam.d/cups: Permission denied
+# A file configure_pkg redirects into by name, ours and without the write
+# bit, is made writable for the phase; its mode comes back when the phase
+# process exits, failed or not (each phase is a process of its own).  Here
+# and not in the root lease: the install phase right before puts it back
+# 0444, so only the configure phase itself can open it.  A file in a
+# heredoc body that merely looks like a target costs a chmod and its undo.
+_pp_own_readonly_open() {
+    local f
+    _pp_ro_back=""
+    while IFS= read -r f; do
+        [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && [ ! -w "$f" ] || continue
+        _pp_ro_back="$_pp_ro_back$(stat -c %a "$f") $f"$'\n'
+        chmod u+w "$f" && _pp_say "# $f is ours but read-only -- writable for this phase, its mode back after"
+    done < <(declare -f configure_pkg \
+             | grep -oE '>>?[[:space:]]*"?/[A-Za-z0-9._/+@-]+' \
+             | sed -E 's/^>>?[[:space:]]*"?//' | sort -u)
+    [ -z "$_pp_ro_back" ] || trap '_pp_own_readonly_close' EXIT
+    return 0
+}
+_pp_own_readonly_close() {
+    local m f
+    while read -r m f; do
+        [ -n "$f" ] && chmod "$m" "$f" 2>/dev/null
+    done <<<"$_pp_ro_back"
+    return 0
 }
 
 _pp_phase_test() {

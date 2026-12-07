@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.524)
+# AI-modified: Claude Opus 5.5 (1.14.542)
 # End-to-end test for lfs crosschain script generation.
 #
 # Builds a REAL (tiny) package through a REAL generated script: unpack from a
@@ -4093,7 +4093,9 @@ fi
     grep -A26 '^\[poppler\]' "$_mc7" 2>/dev/null \
         | grep -q 'find_soft_mandatory_package' \
         || _p="$_p;nothing says how to list poppler's soft-mandatory switches at once"
-    for _c in nss boost gpgmepp; do
+    # nss left this list in 1.14.538: Signal Desktop links libnss3, so
+    # apps.stack builds it -- poppler keeps ENABLE_NSS3=OFF (checked above).
+    for _c in boost gpgmepp; do
         grep -qE "^avoid +$_c" "$_av7" \
             || _p="$_p;$_c is no longer excluded, so poppler would build it"
     done
@@ -4517,6 +4519,7 @@ if [ -f "$_au" ] && [ -f "$_ac2" ]; then
         echo '  "user setup")   exit 0;;'
         echo '  "user create")  exit 0;;'
         echo '  "user --help")  exit 0;;'
+        echo '  "user remove-launcher") exit 0;;'
         echo '  "env --system") echo "export PKGUSR_SYS_SHARED=\"/zz/hub\""; exit 0;;'
         echo 'esac'
         echo 'echo "STUB refused: $*" >&2; exit 2'
@@ -22721,8 +22724,10 @@ for r in mod._parse_stack_file(sys.argv[2]):
         # (`pkg-config --exists` IS a test -- its exit status is the answer;
         # librice and xxhash were called thin once the check read every
         # desktop stack, 1.14.320.)
+        # (A cfg step's own `--check` mode is one too: its exit status is
+        # the answer -- signal-appimage, 1.14.538.)
         if any(t in _e for t in ("|", "grep", ">/dev/null", "test ", "[ ",
-                                 "--exists")):
+                                 "--exists", " --check")):
             continue
         print("THIN %s" % r["target"])
 print("COUNT %d" % n)
@@ -23092,7 +23097,7 @@ if [ -f "$_k4" ]; then
     # the functions must be defined BEFORE the build runs, or a firmware-only
     # run would have to build a kernel to reach them
     _defl="$(grep -n '^_install_firmware()' "$_k4" | cut -d: -f1)"
-    _bldl="$(grep -n '^echo "# kernel \$VERSION -> \$ESP' "$_k4" | cut -d: -f1)"
+    _bldl="$(grep -n '^# ---- the plan, when --run was not given' "$_k4" | cut -d: -f1)"
     [ -n "$_defl" ] && [ -n "$_bldl" ] && [ "$_defl" -lt "$_bldl" ] \
         || _p="$_p;the firmware code is only reachable after a kernel build"
     # it reads the failures out of dmesg, and strips the trailing punctuation
@@ -23405,25 +23410,14 @@ PYRICE
             || _p="$_p;the fetch still writes the URL's basename, not pkg="
     fi
 
-    # THE BOOK PASSES -D USE_WOFF2=OFF, so a .woff2 icon font renders as a
-    # blank square with no error anywhere.  woff2 IS a book page, so it goes
-    # in the stack before webkitgtk, and the switch goes in machine.conf --
-    # either alone changes nothing (1.14.203).
-    _ord3="$(python3 - "$pm_src" "$_sw2" <<'PYW'
-import sys, types
-mod = types.ModuleType("pm")
-exec(compile(open(sys.argv[1]).read(), "pm", "exec"), mod.__dict__)
-o = [r["target"] for r in mod._parse_stack_file(sys.argv[2])]
-print("OK" if "woff2" in o and "webkitgtk" in o
-      and o.index("woff2") < o.index("webkitgtk") else "BAD")
-PYW
-)"
-    [ "$_ord3" = OK ] \
-        || _p="$_p;woff2 is missing from the stack or comes after webkitgtk"
+    # WEB FONTS COME FROM FREETYPE (1.14.529, replacing 1.14.203's woff2):
+    # the book keeps USE_WOFF2=OFF because upstream reads .woff2 through
+    # FreeType built with brotli.  So: no woff2 forced on, and the check
+    # that matters is on freetype2 (wayland.stack, brotli first).
     _sect5 webkitgtk | grep -q 'USE_WOFF2 *= *ON' \
-        || _p="$_p;USE_WOFF2 is not turned on, so installing woff2 changes nothing"
+        && _p="$_p;USE_WOFF2 is still turned on, against the book and upstream"
     grep -A2 -E '^book +webkitgtk' "$_sw2" | grep -q 'woff2' \
-        || _p="$_p;nothing proves webkitgtk actually linked woff2"
+        && _p="$_p;webkitgtk is still checked for a woff2 it no longer links"
 
     # and openh264 is ours: the book does not have it
     grep -B14 -E '^tar +openh264' "$_sw2" | grep -q 'NOT in the BLFS book' \
@@ -28259,8 +28253,8 @@ g = next(e for e in apps if e["opts"].get("name") == "google")
 print("GOOGLE", m._app_line(g))
 PYA1
 )"
-for _w in "ACCOUNTS browser chatgpt claude claws-mail codeberg deepseek discord dokus gemini git github grok libreoffice mercury mpv nrwgpt reddit youtube" \
-          "LAUNCHERS 25" "KEYS-UNIQUE True" "ORDER True True True True True" "CONF-LINES 0" \
+for _w in "ACCOUNTS browser chatgpt claude claws-mail codeberg deepseek discord dokus gemini git github grok libreoffice mercury mpv nrwgpt private reddit signal tesseract youtube" \
+          "LAUNCHERS 30" "KEYS-UNIQUE True" "ORDER True True True True True" "CONF-LINES 0" \
           "GOOGLE browser | google | browser-mini https://www.google.com/search?q={https://www.google.com/} --download-dir ~/Shared | display,audio | yes | yes | yes | - | "; do
     printf '%s\n' "$_a1" | grep -qxF "$_w" || _p="$_p;expected '$_w': $(printf '%s' "$_a1" | grep -m1 -E "^${_w%% *}|Error")"
 done
@@ -29625,6 +29619,664 @@ else
     ok "--run is the yes: update, install, clean-old and a local build do not ask again"
 fi
 
+# ---- --clean keeps what a kept library loads  (1.14.525) ----------------- #
+# After `update woff2` (1.0.2 -> 1.0.3, the full version is the soname):
+#     browser-big: error while loading shared libraries:
+#         libwoff2common.so.1.0.2: cannot open shared object file
+# libwoff2dec.so.1.0.2 was kept (webkitgtk links it); libwoff2common.so.1.0.2,
+# needed only by that kept file of the same package, was removed.
+_p=""
+if command -v gcc >/dev/null 2>&1 && command -v readelf >/dev/null 2>&1; then
+    _g="$(mktemp -d "$T/w525.XXXXXX")"; mkdir -p "$_g/bin" "$_g/lib"
+    printf 'int zzc(void){return 7;}\n' > "$_g/c.c"
+    printf 'extern int zzc(void); int zzd(void){return zzc();}\n' > "$_g/d.c"
+    printf 'extern int zzd(void); int main(void){return zzd();}\n' > "$_g/u.c"
+    if gcc -shared -fPIC -Wl,-soname,libzzcommon.so.1.0.2 -o "$_g/lib/libzzcommon.so.1.0.2" "$_g/c.c" 2>/dev/null \
+       && gcc -shared -fPIC -Wl,-soname,libzzdec.so.1.0.2 -o "$_g/lib/libzzdec.so.1.0.2" "$_g/d.c" \
+              "$_g/lib/libzzcommon.so.1.0.2" 2>/dev/null \
+       && gcc -o "$_g/bin/browser" "$_g/u.c" "$_g/lib/libzzdec.so.1.0.2" -Wl,-rpath-link,"$_g/lib" 2>/dev/null; then
+        chown daemon "$_g/bin/browser" 2>/dev/null || true
+        _rd="$(python3 - "$pm_src" "$_g" <<'PY525'
+import importlib.machinery as m, os, sys, time, pwd
+pm = m.SourceFileLoader("pm525", sys.argv[1]).load_module()
+g = sys.argv[2]
+com, dec = g + "/lib/libzzcommon.so.1.0.2", g + "/lib/libzzdec.so.1.0.2"
+pm._ELF_SCAN_DIRS = (g + "/bin", g + "/lib")
+gone = []
+pm.remove_paths_as_user = lambda u, paths: gone.extend(paths)
+pm.printInfo = pm.printWarning = lambda *a, **k: None
+user = pwd.getpwuid(os.stat(com).st_uid).pw_name
+if os.stat(g + "/bin/browser").st_uid == os.stat(com).st_uid:
+    print("SAMEOWNER")
+pm._orphan_sweep(user, [com, dec], time.time() + 1000)
+print("KEPT-BOTH" if not gone else "REMOVED:" + ",".join(os.path.basename(x) for x in gone))
+os.rename(g + "/bin/browser", g + "/browser.parked")
+gone2 = []
+pm.remove_paths_as_user = lambda u, paths: gone2.extend(paths)
+pm._orphan_sweep(user, [com, dec], time.time() + 1000)
+print("SWEPT" if len(gone2) == 2 else "STUCK")
+PY525
+)"
+        case "$_rd" in
+            *SAMEOWNER*) ;;      # not root: the owner rule hides the case
+            *KEPT-BOTH*) ;;
+            *) _p="$_p;--clean keeps libzzdec but removes the libzzcommon it loads ($_rd)" ;;
+        esac
+        case "$_rd" in
+            *SAMEOWNER*|*SWEPT*) ;;
+            *) _p="$_p;with nothing linking them, the old libraries are no longer cleaned" ;;
+        esac
+    else
+        _p="$_p;the fixture would not build"
+    fi
+    # rebuild-needed, after the old version had already lost libzzcommon:
+    # the browser is the one to rebuild, not the library's owner
+    if [ -f "$_g/browser.parked" ]; then
+        mv "$_g/browser.parked" "$_g/bin/browser"
+        rm -f "$_g/lib/libzzcommon.so.1.0.2"
+        printf 'int zzd(void){return 8;}\n' > "$_g/d3.c"
+        gcc -shared -fPIC -Wl,-soname,libzzdec.so.1.0.3 -o "$_g/lib/libzzdec.so.1.0.3" "$_g/d3.c" 2>/dev/null
+        ln -sf libzzdec.so.1.0.3 "$_g/lib/libzzdec.so"
+        _rn="$(python3 - "$pm_src" "$_g" <<'PY525B'
+import importlib.machinery as m, sys
+pm = m.SourceFileLoader("pm525b", sys.argv[1]).load_module()
+out = pm._rebuild_needed_scan(root=sys.argv[2], dirs=("/bin", "/lib"))
+for k, v in sorted(out.items()):
+    print(k, "|", " / ".join(v))
+print("LEFTOVERS", sorted(pm._RB_LEFTOVERS))
+PY525B
+)"
+        printf '%s\n' "$_rn" | grep -q '^daemon | links libzzdec.so.1.0.2 -- .*old library, kept for it' \
+            || _p="$_p;rebuild-needed does not name the package that loads the old library: $(printf '%s' "$_rn" | tr '\n' '|')"
+        printf '%s\n' "$_rn" | grep -q 'links libzzcommon.so.1.0.2, which nothing here provides' \
+            && _p="$_p;rebuild-needed still blames the old library's owner"
+    fi
+    rm -rf "$_g"
+fi
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "--clean keeps what a kept library loads; rebuild-needed names who loads an old library"
+fi
+
+# ---- the link graph; an update rebuilds what loads a renamed library  (1.14.526)
+# "if updating woff id hope that all my programs use the new wof,- so we
+# should upgrdade thoose packages too ... something like a tree structure
+# where we keep track of all deps (must be bidirectional) ... we shall not
+# brak with an update".  1.14.527: resolved like the loader -- "rust links
+# to libreoffice" came from libreoffice's PRIVATE copies of system
+# libraries, matched by soname alone.
+_p=""
+if command -v gcc >/dev/null 2>&1; then
+    _g="$(mktemp -d "$T/g526.XXXXXX")"; mkdir -p "$_g/lib" "$_g/bin" "$_g/office/program" "$_g/links"
+    for _h in p_woff p_webkit p_browse p_office; do mkdir -p "$_g/h/$_h"; done
+    printf 'int zzc(void){return 7;}\n' > "$_g/c.c"
+    printf 'extern int zzc(void); int zzd(void){return zzc();}\n' > "$_g/d.c"
+    printf 'extern int zzd(void); int zzw(void){return zzd();}\n' > "$_g/w.c"
+    printf 'extern int zzw(void); int main(void){return zzw();}\n' > "$_g/u.c"
+    if gcc -shared -fPIC -Wl,-soname,libzzcommon.so.1.0.3 -o "$_g/lib/libzzcommon.so.1.0.3" "$_g/c.c" 2>/dev/null \
+       && gcc -shared -fPIC -Wl,-soname,libzzdec.so.1.0.3 -Wl,-rpath,"$_g/lib" -o "$_g/lib/libzzdec.so.1.0.3" "$_g/d.c" "$_g/lib/libzzcommon.so.1.0.3" 2>/dev/null \
+       && gcc -shared -fPIC -Wl,-soname,libzzdec.so.1.0.2 -Wl,-rpath,"$_g/lib" -o "$_g/lib/libzzdec.so.1.0.2" "$_g/d.c" "$_g/lib/libzzcommon.so.1.0.3" 2>/dev/null \
+       && ln -sf libzzdec.so.1.0.3 "$_g/lib/libzzdec.so" \
+       && gcc -shared -fPIC -Wl,-soname,libzzweb.so.4 -Wl,-rpath,"$_g/lib" -o "$_g/lib/libzzweb.so.4" "$_g/w.c" "$_g/lib/libzzdec.so.1.0.2" -Wl,-rpath-link,"$_g/lib" 2>/dev/null \
+       && gcc -o "$_g/bin/browse" "$_g/u.c" "$_g/lib/libzzweb.so.4" -Wl,-rpath,"$_g/lib" -Wl,-rpath-link,"$_g/lib" 2>/dev/null \
+       && cp "$_g/lib/libzzweb.so.4" "$_g/office/program/libzzweb.so.4" \
+       && gcc -o "$_g/office/program/soffice" "$_g/u.c" "$_g/office/program/libzzweb.so.4" '-Wl,-rpath,$ORIGIN' -Wl,-rpath-link,"$_g/lib" 2>/dev/null; then
+        printf '%s\n' "$_g/lib/libzzcommon.so.1.0.3" "$_g/lib/libzzdec.so.1.0.3" "$_g/lib/libzzdec.so.1.0.2" "$_g/lib/libzzdec.so" > "$_g/h/p_woff/pkg.lst"
+        printf '%s\n' "$_g/lib/libzzweb.so.4" > "$_g/h/p_webkit/pkg.lst"
+        printf '%s\n' "$_g/bin/browse" > "$_g/h/p_browse/pkg.lst"
+        printf '%s\n' "$_g/office/program/libzzweb.so.4" "$_g/office/program/soffice" > "$_g/h/p_office/pkg.lst"
+        _gr="$(PKGUSR_CONFIG=/dev/null PKGUSR_LINKS_DIR="$_g/links" python3 - "$pm_src" "$_g" <<'PY526' 2>&1
+import importlib.machinery as m, sys, os, io, contextlib, types, argparse
+pm = m.SourceFileLoader("pm526", sys.argv[1]).load_module()
+g = sys.argv[2]
+pm.pkgusr_home = lambda n: os.path.join(g, "h", pm.pkgusr_name(n))
+pm.list_all_users = lambda: ["woff", "webkit", "browse", "office"]
+pm.gather_user = lambda n: types.SimpleNamespace(state="installed", version=None, home="x")
+pm.set_status = pm.clear_status = lambda *a, **k: None
+own = {}
+for n in ("woff", "webkit", "browse", "office"):
+    for l in open(os.path.join(g, "h", pm.pkgusr_name(n), "pkg.lst")):
+        own[os.path.realpath(l.strip())] = n
+pm._path_owner_pkg = lambda p: own.get(os.path.realpath(p), "?")
+d = pm._pkg_links("woff")
+assert set(d["provides"]) == {"libzzcommon.so.1.0.3", "libzzdec.so.1.0.3", "libzzdec.so.1.0.2"}, d
+assert os.path.isfile(os.path.join(g, "links", pm.pkgusr_name("woff") + ".json")), "not cached"
+G = pm._link_graph()
+# (office's private copy of libzzweb really loads woff's library: its RUNPATH says so)
+assert pm._linked_by("woff", G) == {"webkit": ["libzzdec.so.1.0.2"],
+                                    "office": ["libzzdec.so.1.0.2"]}, pm._linked_by("woff", G)
+_lt = pm._links_to("browse", G)
+assert _lt.get("webkit") == ["libzzweb.so.4"] and set(_lt) <= {"webkit", "?"}, _lt
+assert "woff" in pm._links_to("webkit", G)
+# a private copy is its owner's, not everyone's: soffice loads its own
+assert "office" not in pm._linked_by("webkit", G) and "office" not in pm._links_to("browse", G), G["edges"]
+assert pm._linked_by("office", G) == {}, pm._linked_by("office", G)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    pm.cmd_links(argparse.Namespace(name="woff", tree=True, down=False, depth=3))
+out = buf.getvalue()
+assert "linked by (2)" in out and "old libzzdec.so.1.0.2" in out, out
+assert "└─ webkit" in out and "└─ browse" in out, out
+# the whole system as one tree ("a whole system tree for all packages")
+pm.list_all_users = lambda: ["woff", "webkit", "browse", "office", "lonely"]
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    pm.cmd_links(argparse.Namespace(name=None, all=True, up=False, depth=None, tree=False, down=False))
+out = buf.getvalue()
+assert "5 package(s) · 3 link(s) between them · 2 at the top" in out, out
+assert "\n  browse\n  └─ webkit\n     └─ woff\n" in out, out
+assert "\n  office\n  └─ woff (above)\n" in out, out
+assert "no links to or from another package (1):" in out and "lonely" in out, out
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    pm.cmd_links(argparse.Namespace(name=None, all=True, up=True, depth=None, tree=False, down=False))
+out = buf.getvalue()
+assert "1 at the bottom" in out and "\n  woff\n  ├─ office\n  └─ webkit\n     └─ browse\n" in out, out
+pm.list_all_users = lambda: ["woff", "webkit", "browse", "office"]
+# the follow-up: what still loads the old library is rebuilt, then it goes
+pm._KEPT_LIBS.clear()
+pm._KEPT_LIBS["woff"] = [(g + "/lib/libzzdec.so.1.0.2", "libzzdec.so.1.0.2", ["p_webkit"])]
+pm._needed_by = lambda so, skip_uid=None, dirs=None: [(g + "/lib/libzzweb.so.4", "p_webkit")]
+calls, dropped = [], []
+pm.cmd_update = lambda ns: calls.append(ns) or 0
+pm._drop_kept_libs = lambda n, paths: dropped.append((n, paths))
+with contextlib.redirect_stdout(io.StringIO()):
+    pm._follow_library_changes(argparse.Namespace(yes=True, no_follow=False))
+assert len(calls) == 1 and calls[0].packages == ["webkit"], calls
+assert calls[0].reinstall and calls[0].run and calls[0]._no_follow, vars(calls[0])
+assert dropped == [("woff", [g + "/lib/libzzdec.so.1.0.2"])], dropped
+assert not pm._KEPT_LIBS
+# --no-follow: said, not done -- and the old library is not touched
+pm._KEPT_LIBS["woff"] = [(g + "/lib/libzzdec.so.1.0.2", "libzzdec.so.1.0.2", ["p_webkit"])]
+calls.clear(); dropped.clear()
+with contextlib.redirect_stdout(io.StringIO()):
+    pm._follow_library_changes(argparse.Namespace(yes=True, no_follow=True))
+assert not calls and not dropped
+# the LFS book's packages: their build's manifest is the file list
+os.makedirs(os.path.join(g, "lfs-pkgusr", "manifests"))
+with open(os.path.join(g, "lfs-pkgusr", "manifests", "zzlibc.files"), "w") as f:
+    f.write(g + "/lib/libzzcommon.so.1.0.3\n")
+os.environ["LFS_PKGUSR_DIR"] = os.path.join(g, "lfs-pkgusr")
+assert "libzzcommon.so.1.0.3" in pm._pkg_links("zzlibc")["provides"]
+src = open(sys.argv[1]).read()
+i = src.index("def _orphan_sweep(")
+assert "_KEPT_LIBS.setdefault(" in src[i:src.index("\ndef ", i + 10)], "the clean does not record what it kept"
+i = src.index("def cmd_update(")
+seg = src[i:src.index("\ndef ", i + 10)]
+assert "_follow_library_changes(args)" in seg and "linked by {len(_lb)}" in seg
+print("GRAPH-OK")
+PY526
+)"
+        case "$_gr" in
+            *GRAPH-OK*) ;;
+            *) _p="$_p;the link graph / follow-up is wrong: $(printf '%s' "$_gr" | tail -5 | tr '\n' '|')" ;;
+        esac
+    else
+        _p="$_p;the fixture would not build"
+    fi
+    rm -rf "$_g"
+fi
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "links: resolved like the loader, both directions; an update rebuilds what loads a renamed library"
+fi
+
+# ---- late-deps reads a dependency's FIRST install; probe each once  (1.14.528)
+# After `late-deps --rebuild --run` rebuilt 53 packages, `late-deps` listed
+# 18 more: git "built 12-04, curl installed 1 day later" -- curl had just
+# been REBUILT.  And `probe` ran webkitgtk's check three times (system ->
+# services, sway -> media), "7 of 139 failed" being 3.
+_p=""
+_w="$(mktemp -d "$T/ld528.XXXXXX")"
+_ldo="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$_w" 2>&1 <<'PY528'
+import sys, types, argparse, time, os, io, contextlib
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+w = sys.argv[2]
+now = time.time()
+def home(n, built, first=None, logs=()):
+    d = os.path.join(w, n); os.makedirs(os.path.join(d, "log"), exist_ok=True)
+    p = os.path.join(d, "pkg.lst"); open(p, "w").write("x\n"); os.utime(p, (built, built))
+    for i, lt in enumerate(logs):
+        q = os.path.join(d, "log", "run-%d.log" % i); open(q, "w").write("x"); os.utime(q, (lt, lt))
+    if first is not None:
+        open(os.path.join(d, ".first-installed"), "w").write("%d\n" % first)
+    return d
+# git built 2 days ago; curl first installed 9 days ago, REBUILT an hour ago
+# (its oldest log says so); gnupg2 first installed yesterday -- really late
+homes = {"git": home("git", now - 2 * 86400),
+         "curl": home("curl", now - 3600, logs=(now - 9 * 86400, now - 3600)),
+         "gnupg2": home("gnupg2", now - 86400, first=now - 86400)}
+assert abs(m._first_installed(homes["curl"]) - (now - 9 * 86400)) < 2
+assert os.path.isfile(os.path.join(homes["curl"], ".first-installed")), "not recorded"
+m._pkg_dirs = lambda: homes
+m._script_deps = lambda h: {"recommended": ["curl"], "optional": ["gnupg2"]} if h == homes["git"] else {}
+m._resolve_dep = lambda d, inst: d if d in inst else None
+m._required_graph = lambda inst, kinds=("required",): {}
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    m.cmd_late_deps(argparse.Namespace(kind=None, verbose=False, include_docs=False, why=False,
+                                       rebuild=False, run=False, package=[]))
+out = buf.getvalue()
+rows = [l for l in out.splitlines() if "gnupg2" in l or "curl" in l]
+assert any("gnupg2" in l for l in rows), out
+assert not any(" curl " in l for l in rows), "a rebuilt dependency still counts as new: " + out
+print("LD-OK")
+PY528
+)"
+case "$_ldo" in *LD-OK*) ;; *) _p="$_p;late-deps: $(printf '%s' "$_ldo" | tail -3 | tr '\n' '|')" ;; esac
+# probe: once each, under the stack that declares it
+mkdir -p "$_w/stacks"
+printf 'cfg    leds \\\n       expect="true"\n' > "$_w/stacks/services.stack"
+printf 'include services\nbook   zz expect="false"\n' > "$_w/stacks/system.stack"
+_pro="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$_w/stacks" 2>&1 <<'PY528B'
+import sys, types, argparse, io, contextlib, glob
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+d = sys.argv[2]
+_g = glob.glob
+m.glob = None
+import glob as G
+G.glob = lambda pat, _g=_g: _g(pat.replace("/etc/pkgusr/stacks", d))
+m._stack_path = lambda name: "%s/%s.stack" % (d, name)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    try:
+        m.cmd_probe(argparse.Namespace(package=[]))
+    except SystemExit:
+        pass
+out = buf.getvalue()
+print(out)
+PY528B
+)"
+[ "$(printf '%s\n' "$_pro" | grep -c '^.*leds ')" = 1 ] \
+    || _p="$_p;probe runs a check more than once: $(printf '%s' "$_pro" | tr '\n' '|')"
+printf '%s\n' "$_pro" | grep -q 'stack system --only zz' \
+    || _p="$_p;the failing probe is not sent to the stack that declares it: $(printf '%s' "$_pro" | tr '\n' '|')"
+rm -rf "$_w"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "late-deps: a rebuilt dependency is not new; probe: each check once, under its own stack"
+fi
+
+# ---- web fonts via FreeType+brotli; a step undone mid-run runs  (1.14.529)
+# webkitgtk 2.54, rebuilt with USE_WOFF2=ON, linked no woff2 ("ldd ... |
+# grep woff" empty); the book: "upstream now prefers FreeType (built with
+# Brotli) for the WOFF support".  And `stack services --run`: shadow-pam
+# rewrote /etc/pam.d/su without app-users' line ("services.stack runs it
+# next") -- the plan had already judged app-users done, and skipped it.
+_p=""
+_ws="$(dirname "$LFS_TOOL")/stacks/wayland.stack"
+_ms="$(dirname "$LFS_TOOL")/stacks/media.stack"
+_wo="$(python3 - "$pm_src" "$_ws" <<'PY529'
+import sys, types
+mod = types.ModuleType("pm")
+exec(compile(open(sys.argv[1]).read(), "pm", "exec"), mod.__dict__)
+o = [(r["target"], r["opts"].get("expect", "")) for r in mod._parse_stack_file(sys.argv[2])]
+n = [x for x, _ in o]
+ok = ("brotli" in n and "freetype2" in n and "harfbuzz" in n
+      and n.index("brotli") < n.index("harfbuzz") < n.index("freetype2")
+      and "libbrotlidec" in dict(o)["freetype2"])
+print("OK" if ok else "BAD %s" % n[:40])
+PY529
+)"
+[ "$_wo" = OK ] || _p="$_p;brotli is not before FreeType, or FreeType's brotli is not checked: $_wo"
+grep -qE '^book +woff2' "$_ms" && _p="$_p;media.stack still builds woff2"
+grep -qE '^USE_WOFF2 *= *ON' "$(dirname "$LFS_TOOL")/stacks/machine.conf" \
+    && _p="$_p;machine.conf still turns USE_WOFF2 on"
+_rl="$(_slice_def "$pm_src" cmd_stack)"
+[ -n "$_rl" ] || _rl="$(cat "$pm_src")"
+printf '%s' "$_rl" | grep -q 'an earlier step of this run undid it' \
+    || _p="$_p;a cached cfg step is not checked again where it would run"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "web fonts: FreeType with brotli, no woff2; a cfg step an earlier step undid runs again"
+fi
+
+# ---- deps --reverse: who relies on a package  (1.14.530) ----------------- #
+# "do we have a command to list all packages that rely on rust?"  rust's
+# libraries are loaded by nothing, yet librsvg and the gst-plugins-rs
+# clone are built with it: page, build and run time, together.
+_p=""
+_rv="$(mktemp -d "$T/rv530.XXXXXX")"
+for _h in rust librsvg gstrs mesa zathura; do mkdir -p "$_rv/pkgusr/p_$_h"; done
+printf "name='rust'\nname_version='rustc-1.94.0'\n" > "$_rv/pkgusr/p_rust/install_last"
+printf '/usr/bin/cargo\n/usr/bin/rustc\n/usr/lib/libstd-x.so\n' > "$_rv/pkgusr/p_rust/pkg.lst"
+printf "name='librsvg'\nname_version='librsvg-2.61.3'\nrequired=('rustc-1.94.0' 'cairo-1.18.4')\nbuild_pkg() {\nmeson setup ..\n}\n" > "$_rv/pkgusr/p_librsvg/install_last"
+printf 'name="gstrs"\nname_version="gstrs-git"\nbuild_pkg() {\ncargo cbuild --release\n}\n' > "$_rv/pkgusr/p_gstrs/install_last"
+printf "name='mesa'\nname_version='Mesa-26.1.7'\noptional=('rustc-1.94.0')\n" > "$_rv/pkgusr/p_mesa/install_last"
+printf "name='zathura'\nname_version='zathura-0.5.8'\nrequired=('cargo-c-0.10')\nbuild_pkg() {\nmake cargo-c-thing\n}\n" > "$_rv/pkgusr/p_zathura/install_last"
+for _h in librsvg gstrs mesa zathura; do : > "$_rv/pkgusr/p_$_h/pkg.lst"; done
+_ro="$(PKGUSR_BASE="$_rv" PKGUSR_CONFIG=/dev/null PKGUSR_LINKS_DIR="$_rv/links" python3 - "$pm_src" "$_rv" <<'PY530' 2>&1
+import sys, types, os, io, contextlib, argparse
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+d = sys.argv[2]
+m._pkg_dirs = lambda: {n: os.path.join(d, "pkgusr", "p_" + n) for n in ("rust", "librsvg", "gstrs", "mesa", "zathura")}
+m._pkg_files = lambda n: (None, ["/usr/bin/cargo", "/usr/bin/rustc", "/usr/lib/libstd-x.so"]) if n == "rust" else (None, [])
+m._link_graph = lambda names=None: {"edges": {}, "provides": {}}
+m.set_status = m.clear_status = lambda *a, **k: None
+rows = dict(m._reverse_deps("rust"))
+assert "required on its page" in rows.get("librsvg", []), rows
+assert rows.get("gstrs") == ["its build runs cargo"], rows
+assert rows.get("mesa") == ["optional on its page"], rows
+assert "zathura" not in rows, "cargo-c is not cargo: " + repr(rows.get("zathura"))
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    m.cmd_dependencies(m._build_parser().parse_args(["deps", "rust", "--reverse"]))
+assert "who relies on rust" in buf.getvalue() and "3 package(s)" in buf.getvalue(), buf.getvalue()
+print("RV-OK")
+PY530
+)"
+case "$_ro" in *RV-OK*) ;; *) _p="$_p;deps --reverse: $(printf '%s' "$_ro" | tail -3 | tr '\n' '|')" ;; esac
+rm -rf "$_rv"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "deps --reverse: who relies on a package, by page, build and run time"
+fi
+
+# ---- tesseract + image_to_text as u_tesseract  (1.14.531) ----------------- #
+# "on my old system i had ... su - u_tesseract -c image_to_text | tee
+# /dev/stderr | wl-copy ... so i could copy text from an image".
+_p=""
+_it="$(dirname "$LFS_TOOL")/stacks/mytools/image_to_text"
+bash -n "$_it" || _p="$_p;image_to_text does not parse"
+_ib="$(mktemp -d "$T/it531.XXXXXX")"; mkdir -p "$_ib/bin" "$_ib/data"
+printf '#!/bin/sh\necho "OCR $*"\n' > "$_ib/bin/tesseract"
+printf '#!/bin/sh\necho "10,10 20x20"\n' > "$_ib/bin/slurp"
+printf '#!/bin/sh\necho PNG\n' > "$_ib/bin/grim"
+chmod +x "$_ib/bin/"*
+: > "$_ib/data/eng.traineddata"; : > "$_ib/data/deu.traineddata"; : > "$_ib/data/osd.traineddata"
+_o="$(HOME="$_ib" PATH="$_ib/bin:$PATH" TESSDATA_PREFIX="$_ib/data" bash "$_it")"
+[ "$_o" = "OCR - - -l deu+eng" ] || _p="$_p;a picked region is not read in every installed language: $_o"
+_o="$(PATH="$_ib/bin:$PATH" TESSDATA_PREFIX="$_ib/data" IMAGE_TO_TEXT_LANGS=eng bash "$_it" "$_ib/data/osd.traineddata")"
+[ "$_o" = "OCR $_ib/data/osd.traineddata - -l eng" ] || _p="$_p;a file is not read as asked: $_o"
+_e="$(PATH="$_ib/bin:$PATH" TESSDATA_PREFIX="$_ib/data" IMAGE_TO_TEXT_LANGS=fra bash "$_it" 2>&1 >/dev/null)"
+printf '%s' "$_e" | grep -q "no data for 'fra'" || _p="$_p;a missing language is not named: $_e"
+printf '#!/bin/sh\nexit 1\n' > "$_ib/bin/slurp"
+_o="$(PATH="$_ib/bin:$PATH" TESSDATA_PREFIX="$_ib/data" bash "$_it")"; _rc=$?
+[ "$_rc" != 0 ] && [ -z "$_o" ] || _p="$_p;Esc at the region picker still reads something"
+rm -rf "$_ib"
+grep -q "^'file|image_to_text|image_to_text|/usr/bin|'" "$(dirname "$LFS_TOOL")/stacks/mytools/install_mytools" \
+    || _p="$_p;mytools does not ship image_to_text"
+_vs="$(python3 - "$pm_src" "$(dirname "$LFS_TOOL")/stacks/vision.stack" <<'PY531'
+import sys, types
+mod = types.ModuleType("pm")
+exec(compile(open(sys.argv[1]).read(), "pm", "exec"), mod.__dict__)
+es = mod._parse_stack_file(sys.argv[2])
+b = [e for e in es if e["kind"] == "book" and e["target"] == "tesseract"]
+a = [e for e in es if e["kind"] == "app" and e["target"] == "tesseract"]
+ok = (b and a and es.index(b[0]) < es.index(a[0])
+      and a[0]["opts"].get("name") == "image_to_text"
+      and "image_to_text" in a[0]["opts"].get("run", "")
+      and a[0]["opts"].get("share") == "display")
+print("OK" if ok else "BAD")
+PY531
+)"
+[ "$_vs" = OK ] || _p="$_p;vision.stack does not build tesseract and give u_tesseract its launcher: $_vs"
+sed -n '/^\[tesseract\]/,/^\[/p' "$(dirname "$LFS_TOOL")/stacks/machine.conf" \
+    | grep -q '^install_after = .*eng deu.*tessdata_fast' \
+    || _p="$_p;machine.conf does not bring the language data"
+grep -q "| tr -d '\\\\r'" "$pm_src" \
+    || _p="$_p;a launcher into a pipe still passes the pty's CR LF"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "tesseract in vision.stack, image_to_text as u_tesseract, plain text into a pipe"
+fi
+
+# ---- quieter stack runs; image_to_text as the account  (1.14.532) -------- #
+# "maybe we can improve the output, it feels a bit spammed also with all the
+# ignored output" -- the 80-name --ignore list and the avoided note per book
+# entry, seventy lines of wget for one tarball, "older than the book" for
+# packages that are newer, and "First check the install file ... Press
+# enter" in a --run.  And `image_to_text` ran as n76310 (PATH found
+# /usr/bin first) with the old profile's empty TESSDATA_PREFIX.
+_p=""
+_iv="$(_slice_def "$pm_src" _install_via_self)"
+printf '%s' "$_iv" | grep -q 'from avoid.stack' || _p="$_p;the stack still prints the whole --ignore list"
+printf '%s' "$_iv" | grep -q '"PM_IN_STACK": "1"' || _p="$_p;the install a stack runs does not know it is in a stack"
+grep -q 'if os.environ.get("PM_IN_STACK") != "1":' "$pm_src" || _p="$_p;the avoided note is repeated for every entry"
+grep -q '_version_order(u.version, nv) != 1' "$pm_src" || _p="$_p;a newer dependency is still called older than the book"
+grep -q 'os.environ.setdefault("PM_FROM_PACKAGEMANAGER", "1")' "$pm_src" || _p="$_p;packagemanager's children do not know who runs them"
+_lh="$(dirname "$LFS_TOOL")/lfs-helper"
+grep -q 'PM_FROM_PACKAGEMANAGER:-0}" = 1' "$_lh" || _p="$_p;a planned first install still waits for Enter"
+# the download says one line, not seventy
+_lp="$(dirname "$LFS_TOOL")/lfs-phases"
+eval "$(sed -n '/^    _pp_wget() {/,/^    }/p' "$_lp")"
+_wd="$(mktemp -d "$T/wg532.XXXXXX")"
+_wo="$(cd "$_wd" && _pp_say() { echo "$*"; }
+       wget() { _o=""; while [ $# -gt 0 ]; do case "$1" in -O) _o="$2"; shift 2 ;; *) shift ;; esac; done
+                echo body > "$_o"; echo "2026 URL:https://release-assets.example.com/$(printf 'x%.0s' $(seq 1 300)) -> \"$_o\" [1]" >&2; }
+       _pp_wget -4 -c -O leptonica-1.87.0.tar.gz https://github.com/DanBloomberg/leptonica/releases/download/1.87.0/leptonica-1.87.0.tar.gz 2>&1)"
+[ "$(printf '%s\n' "$_wo" | wc -l)" = 2 ] && printf '%s' "$_wo" | grep -q '^fetching leptonica-1.87.0.tar.gz from github.com$' \
+    || _p="$_p;a download is not one line in, one line out: $(printf '%s' "$_wo" | head -c 200)"
+rm -rf "$_wd"
+# image_to_text: your launcher first; an empty TESSDATA_PREFIX is not the data
+_it="$(dirname "$LFS_TOOL")/stacks/mytools/image_to_text"
+_ih="$(mktemp -d "$T/ih532.XXXXXX")"; mkdir -p "$_ih/bin" "$_ih/empty"
+printf '#!/bin/sh\necho "LAUNCHER $*"\n' > "$_ih/bin/image_to_text"; chmod +x "$_ih/bin/image_to_text"
+_o="$(HOME="$_ih" bash "$_it" pic.png)"
+[ "$_o" = "LAUNCHER pic.png" ] || _p="$_p;image_to_text does not hand over to your launcher: $_o"
+rm -f "$_ih/bin/image_to_text"
+printf '#!/bin/sh\necho OCR\n' > "$_ih/bin/tesseract"; chmod +x "$_ih/bin/tesseract"
+_e="$(HOME="$_ih" PATH="$_ih/bin:$PATH" TESSDATA_PREFIX="$_ih/empty" bash "$_it" 2>&1 >/dev/null)"
+printf '%s' "$_e" | grep -q "$_ih/empty" && _p="$_p;an empty TESSDATA_PREFIX is still taken for the data: $_e"
+rm -rf "$_ih"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "stack runs say less; downloads one line; image_to_text runs as the account"
+fi
+
+# ---- the launcher is not optional  (1.14.533) ----------------------------- #
+# "type image_to_text: /usr/bin/image_to_text ... im missing the local
+# script".  The app line is vision.stack's last step; whatever stops the
+# stack before it leaves no launcher -- and image_to_text ran as n76310.
+_p=""
+grep -A1 -E '^book +tesseract' "$(dirname "$LFS_TOOL")/stacks/vision.stack" | grep -q 'env -u TESSDATA_PREFIX tesseract --list-langs' \
+    || _p="$_p;the tesseract check still follows a TESSDATA_PREFIX left in a profile"
+_it="$(dirname "$LFS_TOOL")/stacks/mytools/image_to_text"
+grep -q '/etc/pkgusr/desktop-user' "$_it" && grep -q 'packagemanager stack vision --run' "$_it" \
+    || _p="$_p;image_to_text still reads the screen as the desktop user when the launcher is missing"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "image_to_text never runs as the desktop user; the tesseract check ignores TESSDATA_PREFIX"
+fi
+
+# ---- private launchers; app done needs its launcher  (1.14.534)
+# "i somehow need to be able to get a temporary user to run the big or mini
+# browser in private mode. so we dont cache anything. big will need acces
+# to cam and mic" -- and "would be great if such a temp user ... i could
+# easily create".  vision.stack said `app tesseract/image_to_text done`
+# with no ~/bin/image_to_text.  And bluetooth's driver loaded at boot.
+_p=""
+# the private run: a fresh home, gone afterwards; a dead session's swept
+_pv="$(PKGUSR_CONFIG=/dev/null python3 -c "
+import types, sys
+m = types.ModuleType('pm'); exec(compile(open(sys.argv[1]).read(), 'pm', 'exec'), m.__dict__)
+s = m._LAUNCHER_TEMPLATE
+i = s.index(\"_pv='\") + 5
+print(s[i:s.index(\"'\n\", i)])" "$pm_src")"
+if [ -d /dev/shm ] && command -v flock >/dev/null 2>&1; then
+    _u="$(id -un)"
+    mkdir -p "/dev/shm/private-$_u.zzstale"; : > "/dev/shm/private-$_u.zzstale/x"
+    _r="$(bash -c "$_pv"$'\n''echo "HOME=$HOME"; touch "$HOME/.cache-test"; ls /dev/shm/private-'"$_u"'.zzstale >/dev/null 2>&1 && echo STALE-LEFT')"
+    _h="$(printf '%s\n' "$_r" | sed -n 's/^HOME=//p')"
+    case "$_h" in /dev/shm/private-"$_u".*) ;; *) _p="$_p;a private run does not get a home in memory: $_r" ;; esac
+    [ -n "$_h" ] && [ -e "$_h" ] && _p="$_p;a private run's home is still there afterwards: $_h"
+    printf '%s' "$_r" | grep -q STALE-LEFT && _p="$_p;a dead session's home is not swept"
+    rm -rf "/dev/shm/private-$_u.zzstale"
+fi
+_al="$(PKGUSR_CONFIG=/dev/null python3 - "$pm_src" "$(dirname "$LFS_TOOL")/stacks/sway.stack" <<'PY534'
+import sys, types
+m = types.ModuleType("pm")
+exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+es = [e for e in m._parse_stack_file(sys.argv[2]) if e["kind"] == "app" and e["target"] == "private"]
+big = [e for e in es if e["opts"].get("name") == "private-big"]
+gen = [e for e in es if e["opts"].get("name") == "private"]
+ok = big and gen and "camera" in big[0]["opts"].get("share", "") \
+    and m._app_line(big[0]).rstrip().endswith("| yes") and gen[0]["opts"].get("run") == "{}"
+print("OK" if ok else "BAD %r" % [m._app_line(e) for e in es])
+PY534
+)"
+[ "$_al" = OK ] || _p="$_p;sway.stack's private launchers are not right: $_al"
+grep -q 'L_PRIV\[$i\]:-no}" = yes ] && set -- "$@" --private' "$(dirname "$LFS_TOOL")/stacks/app-users.sh" \
+    || _p="$_p;app-users.sh does not pass private= on"
+_ld="$(_slice_def "$pm_src" cmd_stack)"; [ -n "$_ld" ] || _ld="$(cat "$pm_src")"
+printf '%s' "$_ld" | grep -q '_app_launcher_missing(e)' || _p="$_p;an app entry is done without its launcher"
+# modules-off was taken out again in 1.14.535 (bluetooth is a module now)
+[ ! -e "$(dirname "$LFS_TOOL")/stacks/modules-off.sh" ] && ! grep -q 'modules-off' "$(dirname "$LFS_TOOL")/stacks/services.stack" \
+    || _p="$_p;modules-off is back"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "private launchers (a home in memory per run); app done needs its launcher"
+fi
+
+# ---- a launcher never hides a system command  (1.14.535) ------------------ #
+# "we cannot call the script "git" that leads to my own git repo ... as that
+# will get called instead of the original git command".
+_p=""
+_hd="$(mktemp -d "$T/hide535.XXXXXX")"
+mkdir -p "$_hd/sys" "$_hd/home/bin" "$_hd/home/.local/share/applications"
+printf '#!/bin/sh\n' > "$_hd/sys/git"; printf '#!/bin/sh\n' > "$_hd/sys/browser-mini"; chmod 755 "$_hd/sys/"*
+# an old one of ours in front of git, one that is fine, and a hand-made one
+printf '#!/bin/bash\n# Runs browser-mini --app-id git https://git.example as the application user u_git.\n' > "$_hd/home/bin/git"
+printf '#!/bin/bash\n# Runs browser-mini {} as the application user u_browser.\n' > "$_hd/home/bin/browser-mini"
+printf 'Comment=Runs as the application user u_git\n' > "$_hd/home/.local/share/applications/git.desktop"
+_ho="$(PM_SYSTEM_BIN_DIRS="$_hd/sys" PKGUSR_CONFIG=/dev/null python3 - "$pm_src" "$_hd/home" "$(dirname "$LFS_TOOL")/stacks/sway.stack" 2>&1 <<'PY535'
+import sys, types, argparse
+m = types.ModuleType("pm")
+exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+home = sys.argv[2]
+print("HIDES", m._launcher_hides("git", "browser-mini https://git.example") or "-",
+      m._launcher_hides("browser-mini", "browser-mini {}") or "-",
+      m._launcher_hides("git-nimbin", "browser-mini x") or "-")
+print("ENTRY", m._app_name_hides({"target": "git", "opts": {"run": "browser-mini x"}}) or "-")
+# the writer refuses, and its old launcher goes
+m._home_of = lambda u: home
+m._app_home = lambda u: None
+print("WRITE", m._write_launcher("tester", "u_git", "browser-mini https://git.example", name="git"))
+import os
+print("LEFT", sorted(os.listdir(home + "/bin")), sorted(os.listdir(home + "/.local/share/applications")))
+# the sweep: an old one left by a rename
+open(home + "/bin/git", "w").write("#!/bin/bash\n# Runs browser-mini x as the application user u_git.\n")
+m.main_user = lambda: "tester"
+# the account's line now names git-nimbin (another stack): written in the same go
+m._app_entries_all = lambda: [{"kind": "app", "target": "git", "opts": {"name": "git-nimbin", "run": "browser-mini https://git.example"}}]
+m._user_prefixed = lambda t: "u_" + t
+m._app_launcher_missing = lambda e: "git-nimbin"
+m.cmd_user_launcher = lambda a: print("LAUNCHER", a.account, a.name, a.app, a.no_desktop, a.private)
+m.cmd_user_remove_launcher(argparse.Namespace(name=None, hiding=True, run=True))
+print("SWEPT", sorted(os.listdir(home + "/bin")))
+es = [e for e in m._parse_stack_file(sys.argv[3]) if e["kind"] == "app" and e["target"] == "git"]
+print("STACK", es[0]["opts"].get("name") if es else "-")
+PY535
+)"
+printf '%s\n' "$_ho" | grep -qx "HIDES $_hd/sys/git - -" || _p="$_p;_launcher_hides is wrong: $(printf '%s' "$_ho" | grep -m1 -E 'HIDES|Error')"
+printf '%s\n' "$_ho" | grep -qx "ENTRY ~/bin/git would hide $_hd/sys/git" || _p="$_p;an app entry named git is not caught"
+printf '%s\n' "$_ho" | grep -qx 'WRITE False' || _p="$_p;a launcher named like a system command is written"
+printf '%s\n' "$_ho" | grep -qx "LEFT \['browser-mini'\] \[\]" || _p="$_p;the old hiding launcher or its menu entry stayed: $(printf '%s' "$_ho" | grep -m1 LEFT)"
+printf '%s\n' "$_ho" | grep -qx "SWEPT \['browser-mini'\]" || _p="$_p;remove-launcher --hiding leaves it: $(printf '%s' "$_ho" | grep -m1 -E 'SWEPT|Error')"
+printf '%s\n' "$_ho" | grep -qx 'STACK git-nimbin' || _p="$_p;sway.stack still names the git site's launcher git"
+printf '%s\n' "$_ho" | grep -qx 'LAUNCHER git git-nimbin browser-mini https://git.example False False' \
+    || _p="$_p;the sweep leaves the renamed launcher unwritten: $(printf '%s' "$_ho" | grep -m1 -E 'LAUNCHER|Error')"
+grep -q 'user remove-launcher --hiding --run' "$(dirname "$LFS_TOOL")/stacks/app-users.sh" \
+    || _p="$_p;app-users.sh does not sweep hiding launchers"
+rm -rf "$_hd"
+# "bluetooth should be a module ... as we do for cam and mic"
+_lk="$(dirname "$LFS_TOOL")/lfs-kernel"
+_bt="$(bash -c "$(sed -n "/^_KDEV_FW_RETIRED='/,/^'/p; /^_kdev_fw_retired() {/,/^}/p; /^_KDEV_TABLE='/,/^'/p; /^_kdev_line() {/,/^}/p" "$_lk")"'
+r="$(_kdev_line bluetooth-mtk)"; printf "ROW %s\nFIVE %s\nOLD %s\n" "$(printf %s "$r" | cut -d"|" -f2)" "$(printf %s "$r" | cut -d"|" -f5)" "$(_kdev_fw_retired bluetooth-mtk)"')"
+printf '%s\n' "$_bt" | grep -qx 'ROW RFKILL=y BT=m BT_HCIBTUSB=m BT_HCIBTUSB_MTK=y BT_RFCOMM=m BT_BNEP=m' \
+    || _p="$_p;bluetooth-mtk is not modules: $(printf '%s' "$_bt" | head -1)"
+printf '%s\n' "$_bt" | grep -qx 'FIVE ' || _p="$_p;bluetooth-mtk still puts firmware into the image"
+printf '%s\n' "$_bt" | grep -qx 'OLD mediatek/mt7925/BT_\*' || _p="$_p;the firmware an older enable built in is not known"
+[ "$(grep -c '_kdev_fw_retired "$_a"' "$_lk")" -ge 2 ] || _p="$_p;enable/disable do not take the old built-in firmware out"
+# "that output is hard to read" / "tell about the config file we use"
+eval "$(_slice_fn "$_lk" _words_diff)"
+if type _words_diff >/dev/null 2>&1; then
+    _wd="$(_words_diff "A=y B=y x/1" "A=m B=y C=y" | tr '\n' '|')"
+    [ "$_wd" = "A y -> m|+ C=y|- x/1|" ] || _p="$_p;the kernel.conf diff reads: $_wd"
+    _wd="$(_words_diff "/e/NimGnu-dev" "/e/NimGnu")"
+    [ "$_wd" = "/e/NimGnu-dev -> /e/NimGnu" ] || _p="$_p;a one-word value change reads: $_wd"
+else
+    _p="$_p;no _words_diff"
+fi
+grep -q '^_row settings "\$CONF"' "$_lk" || _p="$_p;a run does not name its settings file"
+grep -q 'from \$LOCAL_CONF\${C_0}\${C_D} -- kernel.conf says' "$_lk" || _p="$_p;an ESP from kernel.local is not said"
+grep -q '^        _cmd "rm \$LOCAL_CONF"' "$_lk" || _p="$_p;a leftover kernel.local outside the chroot is not named"
+# "i somehow need a shared user for the signal web" -- no such thing; the AppImage
+_sg="$(dirname "$LFS_TOOL")/stacks/signal-appimage.sh"
+_sh="$(mktemp -d "$T/sig538.XXXXXX")"
+SIGNAL_ACCOUNT=u_t SIGNAL_HOME="$_sh" bash "$_sg" --check && _p="$_p;signal --check passes with no AppImage"
+mkdir -p "$_sh/signal"; printf '\177ELF' > "$_sh/signal/signal-desktop.AppImage"; chmod 755 "$_sh/signal/signal-desktop.AppImage"
+SIGNAL_ACCOUNT=u_t SIGNAL_HOME="$_sh" bash "$_sg" --check || _p="$_p;signal --check fails with the AppImage there"
+eval "$(_slice_fn "$_sg" valid_by)"
+printf '[GNUPG:] VALIDSIG AAAA 2026-01-01 0 4 0 1 10 00 4B16B7232DFAA439AD791002EF9F501F13EED94C\n' | valid_by 4B16B7232DFAA439AD791002EF9F501F13EED94C \
+    || _p="$_p;a signature by a subkey of Signal's key is refused"
+printf '[GNUPG:] VALIDSIG BBBB 2026-01-01 0 4 0 1 10 00 BBBB\n' | valid_by 4B16B7232DFAA439AD791002EF9F501F13EED94C \
+    && _p="$_p;a signature by another key is taken"
+grep -q '^FPR=4B16B7232DFAA439AD791002EF9F501F13EED94C$' "$_sg" || _p="$_p;Signal's key fingerprint is not pinned"
+_as="$(dirname "$LFS_TOOL")/stacks/apps.stack"
+grep -q '^app    signal .*APPIMAGE_EXTRACT_AND_RUN=1 ~/signal/signal-desktop.AppImage' "$_as" || _p="$_p;apps.stack has no signal app line"
+awk '/^book   gnupg2/{g=NR} /^book   nss/{n=NR} /^book   cups/{u=NR} /^app    signal /{a=NR} /^cfg    signal-appimage/{c=NR} END{exit !(g && n && u && g<c && n<c && u<c && a<c)}' "$_as" \
+    || _p="$_p;gnupg2, nss, cups and the account do not come before the signal step"
+# cups: "/etc/pam.d/cups: Permission denied" -- p_cups's own file, 0444 from
+# make install, rewritten by the page's `cat >`.  The configure phase opens it.
+_lp="$(dirname "$LFS_TOOL")/lfs-phases"
+_lt="$(mktemp -d "$T/ro540.XXXXXX")"
+printf 'old\n' > "$_lt/cups"; chmod 444 "$_lt/cups"
+# root may write any file -- the case is a package user's: run as nobody then
+_asu=""
+if [ "$(id -u)" = 0 ] && command -v runuser >/dev/null; then
+    chmod 755 "$_lt"; chown nobody "$_lt" "$_lt/cups"; _asu="runuser -u nobody --"
+fi
+_lo="$($_asu env _F="$_lt/cups" bash -c '
+    _pp_say() { echo "$*"; }
+    '"$(_slice_fn "$_lp" _pp_own_readonly_open; _slice_fn "$_lp" _pp_own_readonly_close)"'
+    eval "configure_pkg() { cat > $_F << \"EOF\"
+new
+EOF
+}"
+    set -e
+    _pp_own_readonly_open
+    echo "DURING $(stat -c %a "$_F")"
+    configure_pkg
+    echo WROTE
+' 2>&1; echo "AFTER $(stat -c %a "$_lt/cups") $(cat "$_lt/cups")")"
+printf '%s\n' "$_lo" | grep -qx 'DURING 644' || _p="$_p;its own read-only configure target is not made writable: $(printf '%s' "$_lo" | tr '\n' '|')"
+printf '%s\n' "$_lo" | grep -qx 'WROTE' || _p="$_p;the configure could not write its own read-only file"
+printf '%s\n' "$_lo" | grep -qx 'AFTER 444 new' || _p="$_p;the mode did not come back after the phase: $(printf '%s' "$_lo" | grep AFTER)"
+# as root nothing changes (root may write it anyway); a file that is not ours stays alone
+rm -rf "$_lt"
+# "libcups.so.2  book: cups" -- a run that stopped there does not fetch 138 MB again
+grep -q '^if \[ -x "\$dest" \]; then' "$_sg" || _p="$_p;the signal step fetches again when the AppImage is installed"
+# "click on a link to pip it into umpv ... not working anymore": the video
+# sites name their player in the stack line
+for _vs in youtube arte ard zdf; do
+    grep -qE "^app .*run=\"browser-mini --app-id $_vs --player /usr/bin/umpv " "$(dirname "$LFS_TOOL")/stacks/sway.stack" \
+        || _p="$_p;$_vs does not hand links to umpv"
+done
+grep -q '^avoid  nss' "$(dirname "$LFS_TOOL")/stacks/avoid.stack" && _p="$_p;nss is still avoided"
+rm -rf "$_sh"
+# "maybe color!" -- on a terminal only, and never with NO_COLOR
+grep -q '^if \[ -t 1 \] && \[ -z "\${NO_COLOR:-}" \]; then' "$_lk" || _p="$_p;lfs-kernel colours without a terminal, or ignores NO_COLOR"
+eval "$(_slice_fn "$_lk" _wrapw)"
+[ "$(_wrapw 10 aaaa bbbb cccc | tr '\n' '|')" = "aaaa bbbb|cccc|" ] || _p="$_p;long lists are not wrapped"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a launcher named like a system command it does not run is refused and swept (git -> git-nimbin); bluetooth as modules; kernel.conf changes read as a diff; lfs-kernel in colour and columns; signal from its AppImage; its own read-only file is writable for the configure phase; video sites hand links to umpv"
+fi
+
 # ---- late-deps in the table every list uses  (1.14.494) ------------------- #
 # "is there a nice command for the late deps? like also circular
 # dependencies" -- there was, with a layout of its own.
@@ -29639,6 +30291,7 @@ when = {"f": T0, "a": T0 + 3 * 86400, "c": T0, "g": T0 + 2 * 3600 + 86400}
 deps = {"f": {"recommended": ["alsa-lib"]}, "c": {"optional": ["glib2"]}, "a": {}, "g": {"required": ["cairo"]}}
 m._pkg_dirs = lambda: homes
 m._built_when = lambda h: (when[h], "pkg.lst")
+m._first_installed = lambda h: when[h]
 m._script_deps = lambda h: deps[h]
 m._resolve_dep = lambda d, inst: d if d in inst else None
 m._required_graph = lambda inst, kinds=("required",): {"glib2": {"cairo"}}
@@ -30132,7 +30785,7 @@ printf '%s\n' "$_so" | grep -qx "BUILD 0 ('STACK', 'vision', False, True)" || _p
 printf '%s\n' "$_so" | grep -qx "NONAME 2" || _p="$_p;a verb without a stack does not ask which"
 printf '%s\n' "$_so" | grep -qx "TWO 2" || _p="$_p;two stack names are not refused"
 printf '%s\n' "$_so" | grep -qx "FILEWINS None" || _p="$_p;a stack file called like a verb is taken as the verb"
-printf '%s\n' "$_so" | grep -qx "TARGETS \['opencv', 'onnxruntime', 'vcam'\]" \
+printf '%s\n' "$_so" | grep -qx "TARGETS \['opencv', 'onnxruntime', 'vcam', 'tesseract'\]" \
     || _p="$_p;update --stack does not find a stack where stack does: $(printf '%s' "$_so" | grep -m1 TARGETS)"
 grep -q 'stack update <name> --run' "$pm_src" || _p="$_p;the stack list does not say how to update one"
 if [ -n "$_p" ]; then

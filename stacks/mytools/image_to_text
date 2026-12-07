@@ -1,0 +1,76 @@
+#!/bin/bash
+# image_to_text -- the text in a part of the screen (OCR), on stdout.
+# AI-modified: Claude Opus 5.5 (1.14.533)
+#
+#   image_to_text              pick a region with the mouse (Esc: nothing)
+#   image_to_text FILE.png     the text in an image file
+#   image_to_text -            an image on stdin
+#   image_to_text | wl-copy    ...into the clipboard
+#
+# Runs as u_tesseract through its launcher (vision.stack's app line), which
+# hands it your Wayland display.  Reads every language installed in
+# /usr/share/tessdata (machine.conf [tesseract]); IMAGE_TO_TEXT_LANGS=deu+eng
+# picks some.
+set -o pipefail
+
+# AS u_tesseract, NOT AS YOU.  Your launcher ~/bin/image_to_text runs this
+# file as the account; when PATH finds this one first, hand over to it.
+_l="$HOME/bin/image_to_text"
+if [ -x "$_l" ] && [ "$(readlink -f "$_l")" != "$(readlink -f "$0")" ]; then
+    exec "$_l" "$@"
+fi
+# ...and the desktop user without one does not read the screen himself
+# ("the default user should not open any gui apps"): the launcher is the
+# last step of vision.stack.
+if [ "$(id -un)" = "$(head -n1 /etc/pkgusr/desktop-user 2>/dev/null)" ]; then
+    echo "image_to_text: no launcher ~/bin/image_to_text yet -- it runs this as" >&2
+    echo "  u_tesseract.  vision.stack writes it in its last step:" >&2
+    echo "    packagemanager stack vision --run" >&2
+    exit 1
+fi
+
+# the data: $TESSDATA_PREFIX if it holds any (an old profile may still set
+# one that is empty now), else tesseract's own
+DATA=/usr/share/tessdata
+if [ -n "${TESSDATA_PREFIX:-}" ] && ls "$TESSDATA_PREFIX"/*.traineddata >/dev/null 2>&1; then
+    DATA="$TESSDATA_PREFIX"
+fi
+export TESSDATA_PREFIX="$DATA"
+
+die() { echo "image_to_text: $*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || die "$1 is not installed ($2)"; }
+
+case "${1:-}" in
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+
+need tesseract "packagemanager stack vision --run"
+
+# the languages: asked for, or every one whose data is here (osd is the
+# page-orientation model, not a language)
+LANGS="${IMAGE_TO_TEXT_LANGS:-}"
+if [ -z "$LANGS" ]; then
+    for f in "$DATA"/*.traineddata; do
+        [ -f "$f" ] || continue
+        l="${f##*/}"; l="${l%.traineddata}"
+        [ "$l" = osd ] && continue
+        LANGS="${LANGS:+$LANGS+}$l"
+    done
+fi
+[ -n "$LANGS" ] || die "no language data in $DATA -- machine.conf [tesseract], then:
+    packagemanager update tesseract --reinstall --run"
+for l in ${LANGS//+/ }; do
+    [ -f "$DATA/$l.traineddata" ] || die "no data for '$l' in $DATA -- add it in machine.conf [tesseract]"
+done
+
+ocr() { tesseract "$1" - -l "$LANGS" 2>/dev/null; }
+
+case "${1:-}" in
+    "")
+        need grim "sway.stack"; need slurp "sway.stack"
+        region="$(slurp)" || exit 1          # Esc or right click: nothing picked
+        grim -g "$region" - | ocr - ;;
+    -)  ocr - ;;
+    *)  [ -r "$1" ] || die "cannot read $1"
+        ocr "$1" ;;
+esac

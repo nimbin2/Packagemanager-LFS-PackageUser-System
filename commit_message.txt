@@ -1,13 +1,10 @@
-1.14.524: --run is the yes -- no second "now?"
+1.14.542: the video sites hand links to umpv
 
-`packagemanager update --run` asked "Update 1 package(s) now?" after the
-user had already said --run.  The dry run is where a plan is read; --run
-is the answer.
-
-- packagemanager: removed the "now?" confirmation from update, install,
-  clean-old and a local build.  The re-use-the-dry-run question and the
-  create-the-account question stay.
-- test block 504; HANDOFF, NEXT-TASK.
+- sway.stack: youtube, arte, ard and zdf start browser-mini with
+  --player /usr/bin/umpv -- the player and media mode, declared in the
+  stack line instead of a per-account config file (u_youtube had none, so
+  Ctrl+click did nothing).
+- Tests; HANDOFF, NEXT-TASK.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011fX6Wu4ytSyonAjwWr4mSA

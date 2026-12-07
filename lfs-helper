@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.524)
+# AI-modified: Claude Opus 5.5 (1.14.542)
 
 # --------------------------------------------------------------------------- #
 # Read ourselves ONCE, before doing anything.
@@ -50,7 +50,7 @@ set -u
 # Bump on every change that alters behaviour.  `lfs-helper --version` makes it
 # possible to tell at a glance whether the copy inside the chroot is the one
 # that was just fixed -- guessing at that has wasted a lot of time.
-LFS_HELPER_VERSION="1.14.524"
+LFS_HELPER_VERSION="1.14.542"
 
 # A fingerprint of this file's own contents.  A hand-maintained version number
 # goes stale the moment someone forgets to bump it -- and the reason for
@@ -5341,9 +5341,17 @@ diagnose_paths_from_log() {
             # file sits in -- replacing a file needs write permission there, not
             # on the file itself.  Show it, or the report is misleading.
             local pd="${p%/*}"
+            # ...UNLESS THE FILE IS ITS OWN AND READ-ONLY.  A redirect (`cat >
+            # file`) opens the file, it does not replace it: then the file's
+            # write bit is what matters, and its directory does not.
+            if [ -f "$p" ] && [ "$(stat -c %U "$p" 2>/dev/null)" = "$user" ] \
+               && [ "$(( 0$(stat -c %a "$p" 2>/dev/null) & 0200 ))" = 0 ]; then
+                printf "  %-52s %s\n" "" "($user's own, but read-only -- this is what matters)"
+            else
             [ -d "$pd" ] && printf "  %-52s %s %s:%s  (parent -- this is what matters)\n" \
                    "  in $pd" "$(stat -c %A "$pd" 2>/dev/null)" \
                    "$(stat -c %U "$pd" 2>/dev/null)" "$(stat -c %G "$pd" 2>/dev/null)"
+            fi
         else
             local d="${p%/*}"
             if [ -d "$d" ]; then
@@ -9011,7 +9019,19 @@ EOF
             fail "! Then retry:"
             fail "!   lfs-helper build $_retry --phase $phase --force"
         fi
-        if grep -qiE "permission denied|couldn't copy|cannot create|cannot remove" \
+        # ITS OWN READ-ONLY FILE is not another package's directory: the
+        # cups run said "Grant access (collector groups)" for /etc/pam.d/cups,
+        # p_cups's own 0444 file -- fix-perms could not have helped.
+        local _ro=""
+        _ro="$(grep -aoE "(^|: )/[^ :]+: Permission denied" "$log" 2>/dev/null | tail -1 \
+               | sed -E 's/^(: )?//; s/: Permission denied$//')"
+        if [ -n "$_ro" ] && [ -f "$_ro" ] && [ "$(stat -c %U "$_ro" 2>/dev/null)" = "$owner" ] \
+           && [ "$(( 0$(stat -c %a "$_ro" 2>/dev/null) & 0200 ))" = 0 ]; then
+        fail "! $_ro is $owner's own file, but read-only ($(stat -c %a "$_ro")), and the"
+        fail "! script writes into it.  lfs-phases 1.14.540 makes a file configure_pkg"
+        fail "! redirects into writable for the phase (its mode back after) -- retry:"
+        fail "!   lfs-helper build $_retry --phase $phase --force"
+        elif grep -qiE "permission denied|couldn't copy|cannot create|cannot remove" \
                 "$log" 2>/dev/null; then
         fail "! The package could not write into a directory owned by another"
         fail "! package.  Grant access (collector groups) and retry:"
@@ -11428,7 +11448,9 @@ cmd_pm_install() {
         [ -s "$(pkgusr_home_for "$user_name")/pkg.lst" ] && _known=1
         [ -f "$(pkgusr_home_for "$user_name")/.pkgusr-installed" ] && _known=1
     fi
-    if ! assume_yes && [ "$_known" != 1 ]; then
+    if [ "$_known" != 1 ] && [ "${PM_FROM_PACKAGEMANAGER:-0}" = 1 ]; then
+        say "# $user_name: a new package user, as packagemanager's plan named it"
+    elif ! assume_yes && [ "$_known" != 1 ]; then
         warn "First check the install file for: link, name, wrong commands"
         warn "check that \"$user_name\" is the right account"
         printf 'Press enter to continue '

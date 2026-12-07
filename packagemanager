@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.524)
+# AI-modified: Claude Opus 5.5 (1.14.542)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -189,7 +189,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.524"
+TOOL_VERSION = "1.14.542"
 
 
 def _build_id():
@@ -5155,7 +5155,81 @@ def blfs_order_anchors(name, no_recommended=False, optional=False, ignore=None):
     return order, missing
 
 
+# WHO RELIES ON IT (1.14.530): "do we have a command to list all packages
+# that rely on rust?"  Three ways, and one is not enough: rust's libraries
+# are loaded by nothing (`links rust`: linked by 0), yet librsvg and the
+# gst-plugins-rs clone cannot be built without it.  From what is recorded
+# here, for every installed package:
+#     its page   required / recommended / optional naming it (install_last)
+#     its build  the script runs one of its programs (cargo, rustc, ...)
+#     run time   a file of it loads one of its libraries (the link graph)
+def _reverse_deps(target, optional=True):
+    """[(package, [reasons])] of the installed packages that rely on target."""
+    installed = _pkg_dirs()
+    out = {}
+    for name, home in installed.items():
+        if name == target:
+            continue
+        for kind, deps in _script_deps(home).items():
+            if kind == "optional" and not optional:
+                continue
+            for dep in deps:
+                if _resolve_dep(dep, installed) == target:
+                    out.setdefault(name, []).append("%s on its page" % kind)
+                    break
+    # its programs, run by another package's build
+    _src, files = _pkg_files(target)
+    progs = sorted({os.path.basename(f) for f in files
+                    if re.match(r"^(/usr)?/s?bin/[^/]+$", f)
+                    and len(os.path.basename(f)) >= 3})
+    if progs:
+        rx = re.compile(r"(?<![\w./-])(%s)(?![\w.-])"
+                        % "|".join(re.escape(x) for x in progs))
+        for name, home in installed.items():
+            if name == target:
+                continue
+            try:
+                body = open(os.path.join(home, "install_last"),
+                            encoding="utf-8", errors="replace").read()
+            except OSError:
+                continue
+            # the commands, not the header's dependency lists
+            body = re.sub(r"(?ms)^(required|recommended|optional)=\(.*?\)$", "", body)
+            hit = sorted({m.group(1) for m in rx.finditer(body)})
+            if hit:
+                out.setdefault(name, []).append("its build runs " + ", ".join(hit[:3]))
+    # its libraries, loaded at run time
+    try:
+        graph = _link_graph()
+        for name, sos in _linked_by(target, graph).items():
+            out.setdefault(name, []).append("loads " + ", ".join(sos[:2])
+                                            + (" ..." if len(sos) > 2 else ""))
+    except Exception:
+        pass
+    return sorted(out.items())
+
+
+def _cmd_reverse(args):
+    target = args.packages[0]
+    set_status("reading what every installed package relies on ...")
+    rows = _reverse_deps(target, optional=True)
+    clear_status()
+    printHeader("who relies on %s" % target)
+    if not rows:
+        print("  nothing installed here names it, runs it to build, or loads it")
+        return 0
+    print("  %d package(s)\n" % len(rows))
+    for name, why in rows:
+        print("  %-24s %s" % (name, " · ".join(why)))
+    print(f"\n  {colors.dim}\"optional on its page\" means it COULD use it -- "
+          f"packagemanager late-deps {target} shows when each was built"
+          f"{colors.normal}")
+    return 0
+
+
 def cmd_dependencies(args):
+    if getattr(args, "reverse", False):
+        return _cmd_reverse(args)
     name = args.packages[0]
     if args.tree:
         argv = ["deps", name, "--tree"]
@@ -5402,13 +5476,14 @@ def build_install_plan(args):
         # linux-pam's page (in the systemd book) lists systemd as required;
         # skipping it is the right call on a SysV machine and the reader
         # still needs to know it happened.
-        printInfo("  %d package(s) this machine never builds are excluded "
-                  "from the plan" % len(_avoided))
-        printInfo("    (avoid.stack; a package you name yourself is still "
-                  "built).  If the plan")
-        printInfo("    then looks short, one of them was a dependency: "
-                  "packagemanager deps <pkg>")
-        printInfo("    the list: packagemanager stack avoid --avoided")
+        if os.environ.get("PM_IN_STACK") != "1":
+            printInfo("  %d package(s) this machine never builds are excluded "
+                      "from the plan" % len(_avoided))
+            printInfo("    (avoid.stack; a package you name yourself is still "
+                      "built).  If the plan")
+            printInfo("    then looks short, one of them was a dependency: "
+                      "packagemanager deps <pkg>")
+            printInfo("    the list: packagemanager stack avoid --avoided")
     plan, seen, missing_all, why = [], set(), [], {}
     # WHAT IS ALREADY DONE, counted as we go.
     #
@@ -5496,7 +5571,10 @@ def build_install_plan(args):
         elif (_done and anchor not in _named
               and not getattr(args, "update_deps", False)):
             build_install_plan.already.add(anchor)
-            build_install_plan.behind.append((anchor, u.version or "?", nv))
+            # BEHIND, not different (1.14.532): cracklib 2.10.4 (from svn)
+            # against the book's 2.10.3 was listed as "older than the book"
+            if _version_order(u.version, nv) != 1:
+                build_install_plan.behind.append((anchor, u.version or "?", nv))
             return
         # --reinstall IS FOR WHAT WAS NAMED.  lfs-helper rebuilds a provider
         # with `install gtk4 --reinstall --recursive` (--recursive so a
@@ -6383,6 +6461,7 @@ def cmd_install(args, _replanned=False):
 
 _PROTECTED_PREFIXES = ("/etc/", "/var/", "/boot/", "/home/", "/root/", "/srv/",
                        "/opt/etc/")
+_KEPT_LIBS = {}     # package -> [(old library, soname, [accounts that load it])]
 
 
 def _pkglist_paths(user):
@@ -6438,6 +6517,7 @@ def _orphan_sweep(user, old_paths, since, remove=True):
         libs = [p for p in victims if re.search(r"\.so(\.\d+)*$", p)
                 and os.path.isfile(p) and not os.path.islink(p)]
         victim_set = set(victims)
+        vanishing = {}                 # soname -> this package's file that serves it
         for p in libs:
             s = _soname_of(p)
             if not s:
@@ -6453,6 +6533,7 @@ def _orphan_sweep(user, old_paths, since, remove=True):
             if _real and os.path.isfile(_real) and _real != os.path.realpath(p) \
                     and _real not in victim_set and _cur not in victim_set:
                 continue
+            vanishing.setdefault(s, p)
             users = [(f, o) for f, o in _needed_by(s, skip_uid=own_uid)
                      if f not in victim_set]
             if users:
@@ -6463,6 +6544,25 @@ def _orphan_sweep(user, old_paths, since, remove=True):
                 kept.append((p, s, pkgs))
         if kept:
             keep_paths = {p for p, _s, _pk in kept}
+            # WHAT A KEPT LIBRARY LOADS STAYS WITH IT (1.14.525).  woff2
+            # 1.0.2 -> 1.0.3: libwoff2dec.so.1.0.2 was kept (webkitgtk links
+            # it), but libwoff2common.so.1.0.2 -- needed only by libwoff2dec,
+            # this package's own file, "which goes with it" -- went.  The
+            # browser: "libwoff2common.so.1.0.2: cannot open shared object
+            # file".  A kept file does not go, so neither does what it loads.
+            _todo = list(keep_paths)
+            while _todo:
+                _q = _todo.pop()
+                _dyn = _elf_dynamic(_q)
+                for _n in (_dyn[0] if _dyn else []):
+                    _v = vanishing.get(_n)
+                    if _v and _v not in keep_paths:
+                        keep_paths.add(_v)
+                        _todo.append(_v)
+                        _pk = next((pk for kp, _s, pk in kept if kp == _q), [])
+                        kept.append((_v, _n, _pk))
+                        printWarning("  --clean: KEEPING %s -- the kept %s loads it"
+                                     % (_v, os.path.basename(_q)))
             # the symlinks that point at a kept library stay with it, or the
             # soname it is found by disappears and nothing loads anyway
             for p in list(victims):
@@ -6479,6 +6579,8 @@ def _orphan_sweep(user, old_paths, since, remove=True):
                 break
             printInfo("    or see the whole picture:  packagemanager used-by %s"
                       % kept[0][1])
+            # for update's follow-up: rebuild those, then these files go
+            _KEPT_LIBS.setdefault(unprefix_pkgusr(user), []).extend(kept)
     if not remove:
         # the caller decides (_clean_after_install parks them first)
         return victims
@@ -7898,6 +8000,12 @@ _RB_SKIP = ("/usr/lib/modules", "/usr/lib/firmware", "/usr/lib/debug",
 def _elf_dynamic(path):
     """(needed, soname) of an ELF64 little-endian file, or None -- read from
     PT_DYNAMIC directly: one mmap, no readelf per file."""
+    r = _elf_dyn_full(path)
+    return (r[0], r[1]) if r else None
+
+
+def _elf_dyn_full(path):
+    """(needed, soname, [RPATH/RUNPATH entries]) -- see _elf_dynamic."""
     import mmap, struct
     try:
         with open(path, "rb") as f:
@@ -7942,8 +8050,12 @@ def _elf_dynamic(path):
             a = soff + x
             b = mm.find(b"\0", a)
             return mm[a:b].decode("utf-8", "replace") if a < len(mm) and b > a else ""
+        _rp = []
+        for t, v in tags:
+            if t in (15, 29):                     # DT_RPATH, DT_RUNPATH
+                _rp += [x for x in _s(v).split(":") if x]
         return ([_s(v) for t, v in tags if t == 1],
-                next((_s(v) for t, v in tags if t == 14), ""))
+                next((_s(v) for t, v in tags if t == 14), ""), _rp)
     except (struct.error, ValueError, IndexError):
         return None
     finally:
@@ -7958,10 +8070,372 @@ def _owner_pkg(path):
         return "?"
 
 
+# =========================================================================== #
+# the link graph: which package's programs load which package's libraries
+# =========================================================================== #
+#
+# "it would be nice to have something like a tree structure where we keep
+# track of all deps (must be bidirectional ...) ... we should at least be
+# able to find out what the executables rely on, maybe we can also find out
+# what the libs rely on ... so such a problem can not happen anymore".
+#
+# Every installed package lists its files (pkg.lst).  Each ELF file among
+# them says what it IS (DT_SONAME) and what it LOADS (DT_NEEDED).  That is
+# the whole graph, read from the files themselves -- no book's dependency
+# list has to be right for it, and it is bidirectional by construction:
+#     provides  soname -> the package whose file announces it
+#     needs     package -> the sonames its files load
+# One package's half is cached under LINKS_DIR, keyed by its pkg.lst (which
+# every install rewrites), so only what changed is read again.
+LINKS_DIR = os.environ.get("PKGUSR_LINKS_DIR") or "/var/lib/pkgusr/links"
+
+
+def _pkg_files(name):
+    """A package's file list: its pkg.lst, or -- for the LFS book's packages,
+    which the LFS build tracks itself -- that build's manifest."""
+    acct = pkgusr_name(name)
+    pl = os.path.join(pkgusr_home(acct), "pkg.lst")
+    try:
+        if os.path.getsize(pl) > 0:
+            return pl, [p for p in pkglist_entries(pl) if p.startswith("/")]
+    except OSError:
+        pass
+    bare = unprefix_pkgusr(name)
+    for st in dict.fromkeys([os.environ.get("LFS_PKGUSR_DIR") or "",
+                             os.path.join(BASE_DIR, "lfs-pkgusr"),
+                             "/usr/src/lfs-pkgusr"]):
+        m = os.path.join(st, "manifests", bare + ".files") if st else ""
+        if m and os.path.isfile(m):
+            try:
+                with open(m, errors="replace") as f:
+                    return m, [l.strip() for l in f if l.startswith("/")]
+            except OSError:
+                pass
+    return None, []
+
+
+def _pkg_links(name, refresh=False):
+    """{'provides': {soname: path}, 'needs': [[soname, [search dirs]], ...]}
+    of one package's ELF files.  The search dirs are the file's own RPATH /
+    RUNPATH ($ORIGIN expanded): where the loader looks before the system."""
+    acct = pkgusr_name(name)
+    src, files = _pkg_files(name)
+    try:
+        st = os.stat(src) if src else None
+    except OSError:
+        st = None
+    if not st:
+        return {"provides": {}, "needs": []}
+    key = "2:%s:%d:%d" % (src, st.st_mtime_ns, st.st_size)
+    cache = os.path.join(LINKS_DIR, acct + ".json")
+    if not refresh:
+        try:
+            with open(cache) as f:
+                d = json.load(f)
+            if d.get("key") == key:
+                return d
+        except (OSError, ValueError):
+            pass
+    prov, needs = {}, set()
+    for p in files:
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        dyn = _elf_dyn_full(p)
+        if not dyn:
+            continue
+        nd, so, rp = dyn
+        if so:
+            prov.setdefault(so, p)
+        here = os.path.dirname(p)
+        dirs = tuple(os.path.normpath(x.replace("${ORIGIN}", here).replace("$ORIGIN", here))
+                     for x in rp)
+        for n in nd:
+            if "/" not in n:
+                needs.add((n, dirs))
+    d = {"key": key, "provides": prov,
+         "needs": [[n, list(ds)] for n, ds in sorted(needs)]}
+    try:
+        os.makedirs(LINKS_DIR, exist_ok=True)
+        tmp = cache + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(d, f)
+        os.replace(tmp, cache)
+    except OSError:
+        pass
+    return d
+
+
+def _ld_cache():
+    """soname -> path, as the loader's cache has it (x86-64 first)."""
+    out = {}
+    try:
+        r = subprocess.run(["ldconfig", "-p"], capture_output=True, text=True,
+                           timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return out
+    for ln in r.stdout.splitlines():
+        m = re.match(r"\s+(\S+)\s+\(([^)]*)\)\s+=>\s+(\S+)", ln)
+        if m and (m.group(1) not in out or "x86-64" in m.group(2)):
+            out[m.group(1)] = m.group(3)
+    return out
+
+
+_LIB_DIRS = ("/usr/lib", "/lib", "/usr/lib64", "/lib64", "/usr/local/lib")
+
+
+_LFS_MAN_INDEX = {}
+
+
+def _lfs_manifest_index():
+    """path -> package, from the LFS build's manifests (its packages' files
+    can be root's: the early ones were installed before package users)."""
+    if _LFS_MAN_INDEX:
+        return _LFS_MAN_INDEX
+    _LFS_MAN_INDEX["\0"] = ""                # read once, even when empty
+    for st in dict.fromkeys([os.environ.get("LFS_PKGUSR_DIR") or "",
+                             os.path.join(BASE_DIR, "lfs-pkgusr"),
+                             "/usr/src/lfs-pkgusr"]):
+        md = os.path.join(st, "manifests") if st else ""
+        if not md or not os.path.isdir(md):
+            continue
+        for fn in sorted(os.listdir(md)):
+            if not fn.endswith(".files"):
+                continue
+            try:
+                with open(os.path.join(md, fn), errors="replace") as f:
+                    for l in f:
+                        l = l.strip()
+                        if l.startswith("/"):
+                            _LFS_MAN_INDEX.setdefault(os.path.realpath(l), fn[:-6])
+            except OSError:
+                pass
+    return _LFS_MAN_INDEX
+
+
+def _path_owner_pkg(path):
+    """The package whose file this is: its owner, or for a root-owned file
+    the LFS manifest that lists it; '?' when neither knows."""
+    rp = os.path.realpath(path)
+    o = _owner_pkg(rp)
+    if o not in ("root", "?"):
+        return o
+    return _lfs_manifest_index().get(rp) or "?"
+
+
+def _link_graph(names=None):
+    """{'edges': pkg -> {provider pkg: {sonames}}, 'provides': pkg -> {soname: path}}.
+
+    RESOLVED THE WAY THE LOADER DOES (1.14.527).  Matching sonames to
+    whichever package announced them said "rust links libreoffice":
+    libreoffice keeps private copies of system libraries in its own
+    program/ directory, found only by its own files (RUNPATH $ORIGIN).  Each
+    NEEDED is looked up in the file's RPATH/RUNPATH, then the loader's
+    cache, then the system library dirs; the file found there belongs to
+    the package that owns it."""
+    ld = _ld_cache()
+    owner, edges, provides = {}, {}, {}
+    for n in (names if names is not None else list_all_users()):
+        d = _pkg_links(n)
+        provides[n] = d.get("provides") or {}
+        for so, dirs in d.get("needs") or ():
+            hit = next((os.path.join(x, so) for x in dirs
+                        if os.path.exists(os.path.join(x, so))), None)
+            if not hit:
+                c = ld.get(so)
+                hit = c if c and os.path.exists(c) else next(
+                    (os.path.join(x, so) for x in _LIB_DIRS
+                     if os.path.exists(os.path.join(x, so))), None)
+            if hit:
+                if hit not in owner:
+                    owner[hit] = _path_owner_pkg(hit)
+                q = owner[hit]
+            else:
+                q = "!"                               # nothing here provides it
+            if q == n:
+                continue
+            edges.setdefault(n, {}).setdefault(q, set()).add(so)
+    return {"edges": edges, "provides": provides}
+
+
+def _linked_by(pkg, graph):
+    """{other package: [sonames of pkg it loads]}"""
+    return {n: sorted(e[pkg]) for n, e in graph["edges"].items()
+            if n != pkg and pkg in e}
+
+
+def _links_to(pkg, graph):
+    """{package it loads from: [sonames]} -- '?' root's or no package's,
+    '!' found nowhere"""
+    return {q: sorted(s) for q, s in (graph["edges"].get(pkg) or {}).items()}
+
+
+# THE WHOLE SYSTEM AS ONE TREE (1.14.527): "also id like to have a command
+# to get a whole system tree for all packages".  From the top -- what
+# nothing loads: the programs you run -- down to what they rest on (--up:
+# from the base libraries up).  Every package is spelled out once; where it
+# comes again it says "(above)", so the tree stays as long as the system
+# has links, not as long as it has paths.
+def _links_whole_system(args):
+    set_status("reading which package's files load which ...")
+    names = sorted(n for n in list_all_users() if gather_user(n).state == "installed")
+    graph = _link_graph(names)
+    clear_status()
+    have = set(names)
+    down = {n: sorted(q for q in _links_to(n, graph) if q in have) for n in names}
+    up = {n: [] for n in names}
+    for n in names:
+        for q in down[n]:
+            up[q].append(n)
+    linked = [n for n in names if down[n] or up[n]]
+    upward = getattr(args, "up", False)
+    step = up if upward else down
+    tops = [n for n in linked if not (down[n] if upward else up[n])]
+    n_links = sum(len(v) for v in down.values())
+    printHeader("links: the whole system")
+    print("  %d package(s) · %d link(s) between them · %d %s" % (
+        len(names), n_links, len(tops),
+        "at the bottom (they load no other package)" if upward
+        else "at the top (nothing loads them)"))
+    print(f"  {colors.dim}" + ("under each package: what loads it" if upward
+                               else "under each package: what it loads")
+          + f"{colors.normal}")
+    depth = getattr(args, "depth", None) or 10 ** 6
+    shown = set()
+
+    def walk(q, pre, lvl):
+        kids = step.get(q) or []
+        for i, k in enumerate(kids):
+            last = i == len(kids) - 1
+            rep = k in shown
+            print("  " + pre + ("└─ " if last else "├─ ") + k
+                  + (f" {colors.dim}(above){colors.normal}" if rep else ""))
+            if rep or lvl >= depth:
+                continue
+            shown.add(k)
+            walk(k, pre + ("   " if last else "│  "), lvl + 1)
+
+    # the tops, then whatever only a cycle reaches (a loads b loads a)
+    for root in tops + [n for n in linked if n not in tops]:
+        if root in shown:
+            continue
+        print()
+        print("  " + root)
+        shown.add(root)
+        walk(root, "", 1)
+    alone = [n for n in names if n not in set(linked)]
+    if alone:
+        print()
+        print(f"  {colors.dim}no links to or from another package ({len(alone)}):"
+              f"{colors.normal}")
+        _line = "   "
+        for n in alone:
+            if len(_line) + len(n) > 76:
+                print(_line)
+                _line = "   "
+            _line += " " + n
+        print(_line)
+    miss = {n: (graph["edges"].get(n) or {}).get("!") for n in names}
+    miss = {n: s for n, s in miss.items() if s}
+    if miss:
+        print()
+        printWarning("  loading a library that is not here (%d):" % len(miss))
+        for n, s in sorted(miss.items()):
+            print("    %-22s %s" % (n, " ".join(sorted(s))))
+        printInfo("    packagemanager rebuild-needed")
+    return 0
+
+
+def cmd_links(args):
+    """`links <pkg> [--tree] [--down] [--depth N]`: what a package's files
+    load, and what loads them -- read from the files."""
+    pkg = getattr(args, "name", None)
+    if getattr(args, "all", False) or not pkg:
+        return _links_whole_system(args)
+    if gather_user(pkg).state != "installed":
+        printError(f"{pkg}: not installed here")
+        return 1
+    set_status("reading which package's files load which ...")
+    graph = _link_graph()
+    clear_status()
+    printHeader("links: %s" % pkg)
+    provides = graph["provides"].get(pkg) or {}
+    cur = [s for s, p in sorted(provides.items()) if not _old_version_lib(p)]
+    old = [s for s, p in sorted(provides.items()) if _old_version_lib(p)]
+    print("  %-14s %s" % ("provides (%d)" % len(cur), " · ".join(cur) or "-"))
+    if old:
+        print("  %-14s %s%s%s" % ("", colors.yellow, "old, kept: " + " · ".join(old),
+                                  colors.normal))
+    down = _links_to(pkg, graph)
+    up = _linked_by(pkg, graph)
+    _dn = [q for q in sorted(down) if q not in ("?", "!")]
+    if "?" in down:
+        _dn.append("%s(%d of no package's: %s)%s" % (
+            colors.dim, len(down["?"]), " ".join(down["?"][:3])
+            + (" ..." if len(down["?"]) > 3 else ""), colors.normal))
+    if "!" in down:
+        _dn.append("%s(MISSING: %s)%s" % (colors.red, " ".join(down["!"]),
+                                          colors.normal))
+    print("  %-14s %s" % ("links to (%d)" % len([q for q in down
+                                                 if q not in ("?", "!")]),
+                          " · ".join(_dn) or "-"))
+    _ups = []
+    for q in sorted(up):
+        _o = [s for s in up[q] if s in old]
+        _ups.append(q + (" %s(old %s)%s" % (colors.yellow, ", ".join(_o), colors.normal)
+                         if _o else ""))
+    print("  %-14s %s" % ("linked by (%d)" % len(up), " · ".join(_ups) or "-"))
+    if not getattr(args, "tree", False):
+        if up:
+            print(f"\n  {colors.dim}an update that renames one of its libraries "
+                  f"rebuilds these in the same run{colors.normal}")
+        return 0
+    depth = max(1, getattr(args, "depth", None) or 3)
+    step = (lambda q: sorted(_links_to(q, graph))) if getattr(args, "down", False) \
+        else (lambda q: sorted(_linked_by(q, graph)))
+    print()
+    print("  " + pkg + ("   (what it loads)" if getattr(args, "down", False)
+                         else "   (what loads it)"))
+    shown = {pkg}
+
+    def walk(q, pre, lvl):
+        kids = [k for k in step(q) if k not in ("?", "!")]
+        for i, k in enumerate(kids):
+            last = i == len(kids) - 1
+            rep = k in shown
+            print("  " + pre + ("└─ " if last else "├─ ") + k
+                  + (f" {colors.dim}(above){colors.normal}" if rep else ""))
+            if rep or lvl >= depth:
+                continue
+            shown.add(k)
+            walk(k, pre + ("   " if last else "│  "), lvl + 1)
+    walk(pkg, "", 1)
+    return 0
+
+
+_RB_LEFTOVERS = {}        # package -> its OLD libraries a scan found kept for others
+
+
+def _old_version_lib(p):
+    """A library an OLDER version of its package installed: the package's
+    development link (libwoff2dec.so) points at another file now
+    (libwoff2dec.so.1.0.3), so rebuilding the package never touches this one."""
+    if os.path.islink(p) or not os.path.isfile(p):
+        return False
+    m = re.match(r"^(lib.+?\.so)\.", os.path.basename(p))
+    if not m:
+        return False
+    dev = os.path.join(os.path.dirname(p), m.group(1))
+    if not os.path.lexists(dev):
+        return False
+    r = os.path.realpath(dev)
+    return os.path.isfile(r) and r != os.path.realpath(p)
+
+
 def _rebuild_needed_scan(root="/", dirs=None, quiet=False):
     """{package: [why, ...]} -- see the block comment above."""
     import sys as _sys
     out = {}
+    _RB_LEFTOVERS.clear()
     def _add(pkg, why):
         if pkg in ("?", "root"):
             pkg = "(root's files)"
@@ -7995,7 +8469,7 @@ def _rebuild_needed_scan(root="/", dirs=None, quiet=False):
                 provided.add(m.group(1))
     except (OSError, subprocess.SubprocessError):
         pass
-    missing = {}
+    missing, users_of, soname_of = {}, {}, {}
     for p in elfs:
         dynamic = _elf_dynamic(p)
         if not dynamic:
@@ -8003,6 +8477,9 @@ def _rebuild_needed_scan(root="/", dirs=None, quiet=False):
         needed, soname = dynamic
         if soname:
             provided.add(soname)
+            soname_of[p] = soname
+        for n in needed:
+            users_of.setdefault(n, []).append(p)
         for n in needed:
             if "/" in n:
                 # a path, not a soname: $ORIGIN/../lib/libpython3.14.so.1.0
@@ -8017,8 +8494,31 @@ def _rebuild_needed_scan(root="/", dirs=None, quiet=False):
                 missing.setdefault(p, []).append(n)
     for p, ns in missing.items():
         ns = [n for n in ns if "/" in n or n not in provided]
+        if not ns:
+            continue
+        # AN OLD LIBRARY KEPT FOR SOMEONE ELSE IS NOT ITS OWNER'S TO FIX
+        # (1.14.525).  woff2 1.0.3: libwoff2dec.so.1.0.2 stayed (webkitgtk
+        # links it), libwoff2common.so.1.0.2 went.  This said "woff2 links
+        # libwoff2common.so.1.0.2", rebuilt woff2 -- which builds 1.0.3 and
+        # never touches the 1.0.2 file -- and said it again.  The ones to
+        # rebuild are those that still load the old library.
+        own = _owner_pkg(p)
+        if _old_version_lib(p) and soname_of.get(p):
+            s = soname_of[p]
+            who = sorted({_owner_pkg(u) for u in users_of.get(s, [])} - {own})
+            if own not in ("?", "root"):
+                _RB_LEFTOVERS.setdefault(own, set()).add(p)
+            if who:
+                for w in who:
+                    _add(w, "links %s -- %s's old library, kept for it; that one "
+                            "needs %s, which is gone" % (s, own, ns[0]))
+                continue
+            _add("(%s's old files)" % own,
+                 "%s needs %s, and nothing uses it any more -- packagemanager "
+                 "clean-old %s --run" % (os.path.basename(p), ns[0], own))
+            continue
         for n in ns:
-            _add(_owner_pkg(p), "links %s, which nothing here provides" % n)
+            _add(own, "links %s, which nothing here provides" % n)
     # 2./3. modules for a python or perl that is not the one installed
     py = "python%d.%d" % _sys.version_info[:2]
     for d in sorted(glob.glob(os.path.join(root, "usr/lib/python3.*"))):
@@ -8065,6 +8565,9 @@ def _rebuild_needed_report(found):
     names = [r[0] for r in rows if not r[0].startswith("(")]
     if names:
         printInfo("  rebuild them:  packagemanager rebuild-needed --run")
+    if _RB_LEFTOVERS:
+        printInfo("  %s's old libraries go right after (--run removes what nothing"
+                  " loads any more)" % ", ".join(sorted(_RB_LEFTOVERS)))
     if any(r[0].startswith("(") for r in rows):
         printInfo("  (root's files are no package's: lfs install --reinstall <name> for LFS core)")
     return names
@@ -8080,7 +8583,12 @@ def cmd_rebuild_needed(args):
     argv += ["--yes"] if args.yes else []
     ns = _build_parser().parse_args(argv)
     ns._no_after_check = True
+    _old_of = {k: sorted(v) for k, v in _RB_LEFTOVERS.items()}
     rc = cmd_update(ns) or 0
+    # THE OLD LIBRARIES GO WITH IT (1.14.526): their users are rebuilt now;
+    # what still loads one keeps it (the sweep asks), the rest are removed
+    for _lp, _olds in sorted(_old_of.items()):
+        _drop_kept_libs(_lp, _olds)
     left = _rebuild_needed_scan()
     if left:
         print()
@@ -8249,6 +8757,72 @@ def cmd_clean_old(args):
                  % (len(todo) - len(failed), removed,
                     (", %d failed: %s" % (len(failed), " ".join(failed))) if failed else ""))
     return 1 if failed else 0
+
+
+# NOTHING BREAKS, AND NOTHING STAYS ON THE OLD LIBRARY (1.14.526).
+# "if updating woff id hope that all my programs use the new wof,- so we
+# should upgrdade thoose packages too ... we shall not brak with an update".
+# The clean keeps an old library while anything loads it (nothing breaks);
+# this rebuilds whatever still loads it, in the same run, and then the old
+# library -- loaded by nothing now -- goes.
+def _drop_kept_libs(name, paths):
+    """Remove kept old libraries of `name` that nothing outside them loads."""
+    paths = [p for p in paths if os.path.lexists(p)]
+    if not paths:
+        return 0
+    real = {os.path.realpath(p) for p in paths}
+    cands = set(paths) | {q for q in _pkglist_paths(name)
+                          if os.path.islink(q) and os.path.realpath(q) in real}
+    n = _orphan_sweep(name, cands, time.time() + 3600)
+    write_pkg_list(pkgusr_name(name), background=False)
+    return n
+
+
+def _follow_library_changes(args):
+    kept = {k: list(v) for k, v in _KEPT_LIBS.items() if v}
+    _KEPT_LIBS.clear()
+    if not kept:
+        return 0
+    users = {}
+    for lib_pkg, rows in kept.items():
+        paths = {os.path.realpath(r[0]) for r in rows}
+        try:
+            own_uid = pwd.getpwnam(pkgusr_name(lib_pkg)).pw_uid if pwd else None
+        except KeyError:
+            own_uid = None
+        for path, so, _pk in rows:
+            if not os.path.exists(path):
+                continue
+            for f, owner in _needed_by(so, skip_uid=own_uid):
+                if os.path.realpath(f) in paths:
+                    continue
+                users.setdefault(unprefix_pkgusr(owner), set()).add((so, lib_pkg))
+    _section("FOLLOW-UP  (they still load a library this update replaced)")
+    for q in sorted(users):
+        print("    %-22s %s" % (q, ", ".join("%s (%s's old)" % (s, lp)
+                                             for s, lp in sorted(users[q]))))
+    rc = 0
+    if users and getattr(args, "no_follow", False):
+        print(f"    {colors.dim}not rebuilt (--no-follow); later:  packagemanager update "
+              f"{' '.join(sorted(users))} --reinstall --run{colors.normal}")
+        return 0
+    if users:
+        printInfo("    rebuilding them now, against the new libraries")
+        argv = ["update"] + sorted(users) + ["--reinstall", "--run"]
+        argv += ["--yes"] if getattr(args, "yes", False) else []
+        ns = _build_parser().parse_args(argv)
+        ns._no_after_check = True
+        ns._no_follow = True
+        try:
+            rc = cmd_update(ns) or 0
+        except SystemExit as e:
+            rc = e.code if isinstance(e.code, int) else 1
+            printWarning("    a follow-up rebuild failed: the old library stays until"
+                         " it is rebuilt -- nothing is broken meanwhile")
+    # what nothing loads any more goes; what still is loaded stays
+    for lib_pkg, rows in kept.items():
+        _drop_kept_libs(lib_pkg, [r[0] for r in rows])
+    return rc
 
 
 def cmd_update_checked(args):
@@ -9219,6 +9793,7 @@ def cmd_update(args):
         _summary(len(plan))
     _section(f"UPDATE ({len(plan)})")
     steps = []
+    _graph = [None]
     # the table, not the bookkeeping: "regenerating", "read from svn" are
     # what the tool does on its own -- said during --run, not in the plan
     _PLAN_QUIET[0] = _QUIET_BOOK_NOTES[0] = True
@@ -9236,6 +9811,19 @@ def cmd_update(args):
             _iv = iv if iv.startswith("(") else _version_part(iv)
             print(f"    {name:<22} {_iv:<16} ->  {colors.cyan}{_version_part(bv):<16}"
                   f"{colors.normal}{rc_col}")
+            # WHO LOADS IT (1.14.526): rebuilt in the same run if the update
+            # renames one of its libraries -- said before, not discovered after
+            if not args.run and iv != "(reinstall)":
+                if _graph[0] is None:
+                    set_status("reading which package's files load which ...")
+                    _graph[0] = _link_graph()
+                    clear_status()
+                _lb = sorted(_linked_by(name, _graph[0]))
+                if _lb:
+                    print(f"      {colors.dim}linked by {len(_lb)}: "
+                          + ", ".join(_lb[:5]) + (" ..." if len(_lb) > 5 else "")
+                          + f" -- rebuilt in this run if a library name changes"
+                          + f"{colors.normal}")
     finally:
         _PLAN_QUIET[0] = _QUIET_BOOK_NOTES[0] = False
 
@@ -9438,6 +10026,8 @@ def cmd_update(args):
     remaining = list(plan)
     total = len(steps)
     errors = 0
+    if not getattr(args, "_no_follow", False):
+        _KEPT_LIBS.clear()
     run_log = start_run_log("update", plan_key)
     for i, (anchor, name, iv, bv, path) in enumerate(steps, 1):
         if name in _conflict_names:
@@ -9526,6 +10116,8 @@ def cmd_update(args):
     clear_plan("update", plan_key)
     printSuccess(f"Done -- {total} package(s) updated"
                  + (f", {errors} error(s)." if errors else "."))
+    if not getattr(args, "_no_follow", False):
+        _follow_library_changes(args)
     # THE PATTERN HAS TO BE A REAL PATH.
     #
     # This built the hint by hand -- os.path.join(BASE_DIR, ...) -- and got it
@@ -9678,6 +10270,51 @@ def _built_when(home):
     return None, ""
 
 
+# SINCE WHEN A DEPENDENCY HAS BEEN THERE (1.14.528).  late-deps compared a
+# package's build with its dependency's LAST install, so its own rebuilds
+# moved the goalposts: after `late-deps --rebuild --run` had rebuilt 53
+# packages, a second look listed 18 more -- git "built 12-04, curl
+# installed 1 day later" -- because curl had just been REBUILT, not because
+# git had been built without it.  A rebuild of the same package does not
+# make it newly available; its FIRST install does.  Recorded in the
+# package's home on first sight; seeded from the oldest trace there
+# (logs, the file list, the last script).
+_FIRST_MARK = ".first-installed"
+
+
+def _first_installed(home):
+    """When this package was first installed here (epoch), or None."""
+    mark = os.path.join(home, _FIRST_MARK)
+    try:
+        with open(mark) as f:
+            return float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        pass
+    cands = []
+    for f in ("pkg.lst", "install_last"):
+        try:
+            cands.append(os.path.getmtime(os.path.join(home, f)))
+        except OSError:
+            pass
+    if not cands:
+        return None                        # not installed: nothing to record
+    try:
+        for fn in os.listdir(os.path.join(home, "log")):
+            try:
+                cands.append(os.path.getmtime(os.path.join(home, "log", fn)))
+            except OSError:
+                pass
+    except OSError:
+        pass
+    when = min(cands)
+    try:
+        with open(mark, "w") as f:
+            f.write("%d\n" % when)
+    except OSError:
+        pass
+    return when
+
+
 def _script_deps(home):
     """required/recommended/optional, as the page declared them."""
     out = {}
@@ -9826,6 +10463,20 @@ def _depends_on(g, a, b, seen=None):
 # mtimes, and that is exactly where the interesting cases are (ffmpeg and
 # alsa-lib, zero days apart).  The stacks already carry `expect=` probes that
 # read the built artifact -- run them.
+def _stack_own_targets(path):
+    """The targets a stack file declares itself -- not those of its includes."""
+    out = set()
+    try:
+        text = open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return out
+    for line in text.replace("\\\n", " ").splitlines():
+        parts = line.split("#", 1)[0].split()
+        if len(parts) >= 2 and parts[0] != "include":
+            out.add(parts[1])
+    return out
+
+
 def cmd_probe(args):
     import glob as _glob   # noqa: also used by the no-probes branch below
     stacks = sorted(_glob.glob("/etc/pkgusr/stacks/*.stack"))
@@ -9833,11 +10484,21 @@ def cmd_probe(args):
         printError("no stack files in /etc/pkgusr/stacks")
         return 1
     n = ok = bad = 0
+    # ONCE EACH, UNDER THE STACK THAT DECLARES IT (1.14.528).  A stack's
+    # entries include the stacks it includes: system's walk repeated
+    # services', sway's repeated media's -- webkitgtk was probed three
+    # times, "7 of 139 failed" were 3 failures, and leds was sent to
+    # `stack system --only leds` as well as to services.
+    done = set()
     for path in stacks:
+        own = _stack_own_targets(path)
         for e in _parse_stack_file(path):
             probe = e["opts"].get("expect")
-            if not probe:
+            if not probe or e["target"] not in own:
                 continue
+            if (e["target"], probe) in done:
+                continue
+            done.add((e["target"], probe))
             if args.package and e["target"] not in args.package:
                 continue
             n += 1
@@ -9947,12 +10608,13 @@ def cmd_late_deps(args):
                         print("  %-12s %-28s -> no installed package of that name"
                               % (kind, dep))
                         continue
-                    dw, _ = _built_when(installed[got])
+                    dw = _first_installed(installed[got])
                     if dw and when:
                         diff = dw - when
-                        rel = ("built %+d day(s) relative to it" % (diff // 86400)
-                               if abs(diff) >= 86400 else
-                               "built %+d hour(s) relative to it" % (diff // 3600))
+                        rel = ("first installed %+d day(s) relative to it"
+                               % (diff // 86400) if abs(diff) >= 86400 else
+                               "first installed %+d hour(s) relative to it"
+                               % (diff // 3600))
                     else:
                         rel = "no date"
                     print("  %-12s %-28s -> %s, %s" % (kind, dep, got, rel))
@@ -9975,7 +10637,8 @@ def cmd_late_deps(args):
                     continue
                 if got == name:
                     continue
-                dwhen, _ = _built_when(installed[got])
+                # its FIRST install: a rebuild did not make it newly there
+                dwhen = _first_installed(installed[got])
                 if dwhen is None:
                     continue
                 # SLACK THAT HIDES THE CASE IS TOO MUCH SLACK.
@@ -12155,9 +12818,17 @@ def _install_via_self(pkg, yes, recursive=False, required_only=False, ignore=Non
         cmd += ["--ignore", ignore]
     if yes:
         cmd.append("--yes")
-    printInfo("  $ " + " ".join(cmd[2:]))
+    # THE COMMAND, NOT 80 PACKAGE NAMES (1.14.532): the --ignore list is
+    # avoid.stack's, every book entry of a stack printed all of it
+    _show = list(cmd[2:])
+    if "--ignore" in _show:
+        _i = _show.index("--ignore") + 1
+        if _i < len(_show) and len(_show[_i]) > 60:
+            _show[_i] = "<%d from avoid.stack>" % len(_show[_i].split(","))
+    printInfo("  $ " + " ".join(_show))
     try:
-        return subprocess.run(cmd).returncode == 0
+        # the stack's header already said what avoid.stack keeps out
+        return subprocess.run(cmd, env={**os.environ, "PM_IN_STACK": "1"}).returncode == 0
     except (OSError, subprocess.SubprocessError) as e:
         printError("could not install %s: %s" % (pkg, e))
         return False
@@ -13019,9 +13690,10 @@ def _setup_application_user(u, args):
             # the launcher is NAMED after the account, not after the command:
             # two accounts can run the same browser with different arguments,
             # and ~/bin/browser-mini cannot be both.
+            _ok = True
             if want_launcher:
-                _write_launcher(main, u, app, name=args.name)
-            if want_desktop:
+                _ok = _write_launcher(main, u, app, name=args.name) is not False
+            if want_desktop and _ok:
                 _write_desktop_entry(main, u, app, name=args.name)
 
 
@@ -13455,11 +14127,37 @@ _env="WAYLAND_DISPLAY=$(printf %q "$_wl")"
 [ -S "$_rt/pipewire-0" ] && _env+=" PIPEWIRE_REMOTE=$(printf %q "$_rt/pipewire-0")"
 [ -S "$_rt/pulse/native" ] && _env+=" PULSE_SERVER=$(printf %q "unix:$_rt/pulse/native")"
 RUN="export $_env; exec $(printf '%q ' "${cmd[@]}")"
+# NOTHING STAYS (private=yes).  Each run gets a home of its own in memory,
+# /dev/shm/private-<account>.XXXXXX: profile, cache, cookies, history all go
+# there and are removed when the program ends.  A lock held by the session
+# (and everything it starts) marks it alive; a directory whose lock nobody
+# holds -- the session was killed -- is removed by the next start.  Two
+# sessions at once each have their own.
+PRIVATE=@PRIVATE@
+if [ "$PRIVATE" = yes ]; then
+    _pv='u=$(id -un)
+for o in /dev/shm/private-"$u".*; do [ -d "$o" ] && flock -n "$o/.lock" true 2>/dev/null && rm -rf -- "$o"; done
+d=$(mktemp -d /dev/shm/private-"$u".XXXXXX) || exit 1
+exec 9>"$d/.lock"; flock 9
+trap "rm -rf -- \"$d\"" EXIT
+export HOME="$d" XDG_CONFIG_HOME="$d/.config" XDG_CACHE_HOME="$d/.cache" XDG_DATA_HOME="$d/.local/share" XDG_STATE_HOME="$d/.local/state"
+cd "$d" || exit 1
+'
+    RUN="export $_env; $_pv$(printf '%q ' "${cmd[@]}")"
+fi
 if [ -t 0 ] && [ -t 1 ]; then
     exec su - @QUSER@ -c "$RUN"
 fi
-script -qec "$(printf '%q ' su - @QUSER@ -c "$RUN")" /dev/null
-rc=$?
+# INTO A PIPE, THE PROGRAM'S TEXT -- not the pty's line ends.  The pty turns
+# every newline into CR LF; `image_to_text | wl-copy` put a CR at the end of
+# every line in the clipboard.
+if [ -t 1 ]; then
+    script -qec "$(printf '%q ' su - @QUSER@ -c "$RUN")" /dev/null
+    rc=$?
+else
+    script -qec "$(printf '%q ' su - @QUSER@ -c "$RUN")" /dev/null | tr -d '\r'
+    rc=${PIPESTATUS[0]}
+fi
 # ...and say so where it can be seen, since there is no terminal to print to
 if [ "$rc" != 0 ] && command -v notify-send >/dev/null 2>&1; then
     notify-send "@WHO@" "did not start (exit $rc) -- run @WHO@ in a terminal to see why"
@@ -13468,7 +14166,53 @@ exit $rc
 '''
 
 
-def _write_launcher(main, u, app, name=None):
+# THE SYSTEM'S OWN COMMANDS.  ~/bin comes first in PATH, so a launcher there
+# named like one of these REPLACES it for you: sway.stack's `app git ...
+# run="browser-mini https://git.christianimmanuel.de"` made every `git` typed
+# open a browser (1.14.535).  PM_SYSTEM_BIN_DIRS (colon-separated) for tests.
+_SYSTEM_BIN_DIRS = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin",
+                    "/usr/bin", "/sbin", "/bin")
+
+
+def _launcher_hides(who, app):
+    """The system command ~/bin/<who> would hide; '' when there is none, or
+    when the launcher runs that very command -- browser-mini's launcher runs
+    browser-mini as its account, and hiding the plain one is its whole job."""
+    import shlex as _shlex
+    if not who:
+        return ""
+    try:
+        words = _shlex.split(app or "")
+    except ValueError:
+        words = (app or "").split()
+    if words and os.path.basename(words[0]) == who:
+        return ""
+    _env = os.environ.get("PM_SYSTEM_BIN_DIRS")
+    for d in (_env.split(":") if _env else _SYSTEM_BIN_DIRS):
+        p = os.path.join(d, who)
+        if d and os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return ""
+
+
+def _launcher_files(home, who):
+    """The launcher, menu entry and icons these tools wrote for <who> --
+    a hand-made ~/bin/<who> is never among them."""
+    files = []
+    lp = os.path.join(home, "bin", who)
+    if os.path.isfile(lp) and _ours_for(lp, "as the application user"):
+        files.append(lp)
+    dp = os.path.join(home, ".local", "share", "applications", who + ".desktop")
+    if os.path.isfile(dp) and _ours_for(dp, "Comment=Runs as the application user "):
+        files.append(dp)
+    idir = os.path.join(home, ".local", "share", "icons", "lfs-apps")
+    if os.path.isdir(idir):
+        files += [os.path.join(idir, f) for f in sorted(os.listdir(idir))
+                  if f.startswith(who + ".")]
+    return files
+
+
+def _write_launcher(main, u, app, name=None, private=False):
     """A wrapper in ~/bin, named after the LAUNCHER, that runs the command
     line as the application account.
 
@@ -13504,6 +14248,17 @@ def _write_launcher(main, u, app, name=None):
     path = os.path.join(bindir, who)
     import shlex as _shlex
     words = _launcher_words(u, app, who)
+    # NEVER IN FRONT OF A SYSTEM COMMAND IT DOES NOT RUN.  Refused, and an
+    # earlier one of ours by that name goes: it is breaking that command now.
+    _hid = _launcher_hides(who, app)
+    if _hid:
+        printError(f"  ~/bin/{who} would hide {_hid}: every `{who}` typed would "
+                   f"run {words[0] if words else app} as {u} -- no launcher")
+        printInfo(f"    give its line another name=  (e.g. name=my{who})")
+        for f in _launcher_files(home, who):
+            os.unlink(f)
+            printInfo(f"  removed {f}")
+        return False
     arr = " ".join(_shlex.quote(w) for w in words)
     # A PLAIN TEMPLATE, NOT %-FORMATTING.  This body is bash full of `%02X`
     # and `${w%%...}`, and every one of them had to be written `%%%%` here.
@@ -13512,7 +14267,8 @@ def _write_launcher(main, u, app, name=None):
     text = _LAUNCHER_TEMPLATE.replace("@APP@", app).replace("@USER@", u) \
                              .replace("@QUSER@", _shlex.quote(u)) \
                              .replace("@WHO@", who) \
-                             .replace("@ARR@", arr)
+                             .replace("@ARR@", arr) \
+                             .replace("@PRIVATE@", "yes" if private else "no")
     if os.path.exists(path):
         try:
             cur = open(path, encoding="utf-8", errors="replace").read()
@@ -13557,11 +14313,15 @@ def cmd_user_launcher(args):
     who = args.name
     import shutil as _sh
     words = _launcher_words(u, args.app, who)
-    if not words or not (_sh.which(words[0]) or os.path.isfile(words[0])):
+    # run="{}": the program is what you type (`private browser-mini`)
+    if not words or not (words[0] == "{}" or _sh.which(words[0])
+                         or os.path.isfile(words[0])):
         printWarning(f"  {who}: no '{words[0] if words else args.app}' on PATH "
                      f"-- no launcher or menu entry")
         return 0
-    _write_launcher(main, u, args.app, name=who)
+    if _write_launcher(main, u, args.app, name=who,
+                       private=getattr(args, "private", False)) is False:
+        return 1
     if not args.no_desktop:
         _write_desktop_entry(main, u, args.app, name=who, icon=args.icon or "")
     return 0
@@ -13574,6 +14334,61 @@ def _ours_for(path, marker):
         return False
 
 
+def _remove_hiding_launchers(home, run):
+    """Every launcher of these tools in ~/bin that hides a system command it
+    does not run -- renamed in the stack (git -> git-nimbin), the old one stayed
+    behind and kept `git` opening a browser.  Silent when there is none:
+    app-users.sh asks after every launcher pass."""
+    bindir = os.path.join(home, "bin")
+    found = []
+    for who in (sorted(os.listdir(bindir)) if os.path.isdir(bindir) else []):
+        lp = os.path.join(bindir, who)
+        try:
+            head = open(lp, encoding="utf-8", errors="replace").read(4096)
+        except OSError:
+            continue
+        m = re.search(r"^# Runs (.*) as the application user (\S+)\.$", head, re.M)
+        if not m:
+            continue
+        hid = _launcher_hides(who, m.group(1))
+        if hid:
+            found.append((who, hid, (m.group(1).split() or ["?"])[0], m.group(2)))
+    for who, hid, prog, acct in found:
+        printWarning(f"  ~/bin/{who} hides {hid} -- it runs {prog} as {acct}")
+        for f in _launcher_files(home, who):
+            printInfo(("  remove " if run else "  would remove ") + f)
+            if run:
+                os.unlink(f)
+        _write_renamed_launchers(acct, run)
+    if found and not run:
+        printInfo("  dry run -- add --run")
+    return 0
+
+
+def _write_renamed_launchers(acct, run):
+    """...AND ITS NEW NAME IS WRITTEN IN THE SAME GO (1.14.541).  The git
+    line lives in sway.stack; `stack apps` ran app-users.sh, whose sweep
+    took ~/bin/git away -- and git-nimbin, which only a sway.stack run
+    writes, was nowhere: "i cannot find my own git anymore in my
+    applications".  Every launcher the stacks declare for that account and
+    that is missing is written here, whichever stack declares it."""
+    import argparse as _ap
+    for e in _app_entries_all():
+        if _user_prefixed(e["target"]) != acct or not _app_launcher_missing(e):
+            continue
+        o = e["opts"]
+        name = o.get("name") or e["target"]
+        if not run:
+            printInfo(f"  would write its launcher by the new name: ~/bin/{name}")
+            continue
+        printInfo(f"  its launcher by the new name: ~/bin/{name}")
+        cmd_user_launcher(_ap.Namespace(
+            account=e["target"], name=name, app=o.get("run") or e["target"],
+            icon=o.get("icon", ""),
+            no_desktop=str(o.get("desktop", "yes")).lower() == "no",
+            private=str(o.get("private", "no")).lower() == "yes"))
+
+
 def cmd_user_remove_launcher(args):
     """Remove a launcher, its menu entry and icon -- only files these tools
     wrote (a hand-made ~/bin/<name> is never touched)."""
@@ -13582,18 +14397,13 @@ def cmd_user_remove_launcher(args):
     if not home:
         printError("no main user set")
         return 1
+    if getattr(args, "hiding", False):
+        return _remove_hiding_launchers(home, args.run)
+    if not args.name:
+        printError("which launcher?  remove-launcher <name>, or --hiding")
+        return 1
     who = os.path.basename(args.name)
-    files = []
-    lp = os.path.join(home, "bin", who)
-    if os.path.isfile(lp) and _ours_for(lp, "as the application user"):
-        files.append(lp)
-    dp = os.path.join(home, ".local", "share", "applications", who + ".desktop")
-    if os.path.isfile(dp) and _ours_for(dp, "Comment=Runs as the application user "):
-        files.append(dp)
-    idir = os.path.join(home, ".local", "share", "icons", "lfs-apps")
-    if os.path.isdir(idir):
-        files += [os.path.join(idir, f) for f in os.listdir(idir)
-                  if f.startswith(who + ".")]
+    files = _launcher_files(home, who)
     if not files:
         printInfo(f"  {who}: no launcher, menu entry or icon of these tools")
         return 0
@@ -16411,7 +17221,7 @@ def _parse_stack_file(path):
 # always the union of all of them.
 _APP_KEYS = {"name": None, "run": None, "share": "slim", "dir": "yes",
              "desktop": "yes", "launcher": "yes", "groups": "-", "icon": "",
-             "setup": None, "when": None}
+             "setup": None, "when": None, "private": "no"}
 
 
 def _entry_key(e):
@@ -16456,6 +17266,35 @@ def _app_sum(e):
     return hashlib.md5(_app_line(e).encode()).hexdigest()[:12]
 
 
+def _app_launcher_missing(e):
+    """The launcher name an app entry should have put in the desktop user's
+    ~/bin and did not; '' when it is there or none is wanted."""
+    o = e["opts"]
+    if str(o.get("launcher", "yes")).lower() == "no" and \
+            str(o.get("desktop", "yes")).lower() == "no":
+        return ""
+    try:
+        home = _home_of(main_user() or "")
+    except Exception:
+        home = None
+    if not home:
+        return ""
+    name = o.get("name") or e["target"]
+    return "" if os.path.isfile(os.path.join(home, "bin", name)) else name
+
+
+def _app_name_hides(e):
+    """'~/bin/<name> would hide /usr/bin/<name>' when an app entry's launcher
+    is named like a system command it does not run; '' otherwise."""
+    o = e["opts"]
+    if str(o.get("launcher", "yes")).lower() == "no" and \
+            str(o.get("desktop", "yes")).lower() == "no":
+        return ""
+    name = o.get("name") or e["target"]
+    hid = _launcher_hides(name, o.get("run") or e["target"])
+    return "~/bin/%s would hide %s" % (name, hid) if hid else ""
+
+
 def _app_line(e):
     """The app-users.conf line for an `app` entry."""
     o = e["opts"]
@@ -16463,7 +17302,8 @@ def _app_line(e):
     run = o.get("run") or "-"
     return " | ".join([e["target"], o.get("name") or "", run, f("share"),
                        f("dir"), f("desktop"), f("launcher"), f("groups"),
-                       o.get("icon", "")])
+                       o.get("icon", "")]
+                      + (["yes"] if str(o.get("private", "")).lower() == "yes" else []))
 
 
 def _app_entries_all():
@@ -17936,16 +18776,25 @@ def cmd_stack(args):
                 printWarning("  cfg %s is cached as done, but its check fails"
                              " now -- running it again" % e["target"])
         if e["_key"] in donekeys and e["kind"] == "app":
-            # gone, or its line changed: run it again
-            if not _user_exists(_user_prefixed(e["target"])) or \
-                    _cfg_sums(path).get(e["_key"]) != _app_sum(e):
+            # gone, its line changed, or its launcher missing: run it again.
+            # THE LAUNCHER IS THE POINT (1.14.534): vision.stack said
+            # `app tesseract/image_to_text  done`, and ~/bin/image_to_text
+            # was not there -- the account alone was checked.
+            _why = ""
+            if not _user_exists(_user_prefixed(e["target"])):
+                _why = "the account is not there"
+            elif _cfg_sums(path).get(e["_key"]) != _app_sum(e):
+                _why = "its line changed since"
+            elif _app_name_hides(e):
+                _why = "its launcher %s" % _app_name_hides(e)
+                e["_hides_said"] = True
+            elif _app_launcher_missing(e):
+                _why = "its launcher ~/bin/%s is not there" % _app_launcher_missing(e)
+            if _why:
                 donekeys.discard(e["_key"])
                 if not getattr(args, "status", False):
                     printWarning("  app %s is cached as done, but %s -- running it"
-                                 " again" % (e["target"],
-                                             "the account is not there"
-                                             if not _user_exists(_user_prefixed(e["target"]))
-                                             else "its line changed since"))
+                                 " again" % (_app_label(e), _why))
         # A CHECK IS RE-RUN WHEN ITS SCRIPT CHANGES TOO (1.14.508).  net-wifi
         # learned to repair a boot failure; its check was cached as done by
         # the version that only reported it, so the repair never ran and
@@ -17979,6 +18828,11 @@ def cmd_stack(args):
         elif e["kind"] == "app":
             state = "script" if os.path.isfile(os.path.join(stack_dir, "app-users.sh")) \
                 else "MISSING SCRIPT"
+            # SAID BEFORE THE RUN: the launcher will be refused.
+            if _app_name_hides(e) and not e.get("_hides_said") \
+                    and not getattr(args, "status", False):
+                printWarning("  app %s: %s -- give it another name="
+                             % (_app_label(e), _app_name_hides(e)))
         else:
             # ASK THE BOOK.  A dry run that says "book" without looking is a
             # plan half-judged: sway and wlroots sat in a stack as book
@@ -18210,6 +19064,19 @@ def cmd_stack(args):
         os.environ["PM_STACK_FAILED_FILE"] = _kgf.name
     for _pos, (e, state) in enumerate(rows, 1):
         kind, target = e["kind"], e["target"]
+        # CHECKED AGAIN WHERE IT WOULD RUN (1.14.529).  The plan judged
+        # app-users done before shadow-pam ran -- and shadow-pam rewrote
+        # /etc/pam.d/su without app-users' pam_exec line ("services.stack
+        # runs it next"), so the run skipped the step that puts it back.  A
+        # cached cfg/check whose check fails NOW runs, whatever the plan said.
+        if (state == "done (stack cache)" and kind in ("cfg", "check")
+                and e["opts"].get("expect")
+                and subprocess.run(["/bin/bash", "-c", e["opts"]["expect"]],
+                                   stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL).returncode != 0):
+            printWarning("  %s %s: an earlier step of this run undid it -- running"
+                         " it again" % (kind, target))
+            state = "run"
         if state == "done (stack cache)":
             done += 1
             continue
@@ -19239,6 +20106,7 @@ commands, by what you are doing:
     remove <pkg>               uninstall and delete the package user
     pip install <module>       install a Python module as a package user
     dependencies <pkg>         what it needs, in build order
+    deps <pkg> --reverse       who relies on it: by page, by build, at run time
 
   install scripts
     script <phase> <pkg>       run one phase of a package's script
@@ -19274,6 +20142,9 @@ commands, by what you are doing:
     late-deps --rebuild --run  rebuild those, in dependency order
     late-deps <pkg> --why      the edges it used, and which names resolved
     used-by <lib> (needed-by)  what still links against a library
+    links <pkg> (deps-of)      what its files load and what loads them, both
+                               ways (--tree; --down for the other direction)
+    links --all [--up]         the whole system as one tree
     rebuild-needed [--run]     what an update left behind (a gone .so, old
                                python/perl modules); --run rebuilds them
     clean-old [<pkg>] [--run]  old-version files of packages updated without
@@ -19797,6 +20668,9 @@ def _build_parser():
 
     p = sub.add_parser("dependencies", aliases=["deps"], help="recursive deps")
     p.add_argument("packages", nargs="+")
+    p.add_argument("-R", "--reverse", action="store_true",
+                   help="the other way: which installed packages rely on it -- "
+                        "by their page, by their build, or at run time")
     p.add_argument("--tree", action="store_true", help="show blfs dependency tree")
     p.add_argument("--no-recommended", action="store_true",
                    help="required deps only (skip recommended)")
@@ -19917,6 +20791,9 @@ def _build_parser():
                         "(custom or git-based); skips BLFS")
     p.add_argument("--reinstall", action="store_true",
                    help="rebuild even packages that are already up to date")
+    p.add_argument("--no-follow", action="store_true",
+                   help="do not rebuild the packages that still load a library the "
+                        "update renamed (the old library then stays for them)")
     p.add_argument("--downgrade", action="store_true",
                    help="build the book's version of the NAMED packages even where "
                         "the installed one is newer (never done otherwise)")
@@ -20329,10 +21206,17 @@ def _build_parser():
     q.add_argument("--icon", default="", help="URL, simpleicons.org slug, or - for none "
                    "(default: the launcher name as the slug)")
     q.add_argument("--no-desktop", action="store_true", help="no menu entry")
+    q.add_argument("--private", action="store_true",
+                   help="nothing stays: each run gets a fresh home in memory "
+                        "(/dev/shm), removed when the program ends")
     q.set_defaults(func=cmd_user_launcher)
     q = usub.add_parser("remove-launcher", help="remove a launcher, its menu entry and "
                         "icon (only ones these tools wrote)")
-    q.add_argument("name")
+    q.add_argument("name", nargs="?")
+    q.add_argument("--hiding", action="store_true",
+                   help="instead: every launcher of these tools that hides a "
+                        "system command it does not run (~/bin/git running a "
+                        "browser)")
     q.add_argument("--run", action="store_true")
     q.set_defaults(func=cmd_user_remove_launcher)
     q = usub.add_parser("allow", help="add supplementary group(s) to a user "
@@ -20388,6 +21272,24 @@ def _build_parser():
     p.add_argument("name", help="a package name, a soname (libfoo.so.4) or a "
                    "path to a library")
     p.set_defaults(func=cmd_used_by)
+
+    p = sub.add_parser("links", aliases=["deps-of"],
+                       help="what a package's programs and libraries load, and "
+                            "what loads them -- read from the files (DT_NEEDED / "
+                            "SONAME), both directions; no name: the whole system")
+    p.add_argument("name", nargs="?", help="an installed package (none: --all)")
+    p.add_argument("--all", action="store_true",
+                   help="the whole system as one tree: from what nothing loads "
+                        "down to what it rests on")
+    p.add_argument("--tree", action="store_true",
+                   help="follow it: what loads it, what loads that, ...")
+    p.add_argument("--down", action="store_true",
+                   help="with --tree: the other way -- what it loads, and so on")
+    p.add_argument("--up", action="store_true",
+                   help="with --all: from the base libraries up")
+    p.add_argument("--depth", type=int, default=None,
+                   help="tree depth (one package: 3; --all: no limit)")
+    p.set_defaults(func=cmd_links)
 
     p = sub.add_parser("service", help="the SysV services: list them, start/stop "
                        "one, enable/disable it at boot (start does not need "
@@ -20553,6 +21455,11 @@ def _build_parser():
 
 
 def main():
+    # THE PLAN WAS SHOWN AND --run SAID YES (1.14.532).  lfs-helper's
+    # first-install pause ("First check the install file ... Press enter")
+    # is for a script someone wrote and runs by hand; one generated from the
+    # book, under an account named after its page, has nothing to check.
+    os.environ.setdefault("PM_FROM_PACKAGEMANAGER", "1")
     ap = _build_parser()
     args = ap.parse_args()
     restore_wget_verification()

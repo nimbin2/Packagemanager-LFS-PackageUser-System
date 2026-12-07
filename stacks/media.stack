@@ -1,6 +1,6 @@
 # media.stack -- codecs, gstreamer, the WebRTC chain, webkitgtk, mpv, yt-dlp.
-# AI-modified: Claude Opus 5.5 (1.14.516)
-# stack-version: 1.14.524
+# AI-modified: Claude Opus 5.5 (1.14.529)
+# stack-version: 1.14.542
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -215,21 +215,15 @@ git    librice \
        install="cargo cinstall --release --library-type cdylib --prefix=/usr --libdir=/usr/lib -p rice-proto -p rice-io" \
        expect="pkg-config --exists rice-proto && pkg-config --exists rice-io"
 
-# woff2, BEFORE webkitgtk.  The book's webkitgtk page passes
-# `-D USE_WOFF2=OFF` and that is what a plain build gets -- so an icon font
-# served as .woff2, which is most of them, renders as nothing.  The symptom
-# is a blank square where a glyph should be, with no error anywhere.
-#
-# woff2 IS a book page (woff2-1.0.2), so its generated script carries the
-# two fixes the page documents: a `#include <cstdint>` sed for gcc-15 and
-# CMAKE_POLICY_VERSION_MINIMUM=3.5 for cmake 4.  brotli is its required
-# dependency and is already in this tree.
-#
-# Then `[webkitgtk] USE_WOFF2 = ON` in machine.conf, or this changes nothing.
-book   woff2
-
-book   webkitgtk \
-       expect="ldd /usr/lib/libwebkitgtk-6.0.so.4 2>/dev/null | grep -q woff2"
+# WEB FONTS (.woff2) COME FROM FREETYPE, not from woff2 (1.14.529).  The
+# book's webkitgtk page passes -D USE_WOFF2=OFF: "the upstream now prefers
+# to use FreeType (built with its optional dependency Brotli) for the WOFF
+# support instead", and lists woff2 as deprecated.  1.14.203 turned
+# USE_WOFF2 on and built woff2 first; webkitgtk 2.54, rebuilt so, linked no
+# woff2 at all -- and woff2's own update (1.0.2 -> 1.0.3, a new soname)
+# then broke the browser.  wayland.stack builds brotli before FreeType and
+# checks that FreeType took it; that is what makes an icon font render.
+book   webkitgtk
 book   mpv
 # your playlists, each a launcher running as u_mpv (options: top of apps.stack)
 app    mpv      name=orchester    share=display,audio dir=no  run="mpv https://www.youtube.com/playlist?list=PLijBjlV15UVRBj4-1D1AXKDlg2QLdPqk8" icon=mpv

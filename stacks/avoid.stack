@@ -1,6 +1,6 @@
 # avoid.stack -- what no stack on this machine builds, and why.
-# AI-modified: Claude Opus 5.5 (1.14.482)
-# stack-version: 1.14.524
+# AI-modified: Claude Opus 5.5 (1.14.539)
+# stack-version: 1.14.542
 #
 # An `avoid` entry does not build anything: it tells a dependency plan that
 # this machine will not have that package, so the plan stops walking into it
@@ -42,7 +42,7 @@ avoid  okular
 avoid  phonon
 avoid  phonon-backend-vlc
 avoid  vlc
-avoid  cups
+avoid  cups                  # apps.stack NAMES it (Signal links libcups.so.2), which builds it
 avoid  openjdk
 avoid  java
 avoid  apache-ant
@@ -140,7 +140,8 @@ avoid  double-conversion     # qt6
 avoid  mupdf                 # libcupsfilters
 avoid  gs                    # libcupsfilters
 avoid  qpdf                  # libcupsfilters
-avoid  nss                   # poppler
+# nss WAS avoided here (only poppler's optional).  Signal Desktop links
+# libnss3 (apps.stack, 1.14.538): wanted now, built there.
 avoid  boost                 # poppler
 avoid  pdfio                 # libcupsfilters
 avoid  gpgmepp               # poppler

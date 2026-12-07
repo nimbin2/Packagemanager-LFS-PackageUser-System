@@ -305,10 +305,22 @@ module). A tarball follows the newest release on GitHub, NuGet or a plain
 download directory (`url=.../libnftnl-{version}.tar.xz`). A build takes
 the newest once; `update` takes a newer one; the stack file is never edited.
 
-After an update, what was built against the old version: `update --run`
-ends with a check for programs and libraries linked to a library version
-that is gone, and for Python or Perl modules of an older python or perl.
-`packagemanager rebuild-needed` runs it alone; `--run` rebuilds them.
+An update never breaks what links against it. When the new version renames
+a library (woff2 1.0.2 -> 1.0.3), the old one stays while anything loads
+it, the packages that load it are rebuilt in the same run, then the old
+library goes. The dry run says who links each package (`--no-follow`
+skips the rebuilds; the old library then stays).
+
+```
+packagemanager links <pkg>            # what its files load, what loads them
+packagemanager links <pkg> --tree     # and so on, upwards (--down: downwards)
+packagemanager links --all            # the whole system as one tree (--up: from the bottom)
+packagemanager deps <pkg> --reverse   # who relies on it: page, build, run time
+```
+
+Read from the files themselves (SONAME / NEEDED), not from a book.
+`packagemanager rebuild-needed` finds what is still left (a gone library,
+modules of an older python or perl); `--run` rebuilds it.
 
 Built before something it can use: `packagemanager late-deps` lists the
 packages configured before an optional or recommended dependency arrived
@@ -378,6 +390,23 @@ A file you pass to a launcher is copied to `/tmp/open-<account>/` (yours,
 read-only for the account) and the copy is opened:
 `browser-mini Documents/page.html` works. Relative images of a page are not
 copied; put such a page in `~/Shared`. Copies are removed after a day.
+
+Signal: `signal` runs Signal Desktop as `u_signal` (apps.stack). Signal has
+no web version; the step installs Signal's own AppImage, signature checked,
+and it updates itself from there.
+
+Private sessions: `private-big`, `private-mini` (menu or `~/bin`) and
+`private <command>` run as `u_private` in a fresh home in memory, removed
+when the program ends -- no cache, cookies or history. Any `app` line gets
+that with `private=yes`.
+
+A launcher is never named like a system command it does not run (`~/bin`
+comes first in `PATH`): such a name is refused, and an old launcher of that
+name is removed. The git site's launcher is `git-nimbin`, not `git`.
+
+A launcher's output can be piped: `image_to_text | wl-copy` reads a screen
+region you pick (tesseract, as `u_tesseract`, from `vision.stack`) and puts
+the text in your clipboard. Languages: `machine.conf` `[tesseract]`.
 
 Undoing them (take the `app` line out first):
 
@@ -668,6 +697,11 @@ installed rather than generated so it can be edited first. `ESP` and
 `KERNEL_NAME` together decide whether a build replaces the working kernel or
 lands beside it as something to try; the tree of the last kernel known to
 boot is never deleted.
+
+Every run prints the settings file and the ESP it installs to.
+`/etc/pkgusr/kernel.local` (ESP only, read after `kernel.conf`) is written
+when the system is built in a chroot beside another one. Booted by itself,
+remove it; the run says so.
 
 ---
 

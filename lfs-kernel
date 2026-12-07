@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.476)
+# AI-modified: Claude Opus 5.5 (1.14.537)
 # lfs-kernel -- build and install a kernel.
 #
 #   lfs-kernel                 what a build would do (nothing is built)
@@ -239,6 +239,51 @@ case "${1:-}" in
         esac ;;
 esac
 
+# COLOUR AND COLUMNS (1.14.537).  "im still not a fan of the layout of the
+# output! maybe color!"  The colours packagemanager and lfs-helper use:
+# titles blue, names cyan, good green, a warning yellow, a failure red,
+# detail dim -- on a terminal, never with NO_COLOR.  Reports print through
+# these, so every one has the same two columns.
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_T=$'\033[1;34m'; C_N=$'\033[36m'; C_OK=$'\033[32m'; C_W=$'\033[33m'
+    C_E=$'\033[31m';   C_D=$'\033[2m';  C_B=$'\033[1m';  C_0=$'\033[0m'
+else
+    C_T=; C_N=; C_OK=; C_W=; C_E=; C_D=; C_B=; C_0=
+fi
+_title() {   # <text> [dim note]
+    printf '\n%s%s%s%s\n' "$C_T" "$1" "$C_0" "${2:+  $C_D($2)$C_0}"
+}
+_row() {     # <label> <value> [dim note]
+    printf '  %s%-10s%s %s%s\n' "$C_N" "$1" "$C_0" "$2" "${3:+  $C_D($3)$C_0}"
+}
+_more() {    # <value> [dim note] -- the next line of the row above
+    printf '  %-10s %s%s\n' "" "$1" "${2:+  $C_D($2)$C_0}"
+}
+_warn() {    # <line> [more lines] -- yellow, the rest indented under it
+    printf '%s! %s%s\n' "$C_W" "$1" "$C_0"; shift
+    local l; for l in "$@"; do printf '  %s\n' "$l"; done
+}
+_cmd() {     # <command> [what it does]
+    local w=24; [ "${#1}" -lt 24 ] || w=$(( ${#1} + 2 ))
+    printf '    %s%-*s%s%s\n' "$C_OK" "$w" "$1" "$C_0" "${2:+$C_D$2$C_0}"
+}
+_wrapw() {   # <width> <word>... -- the words as lines no wider than width
+    local w="$1"; shift
+    [ "$#" -gt 0 ] || return 0
+    printf '%s\n' "$@" | awk -v w="$w" '
+        { if (l != "" && length(l) + 1 + length($0) > w) { print l; l = "" }
+          l = (l == "") ? $0 : l " " $0 }
+        END { if (l != "") print l }'
+}
+_row_list() {   # <label> <note> <word>... -- a long list, wrapped under its value column
+    local lab="$1" note="$2" first=1 line; shift 2
+    set -f
+    while IFS= read -r line; do
+        if [ "$first" = 1 ]; then _row "$lab" "$line" "$note"; first=0; else _more "$line"; fi
+    done < <(_wrapw 50 "$@")
+    set +f
+}
+
 # The config is INSTALLED, not written on first run: it is a file to edit
 # before building, not a side effect of trying to.  `make install` places it
 # and never overwrites an edited one.
@@ -257,6 +302,7 @@ fi
 # the backup: the restored kernel.conf keeps your config, this file keeps
 # where it goes.
 LOCAL_CONF="${CONF%/*}/kernel.local"
+_ESP_CONF="${ESP:-}"
 [ -r "$LOCAL_CONF" ] && . "$LOCAL_CONF"
 
 # THE LISTS MAY SPAN LINES.  enable writes CONFIG_SET, FIRMWARE_ONLY and
@@ -310,6 +356,32 @@ fi
 : "${PKG:=linux}"; : "${JOBS:=-j$(nproc)}"
 : "${CONFIG_FROM:=running}"; : "${V4L2LOOPBACK:=no}"
 : "${KERNEL_NAME:=vmlinuz}"
+
+# WHICH FILE SAYS WHAT, ON EVERY RUN (1.14.536).  "tell about the config
+# file we use ... and where it is located" -- and kernel.local had set ESP
+# over kernel.conf's without a word ("super irritating").  The ESP line
+# names the file it came from.
+_ESP_FROM="$CONF"
+[ -r "$LOCAL_CONF" ] && grep -qE '^[[:space:]]*ESP=' "$LOCAL_CONF" && _ESP_FROM="$LOCAL_CONF"
+_row settings "$CONF" "version, modules, firmware, ESP"
+if [ "$_ESP_FROM" = "$LOCAL_CONF" ] && [ "${ESP:-}" != "$_ESP_CONF" ]; then
+    _row ESP "${ESP:-?}" "${C_0}${C_W}from $LOCAL_CONF${C_0}${C_D} -- kernel.conf says ${_ESP_CONF:-nothing}"
+else
+    _row ESP "${ESP:-?}" "the rEFInd entry the kernel goes to"
+fi
+# kernel.local IS FOR THE CHROOT: building this system from another one on
+# the same EFI partition.  Booted by itself, kernel.conf alone should say
+# where it boots from -- say so, change nothing (only root reads
+# /proc/1/root; without it nothing is judged).
+if [ -r "$LOCAL_CONF" ] && [ "$_ESP_FROM" = "$LOCAL_CONF" ]; then
+    _lr="$(stat -c %d:%i /proc/1/root/. 2>/dev/null || true)"
+    if [ -n "$_lr" ] && [ "$_lr" = "$(stat -c %d:%i / 2>/dev/null)" ]; then
+        _warn "$LOCAL_CONF was for building this system from another one" \
+              "(in the chroot).  It boots by itself now; if kernel.conf's ESP is right:"
+        _cmd "rm $LOCAL_CONF"
+    fi
+    unset _lr
+fi
 
 # --------------------------------------------------------------------------
 # which version?
@@ -375,14 +447,16 @@ elif [ "${_FWONLY:-0}" = 1 ] && [ "$VERSION" = latest ]; then
 elif [ "$VERSION" = latest ]; then
     VERSION="$(_latest_stable)"
     if [ -n "$VERSION" ]; then
-        echo "# newest stable on kernel.org: $VERSION"
+        _VER_WHY="newest stable on kernel.org"
     else
-        echo "# cannot ask kernel.org: $(_no_https_why)"
+        _warn "cannot ask kernel.org: $(_no_https_why)"
         VERSION="$(_sources_kernel)"
         [ -n "$VERSION" ] || { echo "!! and no linux-*.tar.* in /sources either -- set VERSION in $CONF"; exit 1; }
-        echo "# using the book's kernel from /sources: $VERSION"
+        _VER_WHY="the book's, from /sources"
     fi
 fi
+[ -n "${_VER_WHY:-}" ] || _VER_WHY="${_CLI_VERSION:+given here}"
+: "${_VER_WHY:=VERSION= in kernel.conf}"
 
 # THE KERNEL IS A PACKAGE.  Its sources belong in its own account's home,
 # next to every other package's, so `packagemanager verify`, pkg.lst and
@@ -521,8 +595,67 @@ _conf_backup() {
     cp -p "$CONF" "$_CONF_BAK" || { echo "!! could not back up $CONF"; _CONF_BAK=""; return 1; }
 }
 
-_conf_set_var() {   # <KEY> <value>
-    local key="$1" val="$2" bak tmp line _w _n=0
+# WHAT A WRITE CHANGED, IN WORDS (1.14.536).  It printed the whole new value
+# -- FIRMWARE_BUILTIN as one 200-column line for one pattern taken out:
+# "that output is hard to read".  Now: SYM y -> m, + new, - gone.
+_conf_file_val() {   # <KEY> -- its value in kernel.conf now, as one line
+    bash -c '. "$1" >/dev/null 2>&1; set -f; eval "echo \${$2:-}"' _ "$CONF" "$1" 2>/dev/null
+}
+_words_diff() {   # <old> <new> -- one change per line
+    awk -v o="$1" -v n="$2" '
+        function load(s, V, H, K,   a, c, i, k, v) {
+            c = split(s, a, /[ \t\n]+/)
+            for (i = 1; i <= c; i++) {
+                if (a[i] == "") continue
+                k = a[i]; v = ""
+                if (index(k, "=")) { v = substr(k, index(k, "=") + 1); k = substr(k, 1, index(k, "=") - 1) }
+                if (!(k in H)) K[++K[0]] = k
+                V[k] = v; H[k] = a[i]
+            }
+        }
+        BEGIN {
+            OK[0] = 0; NK[0] = 0
+            load(o, OV, OH, OK); load(n, NV, NH, NK)
+            if (OK[0] == 1 && NK[0] == 1 && !index(OH[OK[1]], "=") && !index(NH[NK[1]], "=")) {
+                if (OH[OK[1]] != NH[NK[1]]) print OH[OK[1]] " -> " NH[NK[1]]
+                exit
+            }
+            for (i = 1; i <= NK[0]; i++) {
+                k = NK[i]
+                if (!(k in OH)) print "+ " NH[k]
+                else if (OH[k] != NH[k]) print k " " OV[k] " -> " NV[k]
+            }
+            for (i = 1; i <= OK[0]; i++) if (!(OK[i] in NH)) print "- " OH[OK[i]]
+        }'
+}
+_conf_said() {   # <KEY> <old> <new> [note]
+    [ -n "${_CONF_BAK_SAID:-}" ] || {
+        _title "kernel.conf changed" "the old one: $(basename "$_CONF_BAK")"; _CONF_BAK_SAID=1; }
+    printf '  %s%s%s\n' "$C_N" "$1" "$C_0"
+    if [ "$3" = "-removed-" ]; then
+        printf '      %sremoved%s\n' "$C_E" "$C_0"
+    else
+        # wrapped on what is seen; + green, - red, a change yellow
+        _words_diff "$2" "$3" | awk -v g="$C_OK" -v r="$C_E" -v y="$C_W" -v o="$C_0" '
+            { w = $0; c = (w ~ /^\+ /) ? g : (w ~ /^- /) ? r : y
+              if (n && len + 3 + length(w) > 66) { print "      " l; l = ""; len = 0; n = 0 }
+              l = (n ? l "   " : "") c w o; len += (n ? 3 : 0) + length(w); n++ }
+            END { if (n) print "      " l }'
+    fi
+    [ -z "${4:-}" ] || printf '      %s%s%s\n' "$C_D" "$4" "$C_0"
+}
+
+_conf_set_var() {   # <KEY> <value> [note]
+    local key="$1" val="$2" bak tmp line _w _n=0 old
+    old="$(_conf_file_val "$key")"
+    # nothing to change: no write, no backup, no line.  The same entries in
+    # another order are the same (`config set TUN=m` with TUN=m there).
+    if grep -qE "^[[:space:]]*$key=" "$CONF" \
+       && { [ "$old" = "$(set -f; echo $val)" ] \
+            || { [ -z "$(_words_diff "$old" "$(set -f; echo $val)")" ] \
+                 && [ "$(set -f; set -- $old; echo $#)" = "$(set -f; set -- $val; echo $#)" ]; }; }; then
+        return 0
+    fi
     _conf_backup || return 1; bak="$_CONF_BAK"
     # up to four entries stay on one line; more get one line each, so a
     # machine's twenty symbols read as a list, not a 600-column line.
@@ -554,8 +687,7 @@ _conf_set_var() {   # <KEY> <value>
     else
         printf '\n%s\n' "$line" >> "$CONF"
     fi
-    [ -n "${_CONF_BAK_SAID:-}" ] || { echo "# $CONF (backup: $(basename "$bak"))"; _CONF_BAK_SAID=1; }
-    echo "#   $key=\"$(set -f; echo $val)\""
+    _conf_said "$key" "$old" "$(set -f; echo $val)" "${3:-}"
 }
 
 # A NAME FOR THIS SYSTEM'S DIRECTORY ON THE ESP: one plain word, and not a
@@ -622,8 +754,21 @@ _conf_del_var() {   # <KEY> -- the assignment goes, multi-line value and all
             next }
         { print }' "$CONF" > "$tmp" && cat "$tmp" > "$CONF"
     rm -f "$tmp"
-    [ -n "${_CONF_BAK_SAID:-}" ] || { echo "# $CONF (backup: $(basename "$bak"))"; _CONF_BAK_SAID=1; }
-    echo "#   $key removed"
+    _conf_said "$key" "" "-removed-"
+}
+
+# THE END OF enable / disable / config set: what to run next
+_conf_next() {   # [name]
+    [ -n "${_CONF_BAK_SAID:-}" ] \
+        || printf '\n%skernel.conf already says so%s -- nothing changed\n' "$C_OK" "$C_0"
+    _title "Nothing is built yet"
+    _cmd "lfs-kernel" "what a build would do"
+    _cmd "lfs-kernel --run" "build it, install it to $ESP"
+    if [ -n "${1:-}" ]; then
+        printf '  after the reboot:\n'
+        _cmd "lfs-kernel modules $1" "loaded? built?"
+        _cmd "lfs-kernel firmware --missing"
+    fi
 }
 
 # the group variable of a table row: amdgpu-strix -> CONFIG_SET_AMDGPU_STRIX
@@ -881,12 +1026,9 @@ if [ "${_CFGCMD:-0}" = 1 ]; then
         fi
         _new="$(printf '%s' "$_new" | sed 's/^ *//')"
         _conf_set_var CONFIG_SET "$_new" || exit 1
-        echo
-        echo "# nothing is built yet.  Apply it:"
-        echo "#     lfs-kernel                 # rebuild and install"
-        echo "#   Each entry is read back from the final .config: one the"
-        echo "#   kernel refuses (missing dependency, no such symbol) is"
-        echo "#   named and stops the build."
+        _conf_next
+        printf '  %seach entry is read back from the final .config: one the kernel\n' "$C_D"
+        printf '  refuses (a missing dependency, no such symbol) stops the build%s\n' "$C_0"
         exit 0 ;;
     *)  echo "!! lfs-kernel config: show | list | diff | search | set | unset"
         echo "                      | save [--good] | from <source>"
@@ -931,12 +1073,24 @@ nftables|NETFILTER=y NETFILTER_ADVANCED=y NF_CONNTRACK=m NF_TABLES=m NF_TABLES_I
 amdgpu-strix|DRM=y DRM_AMDGPU=y DRM_AMD_DC=y HSA_AMD=y|amdgpu|AMD Radeon 840M-890M (Ryzen AI 300: Strix/Krackan Point, RDNA 3.5), BUILT IN -- its firmware goes into the image|amdgpu/gc_11_5_* amdgpu/psp_14_0_[0-5]_* amdgpu/sdma_6_1_* amdgpu/vcn_4_0_[56]* amdgpu/dcn_3_5* amdgpu/vpe_6_1_*
 amd-npu|DRM_ACCEL=y DRM_ACCEL_AMDXDNA=m|amdnpu|AMD Ryzen AI NPU (XDNA2), a module; useful with a userspace runtime (XRT)
 mt7925|CFG80211=y MAC80211=y RFKILL=y WLAN_VENDOR_MEDIATEK=y MT7925E=y|mediatek/mt7925|MediaTek MT7925 Wi-Fi 7, BUILT IN (firmware and regulatory.db in the image)|mediatek/mt7925/WIFI_* regulatory.db regulatory.db.p7s
-bluetooth-mtk|RFKILL=y BT=y BT_HCIBTUSB=y BT_HCIBTUSB_MTK=y BT_RFCOMM=y BT_BNEP=y|mediatek/mt7925|MediaTek Bluetooth (the MT7925 combo card), BUILT IN|mediatek/mt7925/BT_*
+bluetooth-mtk|RFKILL=y BT=m BT_HCIBTUSB=m BT_HCIBTUSB_MTK=y BT_RFCOMM=m BT_BNEP=m|mediatek/mt7925|MediaTek Bluetooth (MT7925), as modules: modprobe btusb
 amd-audio|SOUND=y SND=y SND_HDA_INTEL=y SND_HDA_CODEC_REALTEK=y SND_HDA_CODEC_HDMI=y|-|speakers, headphone jack and HDMI/DP audio (Realtek HDA codec), BUILT IN
 amd-mic|SND_SOC_AMD_ACP_COMMON=m SND_SOC_AMD_ACP_PCI=m SND_AMD_ASOC_ACP70=m SND_SOC_AMD_LEGACY_MACH=m SND_AMD_ACP_CONFIG=y SND_SOC_AMD_ACP63_TOPLEVEL=m SND_SOC_AMD_PS=m SND_SOC_AMD_PS_MACH=m|-|the internal digital microphones (AMD ACP 6.3/7.0/7.1), MODULES -- load/unload to switch the mic
 amd-laptop|NR_CPUS=64 I2C=y HID=y HWMON=y SUSPEND=y ACPI_BUTTON=y ACPI_BATTERY=y THINKPAD_ACPI=y ACPI_VIDEO=y BACKLIGHT_CLASS_DEVICE=y RFKILL=y AMD_PMC=y AMD_SFH_HID=y SENSORS_K10TEMP=y X86_AMD_PSTATE=y AMD_IOMMU=y PINCTRL_AMD=y I2C_DESIGNWARE_PLATFORM=y I2C_PIIX4=y I2C_HID=y I2C_HID_ACPI=y HID_MULTITOUCH=y USB4=y TYPEC=y USB_ROLE_SWITCH=y TYPEC_UCSI=y UCSI_ACPI=y TCG_TPM=y TCG_CRB=y BLK_SED_OPAL=y|amd-ucode|Ryzen AI laptop platform, BUILT IN: up to 64 CPU threads, suspend + lid button, s2idle (PMC), sensors, touchpad (I2C HID), USB4/Type-C, TPM, Opal SSD, ThinkPad keys/battery/fan, CPU microcode in the image|amd-ucode/microcode_amd_fam1a*
-thinkpad-p14s-gen6-amd|@amdgpu-strix @amd-npu @mt7925 @bluetooth-mtk @amd-audio @amd-mic @amd-laptop @v4l2-usb @nvme|-|ThinkPad P14s Gen 6 AMD, Ryzen AI 9 HX PRO 370: drivers built in; camera and microphone as modules
+thinkpad-p14s-gen6-amd|@amdgpu-strix @amd-npu @mt7925 @bluetooth-mtk @amd-audio @amd-mic @amd-laptop @v4l2-usb @nvme|-|ThinkPad P14s Gen 6 AMD, Ryzen AI 9 HX PRO 370: drivers built in; Bluetooth, camera and microphone as modules
 '
+
+# BUILT-IN FIRMWARE A ROW NO LONGER CARRIES (1.14.535).  bluetooth-mtk was
+# built in, its blobs in the image; it is modules now, and they load from
+# /lib/firmware.  An older `enable` wrote the patterns into FIRMWARE_BUILTIN:
+# `enable` and `disable` of the row take them out again.
+_KDEV_FW_RETIRED='
+bluetooth-mtk|mediatek/mt7925/BT_*
+'
+
+_kdev_fw_retired() {   # <name> -- the patterns it used to build in
+    printf '%s\n' "$_KDEV_FW_RETIRED" | awk -F'|' -v n="$1" 'NF && $1 == n {print $2; exit}'
+}
 
 _kdev_line() {   # <name> -- the table line, or empty
     printf '%s\n' "$_KDEV_TABLE" | awk -F'|' -v n="$1" 'NF && $1 == n {print; exit}'
@@ -1094,6 +1248,7 @@ if [ "${_DISABLE:-0}" = 1 ]; then
     _args=("${_ENARGS[@]}")
     [ "${#_args[@]}" -gt 0 ] || { echo "!! lfs-kernel disable <name>   (names: lfs-kernel enable --list)"; exit 1; }
     _exp=()
+    echo
     for _a in "${_args[@]}"; do
         _row="$(_kdev_line "$_a")"
         [ -n "$_row" ] || { echo "!! '$_a' is not a name in the table (lfs-kernel enable --list)"; exit 1; }
@@ -1106,8 +1261,8 @@ if [ "${_DISABLE:-0}" = 1 ]; then
     for _a in "${_exp[@]}"; do
         _row="$(_kdev_line "$_a")"
         _dsyms="$_dsyms $(printf '%s' "$_row" | cut -d'|' -f2)"
-        _dfwb="$_dfwb $(printf '%s' "$_row" | cut -d'|' -f5)"
-        echo "# $_a: out"
+        _dfwb="$_dfwb $(printf '%s' "$_row" | cut -d'|' -f5) $(_kdev_fw_retired "$_a")"
+        printf '  %s%-20s%s %sout%s\n' "$C_N" "$_a" "$C_0" "$C_E" "$C_0"
     done
     # its group goes; a symbol another group still names stays (RFKILL for
     # Bluetooth when Wi-Fi is disabled)
@@ -1138,9 +1293,8 @@ if [ "${_DISABLE:-0}" = 1 ]; then
     set +f
     _newb="${_newb# }"
     [ "$_newb" = "${FIRMWARE_BUILTIN:-}" ] || _conf_set_var FIRMWARE_BUILTIN "$_newb" || exit 1
-    echo
-    echo "# nothing is built yet.  Apply it:  lfs-kernel --run"
-    echo "# (or take the whole file back: the kernel.conf.bak-* beside it)"
+    _conf_next
+    printf '  %sthe whole file back: the kernel.conf.bak-* beside it%s\n' "$C_D" "$C_0"
     exit 0
 fi
 
@@ -1154,10 +1308,11 @@ if [ "${_ENABLE:-0}" = 1 ]; then
     # for those rows: `enable thinkpad-p14s-gen6-amd` enables the GPU, NPU,
     # Wi-Fi, Bluetooth, audio, platform and camera rows in one go.
     _exp=()
+    echo
     for _a in "${_args[@]}"; do
         _row="$(_kdev_line "$_a")"
         case "$(printf '%s' "$_row" | cut -d'|' -f2)" in
-            @*) echo "# $_a: $(printf '%s' "$_row" | cut -d'|' -f4)"
+            @*) printf '%s%s%s   %s\n' "$C_B" "$_a" "$C_0" "$(printf '%s' "$_row" | cut -d'|' -f4)"
                 for _m in $(printf '%s' "$_row" | cut -d'|' -f2); do _exp+=("${_m#@}"); done ;;
             *)  _exp+=("$_a") ;;
         esac
@@ -1172,7 +1327,7 @@ if [ "${_ENABLE:-0}" = 1 ]; then
             _f="$(printf '%s' "$_row" | cut -d'|' -f3)"
             [ "$_f" = "-" ] || _fw="$_fw $_f"
             _fwb="$_fwb $(printf '%s' "$_row" | cut -d'|' -f5)"
-            echo "# $_a: $(printf '%s' "$_row" | cut -d'|' -f4)"
+            printf '  %s%-20s%s %s\n' "$C_N" "$_a" "$C_0" "$(printf '%s' "$_row" | cut -d'|' -f4)"
             continue
         fi
         # not a name in the table: take it as a symbol, and ask the tree
@@ -1183,9 +1338,9 @@ if [ "${_ENABLE:-0}" = 1 ]; then
         _sym="$(printf '%s' "${_a#CONFIG_}" | tr '[:lower:]' '[:upper:]')"
         case "$(_ksym_type "$_sym")" in
             tristate) _syms="$_syms $_sym=m"
-                      echo "# $_sym: a tristate symbol -- set to m (a module)" ;;
+                      printf '  %-20s %s\n' "$_sym" "tristate: m (a module)" ;;
             bool)     _syms="$_syms $_sym=y"
-                      echo "# $_sym: a bool symbol -- set to y (built in)" ;;
+                      printf '  %-20s %s\n' "$_sym" "bool: y (built in)" ;;
             "")       _unknown="$_unknown $_a" ;;
             *)        _syms="$_syms $_sym=y" ;;
         esac
@@ -1229,6 +1384,25 @@ if [ "${_ENABLE:-0}" = 1 ]; then
                 || _conf_set_var FIRMWARE_ONLY "$_fwnew"
         fi
     fi
+    # what a row no longer builds in leaves the image
+    _fwr=""
+    for _a in $_rows; do _fwr="$_fwr $(_kdev_fw_retired "$_a")"; done
+    if [ -n "${_fwr// /}" ] && [ -n "${FIRMWARE_BUILTIN:-}" ]; then
+        set -f
+        _keepb=""
+        for _w in $FIRMWARE_BUILTIN; do
+            case " $_fwr " in
+                *" $_w "*) ;;
+                *) _keepb="$_keepb $_w" ;;
+            esac
+        done
+        set +f
+        _keepb="${_keepb# }"
+        if [ "$_keepb" != "$FIRMWARE_BUILTIN" ]; then
+            _conf_set_var FIRMWARE_BUILTIN "$_keepb" "out of the image: the driver is a module now" || exit 1
+            FIRMWARE_BUILTIN="$_keepb"
+        fi
+    fi
     # the files a BUILT-IN driver needs inside the image
     _fwb="$(printf '%s' "$_fwb" | xargs -n1 2>/dev/null | awk 'NF && !s[$0]++' | tr '\n' ' ')"
     if [ -n "${_fwb// /}" ]; then
@@ -1240,12 +1414,7 @@ if [ "${_ENABLE:-0}" = 1 ]; then
         [ "$_fwbnew" = "${FIRMWARE_BUILTIN:-}" ] \
             || _conf_set_var FIRMWARE_BUILTIN "$_fwbnew"
     fi
-    echo
-    echo "# nothing is built yet.  Apply it:"
-    echo "#     lfs-kernel                 # rebuild, install, and the firmware"
-    echo "#   then, after the reboot:"
-    echo "#     lfs-kernel modules ${_args[0]}"
-    echo "#     lfs-kernel firmware --missing"
+    _conf_next "${_args[0]}"
     exit 0
 fi
 
@@ -2602,45 +2771,76 @@ if [ "${_FWONLY:-0}" = 1 ]; then
     esac
 fi
 
-echo "# kernel $VERSION -> $ESP   (tree $tree, $JOBS)"
-
 # ---- the plan, when --run was not given ----------------------------------
+# One row per thing, the symbols by group and wrapped (they were one line
+# of 2000 columns), the commands to go on at the end.
 if [ "${_RUN:-0}" != 1 ]; then
-    echo
-    echo "### what a build would do  (nothing has been built)"
-    echo "    version       $VERSION"
+    _title "What a build would do" "nothing is built yet"
+    _row version "$VERSION" "$_VER_WHY"
     if [ -d "$tree" ]; then
         _bz="$tree/arch/x86/boot/bzImage"
         if [ -f "$tree/.config" ] && [ -f "$_bz" ] && [ "$_bz" -nt "$tree/.config" ]; then
-            echo "    tree          $tree (already built -- make would do little)"
+            _row tree "$tree" "already built -- make would do little"
         elif [ -f "$tree/.config" ]; then
-            echo "    tree          $tree (a build was started; make CONTINUES)"
+            _row tree "$tree" "a build was started; make continues it"
         else
-            echo "    tree          $tree (unpacked, not configured)"
+            _row tree "$tree" "unpacked, not configured"
         fi
     else
-        echo "    tree          $tree -- would be fetched and unpacked"
+        _row tree "$tree" "fetched and unpacked first"
     fi
-    echo "    config from   $CONFIG_FROM, refreshed with ${CONFIG_REFRESH:-olddefconfig}"
-    [ -n "${CONFIG_SET:-}" ] && echo "    then set      $CONFIG_SET"
-    echo "    installs      $ESP/$KERNEL_NAME (previous kept as ${KERNEL_NAME}_old)"
-    echo "                  /lib/modules/$VERSION, and the config beside the image"
+    _row config "from $CONFIG_FROM" "then make ${CONFIG_REFRESH:-olddefconfig}"
+    # the symbols as kernel.conf groups them: yours, then one per name
+    _sg=""; [ -n "${_CS_BASE:-}" ] && _sg="CONFIG_SET"
+    _sg="$_sg $_CS_GROUPS"
+    _first=1
+    set -f
+    for _g in $_sg; do
+        if [ "$_g" = CONFIG_SET ]; then _gv="$_CS_BASE"; _gn="yours"
+        else _gv="$(echo ${!_g:-})"
+             _gn="$(printf '%s' "${_g#CONFIG_SET_}" | tr 'A-Z_' 'a-z-')"; fi
+        [ -n "$_gv" ] || continue
+        _l1=1
+        while IFS= read -r _line; do
+            if [ "$_l1" = 1 ]; then
+                printf '  %s%-10s%s %s%-14s%s %s\n' "$C_N" "$([ "$_first" = 1 ] && echo symbols)" "$C_0" \
+                       "$C_D" "$_gn" "$C_0" "$_line"
+                _l1=0; _first=0
+            else
+                printf '  %-10s %-14s %s\n' "" "" "$_line"
+            fi
+        done < <(_wrapw 50 $_gv)
+    done
+    set +f
+    [ "$_first" = 1 ] && _row symbols "none set" "the config as it comes"
+    _row installs "$ESP/$KERNEL_NAME" "the old one kept as ${KERNEL_NAME}_old"
+    _more "/lib/modules/$VERSION" "and the config beside the image"
     case "${FIRMWARE_FROM:-none}" in
-        none) echo "    firmware      not touched (FIRMWARE_FROM=none)" ;;
-        *)    echo "    firmware      ${FIRMWARE_FROM}: ${FIRMWARE_ONLY:-everything}" ;;
+        none) _row firmware "not touched" "FIRMWARE_FROM=none" ;;
+        *)    set -f
+              if [ -n "${FIRMWARE_ONLY:-}" ]; then
+                  _row_list firmware "from $FIRMWARE_FROM" $FIRMWARE_ONLY
+              else
+                  _row firmware "everything" "from $FIRMWARE_FROM"
+              fi
+              set +f ;;
     esac
     [ "${HEADERS:-no}" = yes ] \
-        && echo "    headers       /usr/include, as ${HEADERS_PKG:-linux-headers}"
+        && _row headers "/usr/include" "as ${HEADERS_PKG:-linux-headers}"
     case "${V4L2LOOPBACK:-no}" in yes|1|true)
-        echo "    also          v4l2loopback, built against this tree" ;;
+        _row also "v4l2loopback" "built against this tree" ;;
     esac
     echo
-    echo "    This is an hour of compiling on most machines, and it REPLACES"
-    echo "    what $ESP/$KERNEL_NAME boots."
-    echo "    Go ahead:   lfs-kernel${_CLI_VERSION:+ $_CLI_VERSION} --run"
-    echo "    Where we are: lfs-kernel status"
+    printf '  About an hour of compiling.  It %sREPLACES%s what %s boots.\n' \
+           "$C_W$C_B" "$C_0" "$ESP/$KERNEL_NAME"
+    _cmd "lfs-kernel --run" "build and install it"
+    _cmd "lfs-kernel status" "how far the last build got"
     exit 0
 fi
+
+_title "Building linux $VERSION" "$_VER_WHY"
+_row tree "$tree" "$JOBS"
+_row installs "$ESP/$KERNEL_NAME"
 
 # --------------------------------------------------------------------------
 # THE COMMANDS.  Everything above chooses the version and checks the paths;

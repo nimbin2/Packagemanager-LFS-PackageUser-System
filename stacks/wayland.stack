@@ -1,6 +1,6 @@
 # wayland.stack -- the base a Wayland desktop stands on, whichever compositor.
-# AI-modified: Claude Opus 5.5 (1.14.490)
-# stack-version: 1.14.524
+# AI-modified: Claude Opus 5.5 (1.14.529)
+# stack-version: 1.14.542
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -112,9 +112,17 @@ book   glslang
 # configure, and the book's libass page does not list it -- so no dependency
 # order can place it.  What CAN place it is entry order: anything an earlier
 # entry installed is simply there.
+#
+# brotli BEFORE FreeType: with it, FreeType reads .woff2 fonts itself, and
+# that is how webkitgtk shows web fonts now (USE_WOFF2 stays OFF, as the
+# book has it).  FreeType comes in with harfbuzz's plan; built before brotli
+# it works and renders every icon font as a blank square.
+book   brotli
 book   harfbuzz        # text shaping: freetype recommends it,
 book   graphite2       #   and webkit/pango need both
 book   fontconfig
+book   freetype2 \
+       expect="ldd /usr/lib/libfreetype.so.6 2>/dev/null | grep -q libbrotlidec"
 
 # LIBGLVND, BEFORE MESA -- because machine.conf builds Mesa with
 # glvnd=enabled, and Mesa's configure needs it there.

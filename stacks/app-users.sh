@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.501)
+# AI-modified: Claude Opus 5.5 (1.14.536)
 # app-users.sh -- create the application accounts the stacks declare.
 #
 # THE STACKS ARE THE ONE PLACE (1.14.501).  Every account is an `app` line
@@ -124,7 +124,7 @@ echo
 
 # ---- 1. the accounts, then their launchers ---------------------------------
 # ONE ACCOUNT, SEVERAL LAUNCHERS.  A line is
-#     account | name | app | share | dir | desktop | launcher | groups | icon
+#     account | name | app | share | dir | desktop | launcher | groups | icon | private
 # so browser-mini, browser-big, google and duckduckgo can all run as
 # u_browser.  `name` empty means the account's own name.  The account gets
 # the union of the `share` lists of its lines, a shared directory
@@ -135,7 +135,7 @@ echo
 trim() { printf '%s' "${1:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
 declare -A A_SHARE A_DIR A_GROUPS
 accounts=""
-L_ACCT=(); L_NAME=(); L_APP=(); L_DESK=(); L_LAUNCH=(); L_ICON=()
+L_ACCT=(); L_NAME=(); L_APP=(); L_DESK=(); L_LAUNCH=(); L_ICON=(); L_PRIV=()
 format=new
 S_ACCT=(); S_CMD=()
 while IFS= read -r raw || [ -n "$raw" ]; do
@@ -157,7 +157,7 @@ while IFS= read -r raw || [ -n "$raw" ]; do
             continue ;;
         @*) warn "line '$raw': unknown directive -- skipped"; continue ;;
     esac
-    IFS='|' read -r f1 f2 f3 f4 f5 f6 f7 f8 f9 <<< "$raw"
+    IFS='|' read -r f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 <<< "$raw"
     f1="$(trim "$f1")"
     # the header tells the format
     case "$f1" in
@@ -167,11 +167,11 @@ while IFS= read -r raw || [ -n "$raw" ]; do
     if [ "$format" = old ]; then
         acct="$f1"; lname="$f1"; app="$(trim "$f2")"; share="$(trim "$f3")"
         dir="$(trim "$f4")"; desktop="$(trim "$f5")"; launcher="$(trim "$f6")"
-        groups="$(trim "$f7")"; icon=""
+        groups="$(trim "$f7")"; icon=""; priv=no
     else
         acct="$f1"; lname="$(trim "$f2")"; app="$(trim "$f3")"; share="$(trim "$f4")"
         dir="$(trim "$f5")"; desktop="$(trim "$f6")"; launcher="$(trim "$f7")"
-        groups="$(trim "$f8")"; icon="$(trim "$f9")"
+        groups="$(trim "$f8")"; icon="$(trim "$f9")"; priv="$(trim "$f10")"
     fi
     case "$acct" in *[!a-z0-9_-]*|"") warn "line '$raw': account '$acct' is not a plain name -- skipped"; continue ;; esac
     [ -z "$ONLY" ] || [ "$acct" = "$ONLY" ] || continue
@@ -207,6 +207,8 @@ while IFS= read -r raw || [ -n "$raw" ]; do
     case "$app" in -|"") continue ;; esac
     L_ACCT+=("$acct"); L_NAME+=("$lname"); L_APP+=("$app")
     L_DESK+=("$desktop"); L_LAUNCH+=("$launcher"); L_ICON+=("$icon")
+    # private=yes: every run in a fresh home in memory, nothing stays
+    L_PRIV+=("${priv:-no}")
 done < <(cat "$CONF"; [ -z "$STACK_LINES" ] || printf '\naccount | name\n%s\n' "$STACK_LINES")
 
 names=""
@@ -239,9 +241,13 @@ for i in "${!L_NAME[@]}"; do
     set -- user launcher "$acct" "${L_NAME[$i]}" --app "${L_APP[$i]}"
     [ "${L_DESK[$i]}" = yes ] || set -- "$@" --no-desktop
     [ -n "${L_ICON[$i]}" ] && set -- "$@" --icon "${L_ICON[$i]}"
+    [ "${L_PRIV[$i]:-no}" = yes ] && set -- "$@" --private
     note "${L_NAME[$i]} (as $PREFIX$acct)"
     $PM "$@" || warn "${L_NAME[$i]}: launcher failed"
 done
+# A LAUNCHER LEFT IN FRONT OF A SYSTEM COMMAND goes: a line renamed from
+# git to git-nimbin left ~/bin/git, and `git` kept opening a browser.
+$PM user remove-launcher --hiding --run || warn "could not check ~/bin for launchers hiding a command"
 echo
 
 # NO ACCOUNT YET IS NO ERROR: on a new machine this step can come before

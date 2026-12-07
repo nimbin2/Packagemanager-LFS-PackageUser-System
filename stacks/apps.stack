@@ -1,6 +1,7 @@
 # apps.stack -- desktop applications: a document viewer, an image viewer, a
-# partition editor, an office suite and a mail client.
-# stack-version: 1.14.524
+# partition editor, an office suite, a mail client and Signal.
+# stack-version: 1.14.542
+# AI-modified: Claude Opus 5.5 (1.14.539)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -42,6 +43,8 @@ include avoid
 #              has a #); - for the program's own
 #   setup=     a command, script or URL run ONCE as the account (again when
 #              the line changes)
+#   private=   yes: nothing stays -- each run a fresh home in memory, gone
+#              when the program ends (sway.stack: private-big, private)
 #
 # Removing one: take the line out, then
 #   packagemanager user remove-launcher <name> --run     one launcher
@@ -229,3 +232,28 @@ tar    claws-mail \
 # Moving mail over from an old ~/.claws-mail: copy it into the account's
 # home (getent passwd u_claws-mail) and chown -R u_claws-mail: the copy.
 app    claws-mail                 share=display       dir=yes run=claws-mail icon=-
+
+# SIGNAL (1.14.538).  "i somehow need a shared user for the signal web":
+# there is no Signal web.  Signal Desktop, as signal.org ships it for every
+# distribution -- the AppImage, signed by Signal (signal-appimage.sh checks
+# the signature against the fingerprint signal.org names before anything
+# is installed) -- in u_signal's home, where Signal's own updater keeps it
+# current.  An Electron program: it brings its own Chromium, and links
+# gtk3, nss and alsa-lib from here (the step names anything else missing).
+#   share=display,audio,camera   windows, sound and mic, the camera for calls
+#   dir=yes                      /home/Shared/Signal -- attachments in and out
+# No FUSE 2 on this machine, so it unpacks itself at each start
+# (APPIMAGE_EXTRACT_AND_RUN=1) and cleans up when it quits.  Link it to the
+# phone at the first start (QR code).
+# CUPS FOR ITS LIBRARY ONLY (1.14.539).  The first run said
+#     libcups.so.2                 book: cups
+# -- Electron links it.  avoid.stack keeps `avoid cups` so no other plan
+# walks into it; naming it here builds it.  The print server never starts:
+# blfs skips the page's `make install-cups` (a blfs-bootscripts target) and
+# bootscripts.conf has no cups line.
+book   gnupg2
+book   nss
+book   cups
+app    signal   share=display,audio,camera dir=yes run="env APPIMAGE_EXTRACT_AND_RUN=1 ~/signal/signal-desktop.AppImage --ozone-platform=wayland" icon=-
+cfg    signal-appimage \
+       expect='bash "${PM_STACK_DIR:-/etc/pkgusr/stacks}/signal-appimage.sh" --check'
