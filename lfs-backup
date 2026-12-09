@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.512)
+# AI-modified: Claude Opus 5.5 (1.14.545)
 # lfs-backup -- back up the configuration files you changed, and put them on
 # another system without overwriting anything there.
 #
@@ -98,7 +98,7 @@
 # accounts' logins): created 0600, root.
 set -u
 
-VERSION="1.3.13"
+VERSION="1.3.14"
 PROG="lfs-backup"
 CONF="${LFS_BACKUP_CONF:-/etc/pkgusr/backup.conf}"
 # ROOT: the tree to read from (create) and write to (restore).  / on a
@@ -961,7 +961,7 @@ do_restore() {
                 *)         say "    $un: ${verb}created ${app_made[$k]:-0}, identical $(( ${app_files[$k]} - ${app_made[$k]:-0} ))" ;;
             esac
         done
-        [ "$nwait" -gt 0 ] && say "    the accounts come from the stacks (packagemanager stack services --only app-users --run);" \
+        [ "$nwait" -gt 0 ] && say "    the accounts come from the stacks (packagemanager stack base --only app-users --run);" \
                               && say "    one renamed since: --account old=new (bard=gemini)"
         [ "$nused" -gt 0 ] && say "    to take the backup's: close the program, move its directory away (mv DIR DIR.old)," \
                               && say "    then restore again"

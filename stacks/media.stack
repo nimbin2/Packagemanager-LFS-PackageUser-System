@@ -1,6 +1,6 @@
 # media.stack -- codecs, gstreamer, the WebRTC chain, webkitgtk, mpv, yt-dlp.
 # AI-modified: Claude Opus 5.5 (1.14.529)
-# stack-version: 1.14.542
+# stack-version: 1.14.553
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -226,15 +226,15 @@ git    librice \
 book   webkitgtk
 book   mpv
 # your playlists, each a launcher running as u_mpv (options: top of apps.stack)
-app    mpv      name=orchester    share=display,audio dir=no  run="mpv https://www.youtube.com/playlist?list=PLijBjlV15UVRBj4-1D1AXKDlg2QLdPqk8" icon=mpv
-app    mpv      name=lieder       share=display,audio dir=no  run="mpv https://www.youtube.com/playlist?list=PLijBjlV15UVTJSqHt_2TtbJB5zCq0UxHm" icon=mpv
+app    mpv      name=orchester    share=display,audio,umpv dir=no run="mpv https://www.youtube.com/playlist?list=PLijBjlV15UVRBj4-1D1AXKDlg2QLdPqk8" icon=mpv
+app    mpv      name=lieder       share=display,audio,umpv dir=no run="mpv https://www.youtube.com/playlist?list=PLijBjlV15UVTJSqHt_2TtbJB5zCq0UxHm" icon=mpv
 # umpv: one player for everything you open -- a second file or URL joins
 # the running mpv's playlist.  As u_mpv like the rest: umpv talks to the
 # player through $XDG_RUNTIME_DIR/.umpv, a socket only its maker may use,
 # so the first account to start one locked every other out (1.14.516).
 # The launcher ~/bin/umpv hands files over; the absolute path below is
 # the real umpv, not the launcher of the same name.
-app    mpv      name=umpv         share=display,audio dir=no  run="/usr/bin/umpv {}" desktop=no
+app    mpv      name=umpv         share=display,audio,umpv dir=no run="/usr/bin/umpv {}" desktop=no
 
 
 # yt-dlp -- NOT a BLFS page; upstream's release tarball.

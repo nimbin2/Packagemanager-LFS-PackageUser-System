@@ -1,6 +1,6 @@
 # avoid.stack -- what no stack on this machine builds, and why.
 # AI-modified: Claude Opus 5.5 (1.14.539)
-# stack-version: 1.14.542
+# stack-version: 1.14.553
 #
 # An `avoid` entry does not build anything: it tells a dependency plan that
 # this machine will not have that package, so the plan stops walking into it
@@ -150,8 +150,8 @@ avoid  gpgmepp               # poppler
 # no parent left in the plan at all.
 avoid  colord                # cups (avoided) -- no live parent
 # linux-pam WAS avoided here: it only ever arrived as systemd's dependency,
-# and systemd is avoided.  It moved to services.stack in 1.14.235 because
-# passwordless `su - u_<app>` needs pam_exec, which needs pam -- so it is
+# and systemd is avoided.  It moved to services.stack in 1.14.235 (to
+# base.stack in 1.14.545) because passwordless `su - u_<app>` needs pam_exec, which needs pam -- so it is
 # now something this machine WANTS rather than something it is dragged into.
 # (Left as a comment rather than deleted: the reason it was here is the
 # reason it must not come back by accident.)

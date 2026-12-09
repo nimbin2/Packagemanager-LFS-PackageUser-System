@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.537)
+# AI-modified: Claude Opus 5.5 (1.14.547)
 # lfs-kernel -- build and install a kernel.
 #
 #   lfs-kernel                 what a build would do (nothing is built)
@@ -822,7 +822,7 @@ _kmod_ver() {
 # THE NEWEST SOURCE TREE, for a `config` command that names no version.
 _kcfg_tree() {
     [ -d "${SRC:-}" ] || return 0
-    ls -1d "$SRC"/linux-*/ 2>/dev/null | grep -v '\-headers' | sort -V | tail -n1 \
+    ls -1d "$SRC"/linux-*/ 2>/dev/null | grep -v -e '-headers' | sort -V | tail -n1 \
         | sed 's:/$::'
 }
 

@@ -2,7 +2,7 @@
 #
 # blfs -- offline BLFS book parser / install-script generator.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.542)
+# AI-modified: Claude Opus 5.5 (1.14.553)
 #
 # This program is free software; you can redistribute it and/or modify it under
 # the terms of the GNU General Public License as published by the Free Software
@@ -131,7 +131,7 @@ CACHE_VERSION = 56   # v56: a skipped build variant does not keep its install st
 # tool + generated-script format versions.  Bump SCRIPT_VERSION when the shape
 # of generated install scripts changes (phases, dispatcher, ...), and
 # CACHE_VERSION when the parsed/cached data structure changes.
-BLFS_VERSION = "1.14.542"
+BLFS_VERSION = "1.14.553"
 
 
 def _build_id():
@@ -149,7 +149,8 @@ def _build_id():
     except OSError:
         return "unknown"
 
-SCRIPT_VERSION = 23   # v23: no User Notes (wiki) link among the downloads; v22: Xwayland test block
+SCRIPT_VERSION = 24   # v24: configure -- the book's placeholders and typed sessions commented, .orig taken once
+#   v23: no User Notes (wiki) link among the downloads; v22: Xwayland test block
 #   v21: a failing step inside an && chain fails the phase (docbook)
 #   v20: a heredoc ending a block keeps no dangling && (elogind)
 #   v19: a test line chained into the build block is dropped
@@ -3042,6 +3043,144 @@ def _comment_site_config_writes(cmds, name=""):
     return "\n".join(out)
 
 
+_PLACEHOLDER_RE = re.compile(r"__[A-Za-z0-9][A-Za-z0-9_]*__")
+# names that look the same and are code, not the book's placeholders
+_NOT_PLACEHOLDERS = {
+    "__init__", "__main__", "__version__", "__file__", "__name__",
+    "__pycache__", "__doc__", "__all__", "__path__", "__spec__", "__dict__",
+    "__class__", "__FILE__", "__LINE__", "__func__", "__attribute__",
+    "__VA_ARGS__", "__GNUC__", "__linux__", "__x86_64__", "__DATE__",
+    "__TIME__", "__STDC__", "__cplusplus", "__builtins__", "__future__"}
+_HEREDOC_OPEN_RE = re.compile(r"<<-?\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+def _command_units(lines):
+    """[(first, last)] line ranges, one per command: a line with its
+    backslash continuations and its here-document body.  A comment or a
+    blank line is a unit of its own."""
+    units, i = [], 0
+    while i < len(lines):
+        st = lines[i].strip()
+        if not st or st.startswith("#"):
+            units.append((i, i))
+            i += 1
+            continue
+        j, term = i, None
+        while True:
+            m = _HEREDOC_OPEN_RE.search(lines[j]) if term is None else None
+            if m:
+                term = m.group(2)
+            if lines[j].rstrip().endswith("\\") and j + 1 < len(lines):
+                j += 1
+                continue
+            break
+        if term:
+            while j + 1 < len(lines) and lines[j].strip() != term:
+                j += 1
+                if lines[j].strip() == term:
+                    break
+        units.append((i, j))
+        i = j + 1
+    return units
+
+
+def _comment_reader_values(cmds):
+    r"""A command with the book's placeholders in it is the READER's to run.
+
+    BLFS marks the values only the reader knows -- a realm, a login name, a
+    host -- as replaceable; the generator turns <EXAMPLE.ORG> into
+    __EXAMPLE_ORG__ so bash can parse it.  MIT-Kerberos's configuration
+    then ran `kdb5_util create -r __EXAMPLE_ORG__ -s` and wrote a krb5.conf
+    for a realm called __EXAMPLE_ORG__ (open since 1.14.262).  A configure
+    command (its continuations and here-document included) that holds one
+    is commented, with the values it needs named.
+    """
+    lines = (cmds or "").splitlines()
+    out = []
+    for a, b in _command_units(lines):
+        unit = lines[a:b + 1]
+        code = [l for l in unit if not l.strip().startswith("#")]
+        found = sorted(set(_PLACEHOLDER_RE.findall("\n".join(code)))
+                       - _NOT_PLACEHOLDERS)
+        if not found:
+            out.extend(unit)
+            continue
+        out.append("## SKIPPED -- the book leaves these values to you: %s"
+                   % ", ".join(found))
+        out.append("## Put yours in and run it by hand:")
+        out.extend("# " + l for l in unit)
+    return "\n".join(out)
+
+
+_TRANSCRIPT_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_.+-]+):(\s|$)")
+
+
+def _comment_transcripts(cmds):
+    r"""PROSE IS NOT CODE: a session typed INTO a program is not shell.
+
+    MIT-Kerberos's configuration shows
+        kadmin.local
+        kadmin.local: add_policy dict-only
+        kadmin.local: addprinc -policy dict-only <loginname>
+    -- the first line starts the program, the others are what one types at
+    its prompt.  As a script the first waits on a closed stdin and the rest
+    are "command not found".  A bare `<prog>` line followed by `<prog>: ...`
+    lines is commented as one block.
+    """
+    lines = (cmds or "").splitlines()
+    out, i = [], 0
+    while i < len(lines):
+        st = lines[i].strip()
+        if st and not st.startswith("#") and re.fullmatch(r"[A-Za-z0-9_./+-]+", st):
+            prog = os.path.basename(st)
+            j, last = i + 1, None
+            while j < len(lines):
+                s2 = lines[j].strip()
+                m = _TRANSCRIPT_LINE_RE.match(s2)
+                if m and m.group(1) == prog:
+                    last = j
+                elif s2:
+                    break
+                j += 1
+            if last is not None:
+                out.append("## SKIPPED -- what one types INTO %s at its prompt,"
+                           " not shell commands:" % prog)
+                out.extend("# " + l for l in lines[i:last + 1])
+                i = last + 1
+                continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
+
+
+_FIRST_BACKUP_RE = re.compile(
+    r"^(\s*)((?:install|cp)\s+(?:-\S+\s+)*(\S+)\s+\3\.orig)\s*(&&|\\)?\s*$")
+
+
+def _keep_first_backup(cmds):
+    r"""A copy of the pristine file is taken ONCE.
+
+    Shadow's configuration starts
+        install -v -m644 /etc/login.defs /etc/login.defs.orig &&
+    and then edits login.defs.  A second configure run copied the EDITED
+    file over login.defs.orig, and the pristine copy was gone (open since
+    1.14.262).  `install|cp F F.orig` runs only while F.orig is not there:
+        { [ -e F.orig ] || install -v -m644 F F.orig; } &&
+    The rest of the block edits idempotently (sed "s/^X/# &/" finds nothing
+    the second time).
+    """
+    out = []
+    for line in (cmds or "").splitlines():
+        m = _FIRST_BACKUP_RE.match(line)
+        if m and not line.strip().startswith("#"):
+            ind, cmd, src, tail = m.group(1), m.group(2), m.group(3), m.group(4)
+            out.append("%s{ [ -e %s.orig ] || %s; }%s"
+                       % (ind, src, cmd, (" " + tail) if tail else ""))
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def _comment_config_tests(cmds):
     out, skipping = [], False
     for line in (cmds or "").splitlines():
@@ -3845,6 +3984,9 @@ def render_script(data, source_url, book_version=""):
     config_cmds = _comment_bootscript_installs(config_cmds, data.get("name"))
     config_cmds = _comment_config_tests(config_cmds)
     config_cmds = _comment_site_config_writes(config_cmds, data.get("name"))
+    config_cmds = _comment_transcripts(config_cmds)
+    config_cmds = _comment_reader_values(config_cmds)
+    config_cmds = _keep_first_backup(config_cmds)
     data["config_cmds"] = config_cmds
     build_cmds = _comment_profile_sourcing(build_cmds)
     install_root = _comment_profile_sourcing(install_root)

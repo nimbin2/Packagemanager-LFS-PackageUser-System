@@ -19,7 +19,7 @@ if [ -z "$u" ] || ! id "$u" >/dev/null 2>&1; then
     echo "!! no desktop user.  seatd-user is compiled for ONE username."
     echo "     useradd -m -G users <name> && passwd <name>"
     echo "     (the sway stack's sway-session step adds video and audio)"
-    echo "     LFS_DESKTOP_USER=<name> packagemanager stack services --run"
+    echo "     LFS_DESKTOP_USER=<name> packagemanager stack base --only mytools --run"
     exit 1
 fi
 printf '%s\n' "$u" > /etc/pkgusr/desktop-user

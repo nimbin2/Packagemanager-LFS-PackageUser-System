@@ -1,6 +1,6 @@
 # sway.stack -- the Sway desktop: the compositor, its tools, your programs.
-# stack-version: 1.14.542
-# AI-modified: Claude Opus 5.5 (1.14.536)
+# stack-version: 1.14.553
+# AI-modified: Claude Opus 5.5 (1.14.547)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -272,7 +272,9 @@ app    deepseek                   share=display       dir=yes run="browser-mini 
 app    github                     share=display       dir=yes run="browser-mini --app-id github https://github.com/search?q={https://github.com/} --download-dir ~/Shared"
 # git-nimbin, not git: ~/bin comes first in PATH, and a launcher called git
 # was every `git` typed (one named like a system command is refused now).
-app    git      name=git-nimbin   share=display       dir=yes run="browser-mini --app-id git https://git.christianimmanuel.de --download-dir ~/Shared"
+# icon=git: the icon is looked up by the launcher name, and simpleicons has
+# no "git-nimbin" (1.14.547).
+app    git      name=git-nimbin   share=display       dir=yes run="browser-mini --app-id git https://git.christianimmanuel.de --download-dir ~/Shared" icon=git
 app    codeberg                   share=display       dir=yes run="browser-mini --app-id codeberg https://codeberg.org/explore/repos?q={https://codeberg.org/} --download-dir ~/Shared"
 app    reddit                     share=display,audio dir=no  run="browser-mini --app-id reddit https://www.reddit.com/search/?q={https://www.reddit.com/}"
 app    discord                    share=full          dir=no  run="browser-big --app-id discord https://discord.com/channels/@me"
@@ -283,11 +285,12 @@ app    discord                    share=full          dir=no  run="browser-big -
 # accounts are declared -- no per-account config to lose or back up.
 # Ctrl+click hands the link to umpv; mpv and yt-dlp play it.  The absolute
 # path: the account's PATH is its own.  umpv runs as the site's account (its
-# own player, not u_mpv's).
-app    youtube                    share=display,audio dir=no  run="browser-mini --app-id youtube --player /usr/bin/umpv https://www.youtube.com/results?search_query={https://www.youtube.com/}"
-app    dokus    name=arte         share=display,audio dir=no  run="browser-mini --app-id arte --player /usr/bin/umpv https://www.arte.tv/de/videos/dokumentationen-und-reportagen/" icon="https://upload.wikimedia.org/wikipedia/commons/3/3b/Arte-Logo.svg"
-app    dokus    name=ard          share=display,audio dir=no  run="browser-mini --app-id ard --player /usr/bin/umpv https://www.ardmediathek.de/dokus" icon="https://upload.wikimedia.org/wikipedia/commons/7/7c/ARD_2019_logo.svg"
-app    dokus    name=zdf          share=display,audio dir=no  run="browser-mini --app-id zdf --player /usr/bin/umpv https://www.zdf.de/dokus" icon=-
+# own player, not u_mpv's) -- unless the account has share=umpv, as these
+# do: then they join the one player (1.14.544).
+app    youtube                    share=display,audio,umpv dir=no run="browser-mini --app-id youtube --player /usr/bin/umpv https://www.youtube.com/results?search_query={https://www.youtube.com/}"
+app    dokus    name=arte         share=display,audio,umpv dir=no run="browser-mini --app-id arte --player /usr/bin/umpv https://www.arte.tv/de/videos/dokumentationen-und-reportagen/" icon="https://upload.wikimedia.org/wikipedia/commons/3/3b/Arte-Logo.svg"
+app    dokus    name=ard          share=display,audio,umpv dir=no run="browser-mini --app-id ard --player /usr/bin/umpv https://www.ardmediathek.de/dokus" icon="https://upload.wikimedia.org/wikipedia/commons/7/7c/ARD_2019_logo.svg"
+app    dokus    name=zdf          share=display,audio,umpv dir=no run="browser-mini --app-id zdf --player /usr/bin/umpv https://www.zdf.de/dokus" icon=-
 
 # sway-session also sets the SOUND SERVER: /etc/sysconfig/audio, AUDIO=alsa
 # (default: no server), pipewire or pulse, started by `exec audio-start` in

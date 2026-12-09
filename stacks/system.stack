@@ -1,7 +1,7 @@
-# system.stack -- the whole machine in one run: desktop, network, services,
-# your accounts, applications and tools.
-# stack-version: 1.14.542
-# AI-modified: Claude Opus 5.5 (1.14.463)
+# system.stack -- the whole machine in one run: desktop, network, the base
+# (your tools, shell, PAM, the accounts), services, applications and tools.
+# stack-version: 1.14.553
+# AI-modified: Claude Opus 5.5 (1.14.545)
 #
 #   packagemanager stack system --run --keep-going
 #
@@ -21,22 +21,26 @@ include sway
 # 2. wired and wireless networking (net-wifi.conf for the interface)
 include network
 
-# 3. boot services, mytools, PAM -- and what the application accounts share.
-#    The accounts are `app` lines in their stacks (sway.stack made the
-#    browser's and mpv's above, apps.stack makes its own below).
-#    `cfg app-users` here adds what needs PAM, built in this stack: su
-#    without a password for each account, and re-applies every account.
+# 3. the base: mytools, the shell, filesystem tools, PAM -- and what the
+#    application accounts share.  The accounts are `app` lines in their
+#    stacks (sway.stack made the browser's and mpv's above, apps.stack makes
+#    its own below).  `cfg app-users` there adds what needs PAM, built in
+#    that stack: su without a password for each account, and re-applies
+#    every account.  (Split off services.stack in 1.14.545.)
+include base
+
+# 4. the boot services: bootscripts, cron, bluetooth, power, lid, syswatch
 include services
 
-# 4. applications and everyday command-line tools
+# 5. applications and everyday command-line tools
 include apps
 include tools
 
-# 5. hardware inspection, debugging
+# 6. hardware inspection, debugging
 include diag
 include dev
 
-# 6. computer vision.  Last: the heaviest build, and nothing above needs it.
+# 7. computer vision.  Last: the heaviest build, and nothing above needs it.
 include vision
 
 # NOT A STACK ENTRY: the kernel.  It is its own tool, so the config can be

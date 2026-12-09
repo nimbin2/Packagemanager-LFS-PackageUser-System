@@ -144,7 +144,7 @@ if _pam_installed && [ -n "$_want_pam" ]; then
         # THE su TRAP.  Shadow's page writes $PAM_DIR/su too, WITHOUT the
         # pam_exec line that makes application users passwordless -- so this
         # step silently undoes `cfg app-users`.  app-users is the next entry
-        # in services.stack and puts it back (the suite asserts that order);
+        # in base.stack and puts it back (the suite asserts that order);
         # say so here, so `su - u_<n>` asking for a password is not a mystery.
         _had_exec=0
         grep -q 'pam_exec\.so' "$PAM_DIR/su" 2>/dev/null && _had_exec=1
@@ -184,8 +184,8 @@ if _pam_installed && [ -n "$_want_pam" ]; then
         if [ "$_had_exec" = 1 ] && ! grep -q 'pam_exec\.so' "$PAM_DIR/su" 2>/dev/null; then
             note "   shadow's configure rewrote $PAM_DIR/su without the pam_exec line:"
             note "   application users need a password until app-users runs again."
-            note "   services.stack runs it next; on its own:"
-            note "     packagemanager stack services --only app-users --run"
+            note "   base.stack runs it next; on its own:"
+            note "     packagemanager stack base --only app-users --run"
         fi
     fi
 elif _pam_installed; then
@@ -197,7 +197,7 @@ echo
 
 if ! _pam_installed; then
     note "Linux-PAM is not installed -- nothing to rebuild shadow against."
-    note "   passwordless su needs it:  packagemanager stack services --only linux-pam --run"
+    note "   passwordless su needs it:  packagemanager stack base --only linux-pam --run"
 elif _su_has_pam; then
     note "$SU already links libpam -- no rebuild needed"
 elif [ ! -f "$PAM_DIR/su" ] || [ ! -f "$PAM_DIR/system-auth" ]; then

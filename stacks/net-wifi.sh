@@ -1,6 +1,6 @@
 #!/bin/bash
 # net-wifi.sh -- REPORT what is still missing to bring a wireless link up.
-# AI-modified: Claude Opus 5.5 (1.14.508)
+# AI-modified: Claude Opus 5.5 (1.14.547)
 # Builds nothing, and writes nothing unless net-wifi.conf asks for it
 # (WRITE=yes, COPY_WPA=yes, USB_RENAME=yes, DISABLE_MISSING=yes -- all off
 # by default).  Every line names a file or a binary and says whether it is
@@ -117,7 +117,9 @@ note "wireless interface(s):$ifaces"
 
 # ---- 3. the service scripts that exist ------------------------------------
 svcdir="${NET_WIFI_SVCDIR:-/lib/services}"     # the tests point it elsewhere
-[ -d "$svcdir" ] || svcdir=/usr/lib/services
+# (an override is taken as it is: falling back to /usr/lib/services read the
+#  machine's own wpa script into a test's tree -- 1.14.547)
+[ -d "$svcdir" ] || [ -n "${NET_WIFI_SVCDIR:-}" ] || svcdir=/usr/lib/services
 if [ -d "$svcdir" ]; then
     have_svc="$(ls -1 "$svcdir" 2>/dev/null | tr '\n' ' ')"
     note "services installed in $svcdir: $have_svc"

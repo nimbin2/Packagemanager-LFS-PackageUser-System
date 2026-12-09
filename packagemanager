@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.542)
+# AI-modified: Claude Opus 5.5 (1.14.553)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -189,7 +189,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.542"
+TOOL_VERSION = "1.14.553"
 
 
 def _build_id():
@@ -279,9 +279,17 @@ _SHARED_WITH_LFS = ("collector_prefix", "pkgusr_prefix", "cfguser_prefix",
 
 
 def _shared_lfs_config():
-    """The lfs tool's settings, if it has any on this system."""
-    for cand in (os.environ.get("LFS_STORE"), "/usr/share/lfs",
-                 os.path.expanduser("~/.local/share/lfs")):
+    """The lfs tool's settings, if it has any on this system.
+
+    $LFS_STORE, when set, is the ONLY place looked -- lfs itself reads its
+    config from there and nowhere else (1.14.547).  Falling through to
+    /usr/share/lfs read the machine's prefixes into a store that has none.
+    """
+    if os.environ.get("LFS_STORE"):
+        cands = (os.environ["LFS_STORE"],)
+    else:
+        cands = ("/usr/share/lfs", os.path.expanduser("~/.local/share/lfs"))
+    for cand in cands:
         if not cand:
             continue
         p = os.path.join(cand, "config.json")
@@ -588,14 +596,32 @@ def printLine():
     return line
 
 
+# WHAT A RUN DID (1.14.547).  `--quiet` shows a command's output only when
+# it changed something or had something to warn about: app-users ran `user
+# setup` for 21 accounts and printed every chmod and usermod each time,
+# though nothing had changed since the run before.  _run counts as a
+# change; so does _changed(), for a file written without a command.
+_ACTIVITY = {"changed": 0, "noted": 0}
+
+
+def _changed():
+    _ACTIVITY["changed"] += 1
+
+
 def printSuccess(msg): print(f"{colors.green}{msg}{colors.normal}")
 def printInfo(msg):    print(f"{colors.blue}{msg}{colors.normal}")
 # Warnings go to STDERR, like lfs-helper's warn().  A note printed to stdout
 # lands inside whatever a caller is capturing -- the config-conflict note was
 # read back as part of `print(pm.BASE_DIR)` by anything scripting this module,
 # and the value it polluted was correct.
-def printWarning(msg): print(f"{colors.yellow}{msg}{colors.normal}", file=sys.stderr)
-def printError(msg):   print(f"{colors.red}{msg}{colors.normal}")
+def printWarning(msg):
+    _ACTIVITY["noted"] += 1
+    print(f"{colors.yellow}{msg}{colors.normal}", file=sys.stderr)
+
+
+def printError(msg):
+    _ACTIVITY["noted"] += 1
+    print(f"{colors.red}{msg}{colors.normal}")
 
 
 def ask_yes_no(question):
@@ -4395,7 +4421,17 @@ def _user_exists(name):
 def _in_group(user, group):
     try:
         return user in grp.getgrnam(group).gr_mem
-    except (KeyError, TypeError):
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def _owned_by(path, user, group):
+    """Is `path` user:group already?  False when it cannot be told."""
+    try:
+        st = os.stat(path)
+        return (pwd.getpwuid(st.st_uid).pw_name == user
+                and grp.getgrgid(st.st_gid).gr_name == group)
+    except (OSError, KeyError, TypeError, AttributeError):
         return False
 
 
@@ -5677,7 +5713,62 @@ def build_install_plan(args):
                 for danchor, dnv in book_rdeps(
                         target, args.ignore_recommended, args.optional).items():
                     consider(danchor, dnv, "dependent-of", target)
+    plan = _python_deps_first(plan, why)
     return plan, missing_all, why, _not_found
+
+
+def _is_python_dist(anchor):
+    """Installed as a python distribution: its files hold a .dist-info."""
+    try:
+        _src, files = _pkg_files(anchor)
+    except Exception:
+        return False
+    return any("/site-packages/" in f and ".dist-info" in f for f in files or ())
+
+
+def _python_deps_first(plan, why):
+    """AN OLDER PYTHON MODULE IS UPDATED IN FRONT OF WHAT NEEDS IT (1.14.544).
+
+    An installed dependency is left alone (the gparted rule: one program is
+    no reason to rebuild what works) -- and for C libraries that holds,
+    they rarely pin a version.  Python modules do: a build backend checks
+    its requirements' versions.  vcs_versioning, new in a plan, stopped on
+        packaging>=26.2          (installed: older)
+    with packaging installed and the book at 26.2 -- so yt-dlp's stack ended
+    "0 of 2 done" (1.14.314).  A python module that is installed, older than
+    the book, and REQUIRED by a package this plan builds is updated right
+    before the first such package.  Everything else stays as it was: C
+    libraries, recommended ones, and modules nothing in the plan requires.
+    """
+    behind = getattr(build_install_plan, "behind", None) or []
+    if not plan or not behind:
+        return plan
+    planned = {r[0].lower() for r in plan}
+    # who asked for it: the walk records one parent per package (why), and it
+    # is the first package in build order that needs it -- no book lookups
+    before = {}
+    for a, iv, bv in behind:
+        kind, parent = why.get(a, ("", ""))
+        if kind != "required" or not parent or parent.lower() not in planned:
+            continue
+        if not _is_python_dist(a):
+            continue
+        before.setdefault(parent.lower(), []).append((a, iv, bv))
+    if not before:
+        return plan
+    out, moved = [], set()
+    for row in plan:
+        for da, iv, bv in before.get(row[0].lower(), []):
+            printInfo("  %s: %s here, the book has %s -- updated before %s "
+                      "(a python build checks the versions it requires)"
+                      % (da, iv, _nv_version(bv) or bv, row[0]))
+            out.append((da, bv, "update"))
+            moved.add(da.lower())
+        out.append(row)
+    if moved:
+        build_install_plan.behind = [b for b in behind if b[0].lower() not in moved]
+        build_install_plan.already -= {b[0] for b in behind if b[0].lower() in moved}
+    return out
 
 
 def _select_plan_rows(rows, render):
@@ -11175,6 +11266,7 @@ def _run(cmd, show_output=False):
     """Run a command, always echoing the command line so the user sees the
     system change being made.  With --verbose (or show_output=True) the command's
     own output is shown too; otherwise it's captured and surfaced only on error."""
+    _changed()
     print(f"  {colors.blue}$ "
           f"{' '.join(shlex.quote(c) for c in cmd)}{colors.normal}")
     try:
@@ -12524,7 +12616,7 @@ def _cmd_config_interactive(args):
             cfg["shared_hub"] = _h
             changed = True
             printInfo("  the links move the next time the accounts are set up:")
-            printInfo("    packagemanager stack services --only app-users --run")
+            printInfo("    packagemanager stack base --only app-users --run")
     # Nothing given on the command line and something is unset?  Ask.  Leaving
     # a setting blank and carrying on means it surfaces much later as a failed
     # install with no obvious cause.
@@ -13415,7 +13507,8 @@ def _join_xdg_runtime_group(main, u, access=None, keep=()):
                      f"not reach the session")
         return
     for who in (main, u):
-        _run(["usermod", "-a", "-G", g, who])
+        if not _in_group(who, g):
+            _run(["usermod", "-a", "-G", g, who])
     printInfo(f"  {main} and {u} are in '{g}' (enter the runtime directory;"
               f" not list it)")
     # ONE GROUP PER SOCKET.  g only lets an account ENTER the directory
@@ -13425,26 +13518,30 @@ def _join_xdg_runtime_group(main, u, access=None, keep=()):
     #            the system group audio (with AUDIO=alsa there is no server:
     #            the sound devices are the way in)
     #   camera   the system group video (/dev/video*)
+    #   umpv     <prefix>share-umpv     on $XDG_RUNTIME_DIR/umpv, the one
+    #            player's directory (1.14.544)
     # The main user is in every socket group (only a member may chgrp to
     # it); an account leaves the ones its list no longer names.
     access = ["display"] if access is None else list(access)
     want, drop = [], []
-    for kind in ("display", "audio"):
+    for kind in ("display", "audio", "umpv"):
         sg = share_group(kind)
         if not _create_collector_group(sg):
             printWarning(f"  could not create {sg}")
             continue
-        _run(["usermod", "-a", "-G", sg, main])
+        if not _in_group(main, sg):
+            _run(["usermod", "-a", "-G", sg, main])
         (want if kind in access else drop).append(sg)
     (want if "audio" in access else drop).append("audio")
     (want if "camera" in access else drop).append("video")
-    for sg in want:
-        _run(["usermod", "-a", "-G", sg, u])
     try:
         import grp
         _have = {x.gr_name for x in grp.getgrall() if u in x.gr_mem}
     except ImportError:
         _have = set()
+    for sg in want:
+        if sg not in _have:
+            _run(["usermod", "-a", "-G", sg, u])
     # a group --groups names stays: `groups = audio` in app-users.conf is
     # asked for in so many words, whatever the access list says
     drop = [x for x in drop if x not in set(keep)]
@@ -13479,7 +13576,7 @@ def _leave_session_groups(u, keep=()):
     except ImportError:
         return
     gone = [g for g in (xdg_runtime_group(), share_group("display"),
-                        share_group("audio"), "audio", "video")
+                        share_group("audio"), share_group("umpv"), "audio", "video")
             if g in _have and g not in set(keep)]
     for g in gone:
         _run(["gpasswd", "-d", u, g])
@@ -13523,6 +13620,7 @@ def _link_xdg_profile(main, u):
         try:
             with open(XDG_SKEL, "w") as f:
                 f.write(text.replace("@XDG_RUNTIME_DIR@", rt))
+            _changed()
             printInfo(f"  {XDG_SKEL}: XDG_RUNTIME_DIR set to {rt}")
         except OSError as e:
             printWarning(f"  could not write {XDG_SKEL}: {e}")
@@ -13591,14 +13689,17 @@ def _setup_application_user(u, args):
     # and the reverse did not: you could read its profile and cookies, and
     # so could anything running as you.  The shared directory lives in the
     # hub now, so nothing needs to pass through the home.
-    if os.path.isdir(home):
+    # (each step only where it differs: a run that changes nothing says
+    #  nothing -- 1.14.547)
+    if os.path.isdir(home) and stat.S_IMODE(os.stat(home).st_mode) != 0o700:
         _run(["chmod", "0700", home])
         printInfo(f"  home {home} is 0700 (private to {u})")
 
     # 2. your account joins the user's group -- this is what makes a shared
     #    directory work, and what lets PAM identify you as entitled
-    _run(["usermod", "-a", "-G", u, main])
-    printInfo(f"  {main} joined group '{u}'")
+    if not _in_group(main, u):
+        _run(["usermod", "-a", "-G", u, main])
+        printInfo(f"  {main} joined group '{u}'")
 
     # 3. su without a password, if this system uses the hint's PAM file
     _allow_su_via_pam(u, main)
@@ -13637,10 +13738,12 @@ def _setup_application_user(u, args):
             printInfo("    move the data in, as the 1.14.315 notes say, then "
                       "run this again")
         else:
-            _run(["mkdir", "-p", share])
-            _run(["chown", f"{u}:{u}", share])
-            _run(["chmod", "2770", share])   # setgid: new files keep the group
-            printInfo(f"  shared directory: {share}  (2770 {u}:{u})")
+            if not (os.path.isdir(share) and _owned_by(share, u, u)
+                    and stat.S_IMODE(os.stat(share).st_mode) == 0o2770):
+                _run(["mkdir", "-p", share])
+                _run(["chown", f"{u}:{u}", share])
+                _run(["chmod", "2770", share])   # setgid: new files keep the group
+                printInfo(f"  shared directory: {share}  (2770 {u}:{u})")
             # ...and the account's ~/Shared points at it
             _in_home = os.path.join(home, "Shared")
             if os.path.islink(_in_home):
@@ -13737,6 +13840,7 @@ def _allow_su_via_pam(u, main):
     try:
         with open(pam, "w") as f:
             f.writelines(out)
+        _changed()
         # IT IS A SCRIPT pam EXECUTES.  Rewriting it must not drop the exec
         # bit, and a file written 644 makes `su` ask for a password with
         # nothing in the logs to say why.
@@ -13758,7 +13862,7 @@ def _allow_su_via_pam(u, main):
                          f" a password.")
             printInfo("    add, above the other auth lines:")
             printInfo("      %s" % _line)
-            printInfo("    `packagemanager stack services --only app-users "
+            printInfo("    `packagemanager stack base --only app-users "
                       "--run` does it for you.")
     except OSError as e:
         printWarning(f"  could not write {pam}: {e}")
@@ -13804,7 +13908,10 @@ def _resolve_shared_level(args):
     return args
 
 
-_ACCESS_KINDS = ("display", "audio", "camera")
+# umpv (1.14.544): the one shared player -- not in `full`, named by the
+# accounts that hand videos to it ("limit the access to umpv to some
+# accounts like youtube, the doku and mpv")
+_ACCESS_KINDS = ("display", "audio", "camera", "umpv")
 
 
 def _parse_access(text):
@@ -13851,13 +13958,39 @@ def cmd_user_setup(args):
         printError(f"{u}: no such user.")
         printInfo(f"  Create it first:  packagemanager user create {args.name}")
         sys.exit(1)
-    printHeader(f"Set up {u}")
-    print()
-    # an account made before its home had a place is brought there too
-    _relocate_app_home(u)
-    if args.groups:
-        _add_groups(u, [g for g in re.split(r"[,\s]+", args.groups) if g])
-    _setup_application_user(u, args)
+
+    def _body():
+        printHeader(f"Set up {u}")
+        print()
+        # an account made before its home had a place is brought there too
+        _relocate_app_home(u)
+        if args.groups:
+            _add_groups(u, [g for g in re.split(r"[,\s]+", args.groups) if g])
+        _setup_application_user(u, args)
+    return _quiet_unless_changed(_body) if getattr(args, "quiet", False) else _body()
+
+
+def _quiet_unless_changed(fn):
+    """Run fn with its output held back, and show it only if something was
+    changed or warned about -- or it failed.  `--quiet` (1.14.547): app-users
+    sets up 21 accounts on every run, and an account that is already right
+    has nothing to say.  --verbose shows everything, as always."""
+    if _STATE.get("verbose"):
+        return fn()
+    import io
+    import contextlib
+    before = dict(_ACTIVITY)
+    buf = io.StringIO()
+    show = True
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc = fn()
+        show = _ACTIVITY != before or rc not in (None, 0)
+        return rc
+    finally:
+        if show:
+            sys.stdout.write(buf.getvalue())
+            sys.stdout.flush()
 
 
 # BROWSERS THAT TAKE --app-id.  A window's app id is what sway matches rules
@@ -14145,7 +14278,11 @@ cd "$d" || exit 1
 '
     RUN="export $_env; $_pv$(printf '%q ' "${cmd[@]}")"
 fi
-if [ -t 0 ] && [ -t 1 ]; then
+# A TERMINAL ON STDIN IS ENOUGH (1.14.547).  su asks on stdin; where the
+# output goes is not its business.  `image_to_text | wl-copy` from a terminal
+# used to go through script(1) as well, which copies the terminal into the
+# pty: whatever came in (a key, a stray byte) was echoed into the output.
+if [ -t 0 ]; then
     exec su - @QUSER@ -c "$RUN"
 fi
 # INTO A PIPE, THE PROGRAM'S TEXT -- not the pty's line ends.  The pty turns
@@ -14319,12 +14456,15 @@ def cmd_user_launcher(args):
         printWarning(f"  {who}: no '{words[0] if words else args.app}' on PATH "
                      f"-- no launcher or menu entry")
         return 0
-    if _write_launcher(main, u, args.app, name=who,
-                       private=getattr(args, "private", False)) is False:
-        return 1
-    if not args.no_desktop:
-        _write_desktop_entry(main, u, args.app, name=who, icon=args.icon or "")
-    return 0
+
+    def _body():
+        if _write_launcher(main, u, args.app, name=who,
+                           private=getattr(args, "private", False)) is False:
+            return 1
+        if not args.no_desktop:
+            _write_desktop_entry(main, u, args.app, name=who, icon=args.icon or "")
+        return 0
+    return _quiet_unless_changed(_body) if getattr(args, "quiet", False) else _body()
 
 
 def _ours_for(path, marker):
@@ -14498,8 +14638,11 @@ def _ensure_shared_hub(main):
     # root owns it, your login's group may add a link by hand (0775): the
     # hub is a system path that YOU curate, and nobody else may
     grp_name = main if (main and _group_exists(main)) else "root"
-    _run(["chown", f"root:{grp_name}", hub])
-    _run(["chmod", "0775" if grp_name != "root" else "0755", hub])
+    if not _owned_by(hub, "root", grp_name):
+        _run(["chown", f"root:{grp_name}", hub])
+    _hm = 0o775 if grp_name != "root" else 0o755
+    if not os.path.isdir(hub) or stat.S_IMODE(os.stat(hub).st_mode) != _hm:
+        _run(["chmod", "%04o" % _hm, hub])
     mh = _home_of(main) if main else None
     if not mh:
         return hub
@@ -14528,6 +14671,7 @@ def _ensure_shared_hub(main):
             os.lchown(dest, 0, 0)
             os.unlink(p)
             moved += 1
+            _changed()
         if moved:
             printInfo(f"  moved {moved} link(s) from {home_link} to {hub}")
         if kept:
@@ -14542,6 +14686,7 @@ def _ensure_shared_hub(main):
         except OSError:
             return hub
     os.symlink(hub, home_link)
+    _changed()
     try:
         _pw = pwd.getpwnam(main)
         os.lchown(home_link, _pw.pw_uid, _pw.pw_gid)
@@ -14846,7 +14991,8 @@ def cmd_user_purge(args):
     if pam_line:
         print(f"  edit     : {pam_su} (drop the pam_exec line; backup kept)")
     g = xdg_runtime_group()
-    sess_groups = [x for x in (g, share_group("display"), share_group("audio"))
+    sess_groups = [x for x in (g, share_group("display"), share_group("audio"),
+                               share_group("umpv"))
                    if _group_exists(x)]
     for x in sess_groups:
         print(f"  group    : {x} (removed; {main or 'you'} leaves it)")
@@ -17447,6 +17593,78 @@ def _stack_done_set(stack_path):
         return set()
 
 
+def _stack_take_moved(path, entries, donekeys):
+    """AN ENTRY MOVED TO ANOTHER STACK KEEPS ITS DONE MARK (1.14.545).
+
+    services.stack was split: what is not a boot service went to
+    base.stack.  base.done did not exist, so every entry there --
+    shadow-pam, app-users, mytools, the filesystem tools -- would have
+    planned as new.  A key this stack has not got, found in another
+    stack's record whose stack file no longer declares it, is taken over:
+    the line (and its cfg md5) move here.  An entry both stacks declare
+    stays each stack's own.  Returns the done set, with what was taken."""
+    want = {_entry_key(e) for e in entries
+            if e["kind"] not in ("avoid", "include")} - set(donekeys)
+    # only what this file declares ITSELF: system.stack includes base, and
+    # base's entries are base's to take, not the umbrella's
+    try:
+        _inc = re.findall(r"^include\s+(\S+)", open(path).read(), re.M)
+    except OSError:
+        _inc = []
+    for _n in _inc:
+        if _n == "avoid":
+            continue
+        try:
+            want -= {_entry_key(e) for e in _parse_stack_file(
+                os.path.join(os.path.dirname(os.path.abspath(path)), _n + ".stack"))}
+        except (OSError, ValueError, SystemExit):
+            pass
+    mine = _stack_state_file(path)
+    d = os.path.dirname(mine)
+    if not want or not os.path.isdir(d):
+        return donekeys
+    taken = set()
+    for f in sorted(os.listdir(d)):
+        if not f.endswith(".done") or os.path.join(d, f) == mine:
+            continue
+        other = os.path.join(os.path.dirname(os.path.abspath(path)), f[:-5] + ".stack")
+        fp = os.path.join(d, f)
+        try:
+            lines = [l.strip() for l in open(fp) if l.strip()]
+        except OSError:
+            continue
+        hit = (want - taken) & set(lines)
+        if not hit:
+            continue
+        try:
+            still = {_entry_key(e) for e in _parse_stack_file(other)}
+        except (OSError, ValueError, SystemExit):
+            still = set()             # its stack file is gone: all of it moved
+        moved = hit - still
+        if not moved:
+            continue
+        sums = _cfg_sums(other)
+        for k in sorted(moved):
+            _stack_mark_done(path, k, sums.get(k))
+        try:
+            with open(fp, "w") as fh:
+                fh.write("".join(l + "\n" for l in lines if l not in moved))
+            if any(k in sums for k in moved):
+                with open(_cfg_sums_file(other), "w") as fh:
+                    for k in sorted(sums):
+                        if k not in moved:
+                            fh.write("%s\t%s\n" % (k, sums[k]))
+        except OSError:
+            pass
+        _one = len(moved) == 1
+        printInfo("  %d entr%s moved here from %s %s: %s"
+                  % (len(moved), "y" if _one else "ies", f[:-5] + ".stack",
+                     "keeps its done mark" if _one else "keep their done marks",
+                     ", ".join(sorted(k.split(" ", 1)[-1] for k in moved))))
+        taken |= moved
+    return set(donekeys) | taken
+
+
 def _forget_in_stacks(name):
     """A removed package is no longer done in any stack's record."""
     d = os.path.dirname(_stack_state_file("x.stack"))
@@ -18431,7 +18649,7 @@ def cmd_stack(args):
         printError("no stack file for %r (looked in ., /etc/pkgusr/stacks, "
                    "stacks/ beside this tool)" % args.name)
         # AN ENTRY, NOT A STACK.  `stack mytools` -- mytools is the
-        # `cfg mytools` line in services.stack.  Say which stack holds it.
+        # `cfg mytools` line in base.stack.  Say which stack holds it.
         found = []
         for d in ("/etc/pkgusr/stacks",
                   os.path.join(os.path.dirname(os.path.abspath(__file__)), "stacks")):
@@ -18464,9 +18682,9 @@ def cmd_stack(args):
                 except OSError:
                     continue
                 if re.search(r"(?m)^'\w+\|%s\|" % re.escape(args.name), txt):
-                    printInfo("  %r is one of your tools (mytools, in services.stack);"
+                    printInfo("  %r is one of your tools (mytools, in base.stack);"
                               " mytools installs them all:" % args.name)
-                    printInfo("    packagemanager stack services --only mytools --run")
+                    printInfo("    packagemanager stack base --only mytools --run")
                     break
         sys.exit(1)
     try:
@@ -18680,6 +18898,8 @@ def cmd_stack(args):
     # rebuild.  --force re-ran all 56.  --only names entries (repeatable, or
     # comma-separated); it implies --force for those and skips the rest.
     donekeys = set() if args.force else _stack_done_set(path)
+    if not args.force:
+        donekeys = _stack_take_moved(path, entries, donekeys)
     # RUN JUST ONE PART, AND REALLY RUN IT.
     #
     # A stack is long and its entries fail one at a time; re-running the
@@ -20473,7 +20693,12 @@ def _warn_init_mismatch():
     printInfo("    blfs fetch %s" % ("stable" if have_systemd is False
                                      else "stable-systemd"))
     printInfo("")
-    if sys.stdin.isatty():
+    # BOTH ENDS A TERMINAL (1.14.548).  The question goes to stdout: with
+    # stdout captured -- `$(packagemanager bootstrap --sources)` in make
+    # check, lfs get-sources -- nobody sees it, and input() waited for an
+    # answer to a question that was never shown.  first_run_setup asks the
+    # same of both.
+    if sys.stdin.isatty() and sys.stdout.isatty():
         if ask_yes_no("Keep using this book, and stop this warning?"):
             cfg = load_config()
             cfg["init_mismatch_ok"] = pair
@@ -21169,6 +21394,8 @@ def _build_parser():
                    help="a wrapper in ~/bin")
     q.add_argument("--desktop", action="store_true", help="a menu entry")
     q.add_argument("--app", help="program to launch (default: <name>)")
+    q.add_argument("--quiet", action="store_true",
+                   help="say nothing when nothing changes (warnings always show)")
     q.set_defaults(func=cmd_user_setup)
     q = usub.add_parser("delete", help="remove an application account safely: its "
                         "home archived first, launchers, pam line, account, group")
@@ -21209,6 +21436,8 @@ def _build_parser():
     q.add_argument("--private", action="store_true",
                    help="nothing stays: each run gets a fresh home in memory "
                         "(/dev/shm), removed when the program ends")
+    q.add_argument("--quiet", action="store_true",
+                   help="say nothing when nothing changes (warnings always show)")
     q.set_defaults(func=cmd_user_launcher)
     q = usub.add_parser("remove-launcher", help="remove a launcher, its menu entry and "
                         "icon (only ones these tools wrote)")

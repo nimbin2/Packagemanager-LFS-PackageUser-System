@@ -222,7 +222,8 @@ packagemanager stack apps --run               # zathura, imv, gparted, libreoffi
 packagemanager stack network --check-refs
 packagemanager stack network --run            # wpa_supplicant, iptables-nft, openvpn, wireguard
                                               #   (kernel: lfs-kernel enable tun wireguard)
-packagemanager stack services --run           # bootscripts, fcron, acpid, mytools, shell-env, PAM, app-users
+packagemanager stack base --run               # mytools, shell-env, filesystem tools, PAM, app-users
+packagemanager stack services --run           # bootscripts, fcron, acpid, bluez, power, lid, leds, syswatch
 packagemanager stack dev --run                # gdb -- nothing needs it, so it goes last
 packagemanager stack tools --run              # trans, jq -- same: nothing needs them
 ```

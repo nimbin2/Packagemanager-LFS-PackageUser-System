@@ -33,7 +33,7 @@ fail=0
 warn() { echo "!! $*"; fail=1; }
 note() { echo "#  $*"; }
 
-[ -x "$BIN" ] || { warn "$BIN is missing -- it comes with mytools: packagemanager stack services --only mytools --run"; exit 1; }
+[ -x "$BIN" ] || { warn "$BIN is missing -- it comes with mytools: packagemanager stack base --only mytools --run"; exit 1; }
 command -v python3 >/dev/null 2>&1 || { warn "python3 is missing: syswatch is a python3 program"; exit 1; }
 
 if [ ! -e "$CONF" ]; then

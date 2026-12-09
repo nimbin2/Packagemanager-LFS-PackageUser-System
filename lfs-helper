@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.542)
+# AI-modified: Claude Opus 5.5 (1.14.553)
 
 # --------------------------------------------------------------------------- #
 # Read ourselves ONCE, before doing anything.
@@ -50,7 +50,7 @@ set -u
 # Bump on every change that alters behaviour.  `lfs-helper --version` makes it
 # possible to tell at a glance whether the copy inside the chroot is the one
 # that was just fixed -- guessing at that has wasted a lot of time.
-LFS_HELPER_VERSION="1.14.542"
+LFS_HELPER_VERSION="1.14.553"
 
 # A fingerprint of this file's own contents.  A hand-maintained version number
 # goes stale the moment someone forgets to bump it -- and the reason for
@@ -1313,7 +1313,7 @@ show_build_errors() {
             say  "  su uses PAM and its configuration refuses root (pam_rootok?)."
         fi
         say  "  Not this package's fault: every build stops here until it is fixed."
-        say  "      packagemanager stack services --only shadow-pam --run"
+        say  "      packagemanager stack base --only shadow-pam --run"
         say  "  then this build again."
     fi
     hits="$(grep -nE "(^|[^-])\\berror\\b:|\\*\\*\\* \\[|Error [0-9]+|No such file or directory|command not found|undefined reference|^FAILED: |Killed signal terminated" \
@@ -7578,7 +7578,7 @@ cmd_build() {
                             | grep -oE "MAKEFLAGS='?-j ?[0-9]+" \
                             | grep -oE '[0-9]+' | head -n1)"
     [ -n "$_jn" ] || _jn="$(printf '%s' "${MAKEFLAGS:-}" \
-                            | grep -oE '\-j ?[0-9]+' | grep -oE '[0-9]+' | head -n1)"
+                            | grep -oE -e '-j ?[0-9]+' | grep -oE '[0-9]+' | head -n1)"
     if [ -n "$_jn" ]; then
         printf '%s' "$envpass" | grep -q "CMAKE_BUILD_PARALLEL_LEVEL=" \
             || envpass="$envpass CMAKE_BUILD_PARALLEL_LEVEL='$_jn'"
@@ -12522,7 +12522,7 @@ EOF
 # written by lfs-helper (shell startup files) -- safe to replace
 # Locale.  LANG lives in /etc/locale.conf, one file for the whole system:
 #     echo 'LANG=en_US.UTF-8' > /etc/locale.conf
-# `packagemanager stack services --only shell-env --run` writes it for you,
+# `packagemanager stack base --only shell-env --run` writes it for you,
 # from `lfs config locale`, and checks the locale really exists.
 if [ -r /etc/locale.conf ]; then
     . /etc/locale.conf

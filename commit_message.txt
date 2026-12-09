@@ -1,10 +1,12 @@
-1.14.542: the video sites hand links to umpv
+1.14.553: a quiet chroot refresh no longer names the host's BLFS book
 
-- sway.stack: youtube, arte, ard and zdf start browser-mini with
-  --player /usr/bin/umpv -- the player and media mode, declared in the
-  stack line instead of a per-account config file (u_youtube had none, so
-  Ctrl+click did nothing).
-- Tests; HANDOFF, NEXT-TASK.
+- lfs: _copy_blfs_books printed "BLFS default book -> ... (the host's)"
+  even when called quietly, so every quiet chroot refresh printed it.
+  It now honours quiet, as the book-count line already did. These were the
+  last four stray lines in make check on the machine.
+- Tests: the output block checks that a quiet refresh, with the host's
+  book chosen, prints nothing and still sets the tree's default.
+- HANDOFF, NEXT-TASK: 1.14.553 note.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011fX6Wu4ytSyonAjwWr4mSA

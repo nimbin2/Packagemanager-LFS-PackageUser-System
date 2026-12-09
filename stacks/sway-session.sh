@@ -33,7 +33,7 @@ export LIBSEAT_BACKEND=seatd
 #  is not it reports a missing file that exists.)
 if ! command -v "seatd-$(id -un)" >/dev/null 2>&1; then
     echo "sway-session: seatd-$(id -un) is not on PATH -- nothing will give" >&2
-    echo "  sway a seat.  As root:  packagemanager stack services --run --only mytools" >&2
+    echo "  sway a seat.  As root:  packagemanager stack base --run --only mytools" >&2
     echo "  (or use your own launcher: sway_start)" >&2
     exit 1
 fi

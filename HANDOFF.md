@@ -9,16 +9,16 @@ SysV book (`lfs-sysvbook`: 13.1-sysv); BLFS from the **systemd** stable book
 (13.1-systemd), with the svn book -- the **System V Edition** -- for the
 pages that need SysV commands (media.stack `from-book svn`, elogind).
 
-    all six tools at 1.14.542  (lfs-backup has its own: 1.3.13)
-    lfs               12cd158
-    lfs-helper        0941857
-    packagemanager    7cf1ddc
-    blfs              c106574
-    lfs-phases        a265ce0
-    lfs-kernel        38efa69   (no version line of its own)
-    lfs-backup        8784604   (1.3.13; replaces lfs-config)
+    all six tools at 1.14.553  (lfs-backup has its own: 1.3.14)
+    lfs               94a98c4
+    lfs-helper        22b92f3
+    packagemanager    a5f3134
+    blfs              bf5779b
+    lfs-phases        c02b8c0
+    lfs-kernel        cd754cc   (no version line of its own)
+    lfs-backup        b9e0059   (1.3.14; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             891 PASS, 0 FAIL  (make check, with both books)
+    suite             896 PASS, 0 FAIL  (make check as root; overlay copy, and the no-overlayfs fallback)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -78,12 +78,16 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
 
 ## What to do next, in order
 
+**In the repo** (unzip does not delete what a release dropped):
+
+    git rm packagemanager_install stacks/modules-off.sh
+
 **In the chroot**, after `make install && lfs run` on the host:
 
 1. The new account and the accounts from the stacks:
 
        packagemanager stack apps --only libreoffice --run
-       packagemanager stack services --only app-users --run
+       packagemanager stack base --only app-users --run
 
 2. What the last updates left (1.14.494-496):
 
@@ -126,6 +130,28 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
 4. sway: `exec xdg-runtime-share` in the sway config, or no account can open
    a window.  Where the user's sway config lives is not known (the old
    system's `~/.config/sway` held only backgroundImg.jpg); asked.
+51. 1.14.552 on the machine: 896 / 0, clean but for four "BLFS default
+   book -> 13.1-systemd (the host's)" lines (12-09) -> 1.14.553.
+50. fallback run on the machine: 895 / 0 (12-09); "so we can move on" ->
+   1.14.552: the suite's noise.
+49. make check on the machine with no overlayfs: 885 / 55 (12-09) -> 1.14.551.
+48. "should we let agetty watch the network and create the issue file?"
+   + "recheck the make check command so nothing bad can happen!" (12-09)
+   -> 1.14.550: the suite runs in its own namespaces on an overlay copy.
+47. make check as n76310: 870 / 30 / 3 SKIP (12-09) -> 1.14.549.  Agetty
+   answered: util-linux 2.42.2, no /etc/issue -> --noissue in inittab.
+   `network restart` printed nothing (no dhcpcd warning this time).
+46. make check stuck after "lfs asks packagemanager what the new system
+   needs downloaded" for over an hour (12-08) -> 1.14.548.
+45. make check on the machine: 875 PASS / 48 FAIL (12-08) -> 1.14.547.
+   Agetty answered: diagnosed (no/dynamic /etc/issue + network event),
+   static /etc/issue suggested, `cat -A /etc/issue` asked.  dhcpcd WARN:
+   still no `network restart` output.
+44. "next tasks", no claws calendar (12-08) -> 1.14.546.
+43. services.stack split into base + services (12-07 23:56) -> 1.14.545.
+42. open tasks + umpv only for youtube/dokus/mpv (12-07 23:22/23:34)
+   -> 1.14.544.  Asked: what to call services.stack's parts.
+41. one umpv socket for all accounts (12-07 22:20) -> 1.14.543.
 40. browser's answer: u_youtube has no config (12-07 21:16) -> 1.14.542.
 39. umpv from the browser; git-nimbin missing (12-07 17:43) -> 1.14.541,
    umpv output asked for.
@@ -347,6 +373,358 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.553 -- a quiet chroot refresh is quiet
+
+The machine's run of 1.14.552: 896 PASS / 0 FAIL, and the only lines
+besides the results were four "    BLFS default book      -> 13.1-systemd
+(the host's)".  _copy_blfs_books(lfs, quiet) honoured quiet for the book
+count and not for the default it hands the tree, so every quiet chroot
+refresh (run, chroot enter, sync-tools) printed it -- in the suite and on
+the machine alike.  The sandbox has no chosen book, so it never showed
+here; with a host config.json set it printed the same four lines.  Now
+`if not quiet`.  The output block also checks it: a quiet refresh with the
+host's book chosen says nothing and still sets the tree's default.
+
+## 1.14.552 -- the suite's output is its results
+
+A full run printed ~70 lines between the results.  All fixed where they
+came from; the run now prints the banner, the results and the final count.
+
+- **Lifted functions missing their helpers.**  Plain soft/note/detail/hint
+  in the preamble (lfs-helper's without colour; soft runs the command and
+  swallows a failure, as a build does).  `_lift_install_dir_rules`: seven
+  blocks lifted is_install_dir and friends four or six evals at a time and
+  each missed a different piece (is_never_adopt, pkgusr_roots, WRAPPERS) --
+  a missing rule read as "no", so they tested less than the tool does; now
+  all of it, with lfs-helper's defaults.  `_lift_never_claim_rules`: four
+  blocks lacked the _NEVER_CLAIM array, so never_claim_list ran only
+  halfway; with the array it reached ETC and STATE, which get defaults.
+  pkg_owner_name gets pkgusr_prefix_for (no prefix), _pp_fetch a
+  _pp_is_html stub, _esp_name_bad the real _esp_dir_is_ours.
+- **A check that never checked:** the info label test read `$_pd` one line
+  before setting it ("_pd: unbound variable"), so "the why label pads a
+  colour code" was never looked at.  Now set first, with _info_row.
+- **Backticks in double-quoted messages ran commands:** "`user setup` is
+  registered" printed "user: command not found" and "PASS   is registered";
+  two failure texts would have run `blfs books` and `bash -e` (which waits
+  on stdin).  Quoted; a new block (the suite's output is its results) finds
+  any that come back.
+- **The tools' own reports from inside checks** (machine.conf merges,
+  reclaim, disown, "libaom builds with cmake", resolv.conf, book refusal,
+  file tracking, an ambiguous section, a stale tree): the python tests wrap
+  the call in `_quiet()`/`quiet()` (redirect, scoped to that call); the bash
+  one sends it to /dev/null.  A test that checks such output still captures
+  it itself (PYNONE).
+- Two interim counts gone ("PASS: 0   FAIL: 0" after 14 passes, read from
+  a counter nothing updates), and the one block that printed its own
+  "== fix-home ... ==" header.
+- Selections: only top-level `x="$(dirname ...)"` lines are hoisted; an
+  indented one inside a loop made every selection past it start with
+  "_up: unbound variable".
+
+## 1.14.551 -- without overlayfs, make check copies /etc, /root and /run
+
+The machine has no overlayfs: "(make check runs on the system read-only
+(no overlayfs ...))", 885 PASS / 55 FAIL.  Every FAIL was a check that
+makes a test account (useradd/groupadd write /etc) or writes root's home:
+the lease, handover, pm-install, accounts.sh, demosvc, reclaim, disown and
+shared-hub blocks.  Nothing was wrong with the tools.
+
+- In the fallback, /etc, /root and /run are copied whole (cp -a, only up
+  to 256 MB each) into the sandbox's tmpfs and bound over the real ones;
+  /var/tmp is a fresh tmpfs; everything else stays read-only.  The banner
+  says "copies of /etc, /root and /run, the rest read-only (no overlayfs)".
+- LFS_TEST_NO_OVERLAY=1 forces the fallback on a machine that has
+  overlayfs.  Forced here: 895 / 0.  A probe in the fallback wrote /etc,
+  ran useradd and wrote /var/tmp; /usr, /home and / refused (EROFS);
+  outside, nothing of it was there.  (The sandbox's own /root is over the
+  limit and stayed read-only; the suite passed anyway.)
+- The isolation check accepts /etc on tmpfs (the copy).
+- Overlayfs itself is a kernel module away: `lfs-kernel config set
+  OVERLAY_FS=m` and a kernel build -- suggested, not done.
+
+## 1.14.550 -- make check runs on a copy of the system
+
+"please recheck the make check command so nothing bad can happen!"  Two
+releases in a row found a check that touched the real system (the real
+`setup --run --yes`, the real _allow_su_via_pam).  Auditing 900 checks for
+the next one is no guarantee, so the suite now cannot reach the system:
+
+- **It re-executes itself under `unshare --mount --uts --ipc --net --pid
+  --fork --mount-proc --kill-child`** (LFS_TEST_SANDBOX=<dir> marks the
+  inner run; a subset script inherits it).
+- **Mounts** (_sandbox_enter): every mount outside /proc, /sys, /dev, /tmp
+  is bound read-only to a handle first, then covered parents-first with an
+  overlay whose upper is a tmpfs (redirect_dir=on where the kernel has it).
+  The root mount is not covered whole: its top-level directories are, and /
+  goes read-only -- a new /sources is refused.  Without overlayfs (probed
+  once) each is a read-only bind instead; a mount that cannot be bound is
+  hidden under an empty tmpfs.  /tmp stays the real scratch (bound to
+  itself first when it is not a mount, so / going read-only spares it).
+  Sockets and FIFOs under /run are deleted from the view: they lead to real
+  daemons (init's initctl, the system bus).
+- **Kernel switches:** every mount under /sys read-only, /proc/sys
+  read-only, /proc/sysrq-trigger is /dev/null.
+- **/dev** is a tmpfs with null, zero, full, random, urandom, tty, ptmx,
+  pts, shm and the fd links -- no disks, rtc, rfkill, consoles, input.
+- **pid:** the suite is pid 1; it sees and signals only its own processes,
+  and a reboot() ends the namespace.  pid 1 ignores signals it has no
+  handler for: `trap 'exit 130' INT TERM` keeps Ctrl-C working (checked
+  through a pty: ends at once, $T cleaned).
+- **net:** loopback only (`ip link set lo up` where ip exists).
+- Root is still required (1.14.549).  No unshare / no namespaces: it stops
+  and says so.
+- Hermetic git: GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=$T/gitconfig (a
+  file: lfs-phases writes safe.directory with --global).  Five git checks
+  failed in the namespace -- the sandbox's commit signing goes through a
+  helper on localhost -- and a user's commit.gpgsign would do the same.
+- /dev/pts is a devpts of its own (newinstance, ptmxmode=0666) with
+  /dev/ptmx -> pts/ptmx: a bound /dev/ptmx finds no "pts" beside it, and
+  script(1) failed ("failed to create pseudo-terminal").
+- Checked: a probe inside wrote /etc, /usr, /home, ran useradd, tried
+  mkdir /zz-top (EROFS), /sys (EROFS), the network (no route); outside, none
+  of it was there.  A full run with a filesystem listing (path, mtime,
+  size, mode, owner of everything outside /tmp) before and after: nothing
+  of the suite's changed -- 324,000 entries, only the agent's own cache in
+  /root/.claude and the edited source tree differed.
+- **What the old suite did to the system** (1.14.549 run unisolated as root,
+  same listing): re-sorted /etc/passwd and /etc/group by id (lfs-helper
+  sort-users --run on the real files) and left /etc/passwd.bak and
+  /etc/group.bak holding the test account p_dmy7; created and removed test
+  accounts (passwd-, shadow-, subuid rotated); appended safe.directory
+  /tmp/lfstest.* lines to root's ~/.gitconfig (332 in the sandbox) and
+  "chmod 4755 /tmp/lfstest.*/wrap/suid" lines to
+  /root/.pkgusr-setid.requests (164); made /usr/src/pkgusr/p_root (run-all
+  logs, a .pkgusr-clean-pending) with no such account; refreshed the BLFS
+  book cache and ld.so.cache.  Nothing broken, all of it leftovers: the
+  user got the commands to find and remove them on the machine.
+- Mounts are read with their type: an autofs mount is hidden, not bound
+  (binding would trigger it).
+- agetty: the question was whether to let it watch the network with an
+  /etc/issue showing the address (\4).  Answer given: no -- with --noclear
+  on tty1 every address change prints the prompt again, which is the thing
+  being removed; --noissue.
+
+## 1.14.549 -- make check refuses to run as a user; the second login prompt explained
+
+- **make check as n76310: 870 PASS / 30 FAIL.**  Every FAIL was a check
+  that needs root (chown, throwaway accounts, dropping to nobody,
+  image_to_text refusing the desktop user).  The suite was written for root
+  and the earlier machine runs were root's.  It now stops at once when not
+  root, says so, and gives `su -c 'make check'` (exit 2).
+- **The quiet-setup check called the real _allow_su_via_pam** (1.14.547's
+  block): as root it would have edited /etc/pam.d/su_u_user; as the user it
+  warned "Permission denied", which is how it showed.  Stubbed; checked
+  with a PAM file present (unchanged).
+- **tty1's second login prompt -- found.**  util-linux 2.42.2, no
+  /etc/issue.  agetty 2.42 always opens a netlink socket (link + IPv4/IPv6
+  address groups; 2.41 only did with \4/\6 in the issue), wakes on any
+  network event at the prompt, re-reads the issue, and reprints when the
+  text "changed" -- and with no issue file both texts are NULL, which
+  issue_is_changed() counts as changed.  dhcpcd -b gets its address after
+  the prompt is up.  tty2-6 clear before the reprint (invisible); tty1 has
+  --noclear, so the prompt appears again below.  The fix keeps no issue
+  file: `--noissue` on the agetty lines.  With -i agetty returns from
+  eval_issue_file before the netlink setup, so it never listens.  No tool
+  manages /etc/inittab (lfs-backup carries it); the user edits it.
+  Check: `ip addr add 192.0.2.1/32 dev lo; ip addr del 192.0.2.1/32 dev lo`
+  from another tty makes tty1 print the prompt again; with --noissue not.
+- dhcpcd "already running": `network restart` printed nothing this time.
+
+## 1.14.548 -- make check no longer waits at a terminal
+
+"the make check is stuck here since more than an hour" -- right after "lfs
+asks packagemanager what the new system needs downloaded".
+
+- **The hang.**  The next check runs `$(packagemanager bootstrap --sources)`.
+  main() calls _warn_init_mismatch: a systemd book on a SysV system asks
+  "Keep using this book, and stop this warning?" when stdin is a terminal.
+  The question went to stdout -- into the capture -- and input() waited for
+  an answer nobody had been asked.  The sandbox runs with stdin /dev/null,
+  so it never asked there.  Reproduced in the sandbox under a pty.
+- **packagemanager:** the question needs BOTH stdin and stdout to be a
+  terminal (as first_run_setup already did).  It also stops `lfs
+  get-sources`, which captures the same command, from waiting.
+- **The suite:** `exec </dev/null` in the preamble -- it never reads the
+  terminal; a test that needs one makes one with script -qec.
+- **The test after it ran the real `setup --run --yes`.**  Where the modules
+  were installed it went on to stages 3-6 (blfs fetch, make-ca, the
+  certificates) as whoever ran make check.  Now the machine's state is read,
+  the modules read as missing, and pip, wget, install and stages 3-6 are
+  stubs that only say they were reached; the SKIP branch is gone.
+- **NO_COLOR=1 in the suite.**  Run under a pty, one more FAIL: "the
+  update report or the svn rule is wrong".  The report test's python wrote
+  to the terminal, so packagemanager coloured its report and the exact-line
+  assertions met escape codes.  That was the machine's 1064 as well (1.14.547
+  blamed the relayed `lfs update`; its stub stays, harmless).
+- Tests: the mismatch question with stdout captured / at a terminal; the
+  whole suite run under a pty whose input never ends.
+
+## 1.14.547 -- make check on the machine: 48 FAIL, every one accounted for
+
+The machine read 875 PASS / 48 FAIL; the sandbox 893 / 0.  Nearly all were
+the machine leaking into the suite -- tests reading the real system where
+they meant their own tree -- and three were real faults in the tools.
+
+- **The session leaked in (28, lfs-backup).**  PKGUSR_SYS_*, SHARED_*,
+  UMPV_SOCKET_DIR, LFS_DESKTOP_USER, LFS_HOME_USER from the login profile.
+  The preamble unsets them.
+- **A launcher in a pipe, from a terminal** (tool fix).  `[ -t 0 ] && [ -t 1 ]`
+  sent `launcher | x` through script(1), which copies the terminal into its
+  pty: a stray byte (a NUL in the test) came out with the program's text.
+  `[ -t 0 ]` alone now decides `exec su` -- su asks on stdin, stdout is not
+  its business.  `image_to_text | wl-copy` no longer needs the pty either.
+  Launchers are rewritten on the next app-users run (stale template).
+- **LFS_STORE is the only place looked** (tool fix, packagemanager).  With
+  it set, _shared_lfs_config still fell through to /usr/share/lfs/config.json
+  -- the machine's pkgusr_prefix p_ turned the disown test's `bin` into
+  p_bin (5 FAIL).  lfs reads its config from $LFS_STORE alone; so does
+  packagemanager now.  The test sets LFS_STORE to an empty store.
+- **NET_WIFI_SVCDIR is taken as given** (tool fix, net-wifi.sh).  A dir that
+  did not exist fell back to /usr/lib/services: the machine's wpa script
+  (wpa_supplicant-<profile>.conf directly in /etc/sysconfig) was read into
+  the test's tree.  Both test runs name their own dir.
+- **The rest, test isolation:** `blfs versions` answered on the machine
+  (libdrm_intel became "the module of libdrm"; libtiff-4 the page `tiff`):
+  `blfs() { :; }` in two report harnesses.  cargo-cbuild exists there:
+  the case uses cargo-cnowhere.  The shipped stacks/ beside packagemanager
+  held a satisfied wlroots line: the alternatives test loads a copy with no
+  stacks/.  The update report relayed the real `lfs update`: stubbed.  The
+  missing-lfs test mocks os.access too (/usr/bin/lfs exists).  LFS builds
+  util-linux without runuser and setpriv: the read-only-configure test
+  drops to nobody with python.
+- **Two files the zip no longer has** are in the repo (unzip does not
+  delete): packagemanager_install, stacks/modules-off.sh.  The FAIL text
+  says `git rm` now.
+- **GNU grep 3.8+ warns** "stray \ before -" and "stray \ before \"":
+  lfs-helper (MAKEFLAGS -j), lfs-kernel (-headers) and nine test greps use
+  `-e` now.  The sandbox's grep does not warn; the machine's does.
+- **Subset runs:** $T is 755 from the preamble (a block run alone missed
+  the chmod an earlier block made; three blocks failed in `--from`);
+  `rm -rf "${_fh:-}"`.
+- **app-users says only what changed.**  Every run printed each account's
+  chmod, usermods and groups -- 21 accounts.  Each setup step now runs only
+  where it differs (home 0700, group joins, the shared dir, the hub);
+  _ACTIVITY counts changes (_run, _changed()) and warnings; `user setup
+  --quiet` / `user launcher --quiet` (_quiet_unless_changed) show an
+  account's output only on a change, a warning or a failure.  app-users.sh
+  uses both and ends with one line: "N account(s) and their launchers
+  checked".
+- "2 entries ... keep their done marks" (was "keep its done mark").
+- git-nimbin: `icon=git` -- the icon is looked up by the launcher name.
+- **Not changed -- tty1's second login prompt.**  /run/agetty.reload is
+  made by agetty itself (O_CREAT on first wait), never touched after: not
+  the trigger.  agetty also wakes on network events and re-reads
+  /etc/issue; it reprints when the text changed -- and a MISSING issue
+  file counts as changed (agetty_issue_is_changed wants both texts).
+  dhcpcd -b gets the address after the prompt; with --noclear the reprint
+  lands below the first.  Suggested: a static /etc/issue (no \4 \6 \t \d
+  \U); asked for `cat -A /etc/issue; agetty --version`.
+- Still open: the "command not found" / "unbound variable" noise of
+  sliced functions in the suite (pkgusr_roots, is_never_adopt, WRAPPERS,
+  _NEVER_CLAIM, ...): harmless, every check passes, but it is noise.
+
+## 1.14.546 -- no claws-mail calendar; the sway hint reads includes
+
+- "i dont need claws-mail calender": apps.stack's claws-mail always
+  configures --disable-vcalendar-plugin (no libical test, no waiting for
+  bug 4942's release).  NEXT-TASK item gone.
+- Item 4 of "What to do next" (exec xdg-runtime-share in the sway config):
+  every app-users run printed "add exec xdg-runtime-share to
+  ~/.config/sway/config" while every account opened its windows -- the
+  grep read only that file.  sway_runs_share (app-users.sh): the config
+  and the files it `include`s (~, $HOME, $XDG_CONFIG_HOME, relative to the
+  config dir, globs), `exec xdg-runtime-share`, or `exec audio-start
+  pipewire|pulse` / bare audio-start with AUDIO=pipewire|pulse (audio-start
+  runs xdg-runtime-share).  The hint only when none.
+- Not changed: the "dhcpcd is already running" WARN on a network restart
+  (item 3) -- no log of it; asked rather than guessed.
+
+## 1.14.545 -- services.stack split: base.stack
+
+- The user chose "Split: services keeps only the boot services, and the
+  rest moves to a new stack, base".
+- base.stack (new): mytools, bash-completion, shell-env, btrfs-progs,
+  exfatprogs, dosfstools, efibootmgr, ntfs-3g, linux-pam, shadow-pam,
+  app-users -- the same lines and comments, in the same order.
+  services.stack: acpid, power, fcron, fcron-periodic, bluez,
+  blfs-bootscripts, bootscripts, mountpoints, lid, leds, syswatch.
+  system.stack: `include base` right before `include services` (syswatch
+  and the lid switch use mytools).  The Makefile installs stacks/* by
+  glob: base.stack arrives with make install.
+- _stack_take_moved(path, entries, donekeys), called where a stack run
+  loads its done set: a key this stack lacks, found in another stack's
+  .done whose stack file no longer declares it, moves here with its
+  .cfgsum line; an umbrella (system.stack) does not take what it only
+  includes.  So base's first run on the machine plans nothing new.
+- Every hint naming a moved entry says `stack base --only ...` (app-users,
+  mytools, shell-env, shadow-pam, linux-pam): packagemanager, lfs-helper,
+  lfs-backup (1.3.14), syswatch.sh, sway-session.sh, shadow-pam.sh,
+  mytools.sh, README, BUILD.md; comments in apps.stack, kernel.conf,
+  avoid.stack.  Tests: the moved-entry checks read base.stack; new block.
+- If the machine's services.stack was edited by hand, make install parks
+  the new one as .new and base.stack's entries would also be in the old
+  services.stack: told to check.
+
+## 1.14.544 -- the open tasks; umpv only for the accounts that name it
+
+"ok, move to the open tasks now" (NEXT-TASK's list):
+- shadow's login.defs: blfs `_keep_first_backup` -- `install|cp F F.orig`
+  in a configure becomes `{ [ -e F.orig ] || ...; }`: the pristine copy
+  is taken once.
+- the too-old dependency: `_python_deps_first(plan, why)` after the walk.
+  An installed dependency that is behind the book, a python distribution
+  (its pkg.lst has site-packages/*.dist-info), and REQUIRED by a package
+  this plan builds (the walk's recorded parent, `why`) is updated right
+  before that package.  C libraries, recommended deps and modules nobody
+  in the plan needs stay "NOT touched" (the gparted rule).
+- MIT-Kerberos: `_comment_transcripts` (a bare `<prog>` line followed by
+  `<prog>: ...` lines -- typed INTO the program) and
+  `_comment_reader_values` (a configure command, continuations and
+  here-document included, holding a __PLACEHOLDER__ from the book's
+  replaceable markup; python dunders excepted).  Whole-book diff, both
+  books (svn, 13.1-systemd), old vs new generator: 16 pages each changed --
+  BIND, Fluxbox, GPM, GTK-3, GTK-4 (their configure wrote
+  ~/.config/gtk-*/settings.ini with "__Adwaita__" into the package user's
+  home), MIT-Kerberos, NFS-Utils, NetworkManager, Postfix,
+  Power-profiles-daemon, Shadow, Tripwire, fop, mailx, sddm,
+  wpa_supplicant; every changed script passes bash -n.  SCRIPT_VERSION 24
+  (cached scripts regenerate; local ones in package homes do not).
+- poppler's cd rule: already done in 1.14.519 -- dropped from the list.
+- services.stack rename/split: needs a name -- asked.
+- "also limit the access to umpv to some accounts like youtube, the doku
+  (ard, zdf) and mpv": access kind `umpv` (_ACCESS_KINDS, app-users.sh's
+  share check; not in `full`), group <pfx>_share-umpv (main + those
+  accounts; _join_xdg_runtime_group, _leave_session_groups, purge).  The
+  umpv directory is that group's (xdg-runtime-share, profile.d), and the
+  profile exports UMPV_SOCKET_DIR only to its members; the launcher no
+  longer passes it (1.14.543 did, to every account).  youtube, dokus
+  (arte, ard, zdf) and mpv (orchester, lieder, umpv) have share=...,umpv.
+
+## 1.14.543 -- one umpv socket for every account
+
+- "each new click opens a new video instead of opening it after the first
+  one" -> "all shared-users shall by default share the same umpv socket as
+  the default user".  umpv (mpv >= 0.40) takes UMPV_SOCKET_DIR first, then
+  XDG_RUNTIME_DIR (each account's own /tmp/runtime-<acct>), and queues with
+  append-play.  mpv fchmods its IPC socket 0600 before bind.
+- app-users.sh writes all three, with the session pieces:
+  * xdg-runtime-share: mkdir $d/umpv, group <pfx>_xdg-runtime, 2770
+    (setgid: sockets get the group; no sticky, so a stale socket of
+    another account can be replaced by the next mpv).
+  * /etc/profile.d/xdg-runtime-share.sh: MAIN makes the same directory and
+    exports UMPV_SOCKET_DIR; a member of the group (a shared account) finds
+    it under /run/user/<uid>, /tmp/xdg-<main>, /tmp/xdg-<uid>.
+  * /etc/mpv/scripts/umpv-shared.lua: when input-ipc-server is exactly
+    $UMPV_SOCKET_DIR/.umpv, chmod g+rw once it exists (retries 50 x 0.1 s).
+    Checked with lupa against a stubbed mp API.
+  --check needs all three (old installs re-run).  The launcher template
+  passes UMPV_SOCKET_DIR=$_rt/umpv beside WAYLAND_DISPLAY.
+- Trade-off, told: mpv's IPC takes any command (`run`, `subprocess`), so
+  every account in the group can make the player's owner run programs.
+- To apply: make install; packagemanager stack services --only app-users
+  --run (writes the pieces, rewrites the launchers); log in again.
 
 ## 1.14.542 -- the video sites hand links to umpv
 

@@ -71,7 +71,7 @@ lfs run                       # everything up to the chroot, then enter it
 lfs-helper build-all          # inside: chapters 7-9
 packagemanager bootstrap --run   # wget, Python modules, BLFS book, certificates
 packagemanager stack list       # the stacks there are
-packagemanager stack system --run -k  # everything: sway, network, services, apps, tools, diag, dev, vision
+packagemanager stack system --run -k  # everything: sway, network, base, services, apps, tools, diag, dev, vision
 lfs-kernel --run              # the kernel, from /etc/pkgusr/kernel.conf
 ```
 
@@ -79,7 +79,7 @@ lfs-kernel --run              # the kernel, from /etc/pkgusr/kernel.conf
 after a reboot, a failure, or a cancel.
 
 An entry can carry `when="<shell>"`: it is built only where that command
-succeeds. `btrfs-progs` in services.stack is built on btrfs machines only.
+succeeds. `btrfs-progs` in base.stack is built on btrfs machines only.
 
 A stack can read its packages from another book. `from-book svn` in a stack
 file puts every book entry below it on the development book. Dependencies
@@ -371,7 +371,7 @@ app    browser      name=google share=display,audio dir=yes run="browser-mini ht
 The browser's accounts are in `sway.stack`, mpv's in `media.stack`,
 LibreOffice's and Claws Mail's in `apps.stack`. One line per launcher; an
 account with several launchers has several lines.
-`packagemanager stack services --only app-users --run` does what they share
+`packagemanager stack base --only app-users --run` does what they share
 (su without a password, the session group, the shell variables) and
 re-applies every account. `app-users.conf` ships empty; old lines in it
 still work. `packagemanager user create <name> --access ... --launcher` makes
@@ -390,6 +390,11 @@ A file you pass to a launcher is copied to `/tmp/open-<account>/` (yours,
 read-only for the account) and the copy is opened:
 `browser-mini Documents/page.html` works. Relative images of a page are not
 copied; put such a page in `~/Shared`. Copies are removed after a day.
+
+One player: `umpv` from you and from the accounts with `share=umpv`
+(youtube, dokus, mpv) joins the same running mpv
+(`$XDG_RUNTIME_DIR/umpv/.umpv`, group `<prefix>share-umpv`). Those accounts can
+control that player; the others keep their own.
 
 Signal: `signal` runs Signal Desktop as `u_signal` (apps.stack). Signal has
 no web version; the step installs Signal's own AppImage, signature checked,
@@ -731,6 +736,17 @@ bash test_lfs_crosschain.sh --only firmware ./lfs
 
 Each test encodes a bug that actually happened, with a comment explaining
 what broke.
+
+Run it as root. It runs isolated and cannot change the system:
+
+- Every directory outside `/tmp` is a copy-on-write overlay; whatever the
+  suite writes there is thrown away when it ends. `/` itself is read-only.
+- No network, and a `/dev` without disks or consoles.
+- `/sys` and `/proc/sys` are read-only.
+- It sees only its own processes.
+
+Without overlayfs the system is read-only instead, and checks that write it
+fail. It needs `unshare` (util-linux) and namespace support in the kernel.
 
 Run it from a directory holding all the tools — about 100 tests skip without
 them. A selection re-executes a generated subset (preamble + chosen blocks +

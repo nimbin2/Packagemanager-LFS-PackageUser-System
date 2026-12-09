@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.536)
+# AI-modified: Claude Opus 5.5 (1.14.547)
 # app-users.sh -- create the application accounts the stacks declare.
 #
 # THE STACKS ARE THE ONE PLACE (1.14.501).  Every account is an `app` line
@@ -62,6 +62,11 @@ if [ "${1:-}" = --check ]; then
     [ -n "$_m" ] || _m="$($PM config --show main-user 2>/dev/null | tr -d ' ')"
     _mh="$(getent passwd "$_m" 2>/dev/null | cut -d: -f6)"
     [ -z "$_mh" ] || [ ! -d "$_mh/Shared" ] || [ -L "$_mh/Shared" ] || exit 1
+    # the one umpv socket (1.14.543): the session makes its directory, the
+    # login shells name it, mpv opens the socket to the group
+    grep -q 'UMPV_SOCKET_DIR' "$PROFILE_D/xdg-runtime-share.sh" 2>/dev/null || exit 1
+    grep -q '/umpv' "${APP_USERS_XRS:-/usr/bin/xdg-runtime-share}" || exit 1
+    [ -f "${APP_USERS_MPV_SCRIPT:-/etc/mpv/scripts/umpv-shared.lua}" ] || exit 1
     exit 0
 fi
 
@@ -179,7 +184,8 @@ while IFS= read -r raw || [ -n "$raw" ]; do
     case "$lname" in *[!a-zA-Z0-9_.-]*) warn "$acct: launcher name '$lname' is not a plain name -- skipped"; continue ;; esac
     share="${share:-slim}"; dir="${dir:-yes}"; desktop="${desktop:-yes}"; launcher="${launcher:-yes}"
     # SHARE IS WHAT THE ACCOUNT MAY REACH OF YOUR SESSION (1.14.463):
-    #   display, audio, camera -- any of them, comma-separated
+    #   display, audio, camera, umpv -- any of them, comma-separated
+    #   (umpv: may hand videos to the one shared player, 1.14.544)
     #   slim = display        full = display,audio,camera       no = nothing
     # It used to be a level, and every shared account reached pipewire --
     # the microphone too -- whatever it said.
@@ -190,10 +196,10 @@ while IFS= read -r raw || [ -n "$raw" ]; do
     esac
     _bad=""
     for _w in ${share//,/ }; do
-        case "$_w" in display|audio|camera) ;; *) _bad="$_w" ;; esac
+        case "$_w" in display|audio|camera|umpv) ;; *) _bad="$_w" ;; esac
     done
     if [ -n "$_bad" ]; then
-        warn "$lname: share='$share' -- '$_bad' is not display, audio or camera (or slim, full, no) -- skipped"
+        warn "$lname: share='$share' -- '$_bad' is not display, audio, camera or umpv (or slim, full, no) -- skipped"
         continue
     fi
     # the account's settings: the union of its lines, any dir, all groups
@@ -211,12 +217,16 @@ while IFS= read -r raw || [ -n "$raw" ]; do
     L_PRIV+=("${priv:-no}")
 done < <(cat "$CONF"; [ -z "$STACK_LINES" ] || printf '\naccount | name\n%s\n' "$STACK_LINES")
 
-names=""
+# ONLY WHAT CHANGES IS SHOWN (1.14.547).  Every account was set up again on
+# every run, and each one printed its chmod, its usermods and its groups --
+# 21 accounts, a screen each, for nothing that had changed.  `user setup
+# --quiet` and `user launcher --quiet` print only a change or a warning.
+names="" n_acc=0
 for name in $accounts; do
     # CREATE IT IF IT IS NOT THERE: `user setup` needs an existing account,
     # `user create` makes one and then applies the same setup.
     if id "$PREFIX$name" >/dev/null 2>&1; then
-        set -- user setup "$name"
+        set -- user setup "$name" --quiet
     else
         note "$PREFIX$name does not exist yet -- creating it"
         set -- user create "$name"
@@ -224,13 +234,12 @@ for name in $accounts; do
     set -- "$@" --access "${A_SHARE[$name]:-none}"
     [ "${A_DIR[$name]:-}" = yes ] && set -- "$@" --share-dir
     [ -n "${A_GROUPS[$name]:-}" ] && set -- "$@" --groups "${A_GROUPS[$name]}"
-    note "$name: $PM $*"
     if $PM "$@"; then
-        names="$names $name"
+        names="$names $name"; n_acc=$((n_acc + 1))
     else
         warn "$name: setup failed -- not added to the PAM list, no launchers"
+        note "   $PM $*"
     fi
-    echo
 done
 
 for i in "${!L_NAME[@]}"; do
@@ -242,9 +251,9 @@ for i in "${!L_NAME[@]}"; do
     [ "${L_DESK[$i]}" = yes ] || set -- "$@" --no-desktop
     [ -n "${L_ICON[$i]}" ] && set -- "$@" --icon "${L_ICON[$i]}"
     [ "${L_PRIV[$i]:-no}" = yes ] && set -- "$@" --private
-    note "${L_NAME[$i]} (as $PREFIX$acct)"
-    $PM "$@" || warn "${L_NAME[$i]}: launcher failed"
+    $PM "$@" --quiet || warn "${L_NAME[$i]} (as $PREFIX$acct): launcher failed"
 done
+[ "$n_acc" -gt 0 ] && note "$n_acc account(s) and their launchers checked -- any change is shown above"
 # A LAUNCHER LEFT IN FRONT OF A SYSTEM COMMAND goes: a line renamed from
 # git to git-nimbin left ~/bin/git, and `git` kept opening a browser.
 $PM user remove-launcher --hiding --run || warn "could not check ~/bin for launchers hiding a command"
@@ -270,6 +279,36 @@ fetch_to() {  # url file
     if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"
     elif command -v wget >/dev/null 2>&1; then wget -q -O "$2" "$1"
     else echo "no curl or wget" >&2; return 1; fi
+}
+
+# DOES THE SESSION RUN xdg-runtime-share?  (1.14.546)  The hint "add exec
+# xdg-runtime-share to your sway config" came on every run while every
+# account opened its windows: the grep read only the config file itself.
+# The session runs it when the config, or a file it includes, says
+#   exec xdg-runtime-share, or
+#   exec audio-start pipewire|pulse -- or a bare audio-start with AUDIO=
+#   pipewire or pulse in /etc/sysconfig/audio: audio-start runs it too.
+sway_runs_share() {   # <sway config> <its owner's home>
+    local cfg="$1" home="$2" dir inc f mode files
+    dir="$(dirname "$cfg")"
+    files="$cfg"
+    while IFS= read -r inc; do
+        inc="${inc%%#*}"; inc="${inc%"${inc##*[![:space:]]}"}"
+        inc="${inc/#\~/$home}"; inc="${inc//\$\{HOME\}/$home}"; inc="${inc//\$HOME/$home}"
+        inc="${inc//\$\{XDG_CONFIG_HOME\}/$home/.config}"; inc="${inc//\$XDG_CONFIG_HOME/$home/.config}"
+        case "$inc" in /*) ;; "") continue ;; *) inc="$dir/$inc" ;; esac
+        for f in $inc; do [ -f "$f" ] && files="$files"$'\n'"$f"; done
+    done < <(sed -nE 's/^[[:space:]]*include[[:space:]]+//p' "$cfg" 2>/dev/null)
+    mode="$(sed -n 's/^AUDIO=//p' /etc/sysconfig/audio 2>/dev/null | tail -n1)"
+    printf '%s\n' "$files" | while IFS= read -r f; do
+        sed -nE 's/^[[:space:]]*exec(_always)?[[:space:]]+(--no-startup-id[[:space:]]+)?//p' "$f" 2>/dev/null
+    done | awk -v mode="$mode" '
+        $1 ~ /(^|\/)xdg-runtime-share$/ { ok = 1 }
+        $1 ~ /(^|\/)audio-start$/ {
+            m = ($2 == "") ? mode : $2
+            if (m == "pipewire" || m == "pulse") ok = 1
+        }
+        END { exit !ok }'
 }
 if [ "${#S_CMD[@]}" -gt 0 ]; then
     mkdir -p "$SETUP_DB" && chmod 700 "$SETUP_DB"
@@ -608,8 +647,10 @@ if [ -z "$pfx" ]; then
     warn "no collector prefix -- the session group cannot be named"
 else
     XDG_GROUP="${pfx%_}_xdg-runtime"
+    MAIN_UID="$(id -u "$MAIN" 2>/dev/null)"
     SHARE_DISPLAY="${pfx%_}_share-display"
     SHARE_AUDIO="${pfx%_}_share-audio"
+    SHARE_UMPV="${pfx%_}_share-umpv"
     cat > /usr/bin/xdg-runtime-share <<SHARE
 #!/bin/bash
 $MARKER
@@ -622,20 +663,23 @@ $MARKER
 #   wayland-N              group $SHARE_DISPLAY, g+rw   (access: display)
 #   pipewire-0             group $SHARE_AUDIO,   g+rw   (access: audio)
 #   pulse/ + pulse/native  group $SHARE_AUDIO           (access: audio)
+#   umpv/                  group $SHARE_UMPV, 2770   (access: umpv)
+#                          the ONE player of you and those accounts
 # pipewire-0-manager (the control socket), the sway IPC socket and the
 # session bus are NOT shared.  An account gets what its line in
 # app-users.conf names (share = display,audio,camera).
-gx=$XDG_GROUP; gd=$SHARE_DISPLAY; ga=$SHARE_AUDIO
+gx=$XDG_GROUP; gd=$SHARE_DISPLAY; ga=$SHARE_AUDIO; gu=$SHARE_UMPV
 d="\${XDG_RUNTIME_DIR:-}"
 if [ -z "\$d" ] || [ ! -d "\$d" ] || [ ! -O "\$d" ]; then
     echo "xdg-runtime-share: XDG_RUNTIME_DIR is not a directory of yours" >&2; exit 1
 fi
-for g in "\$gx" "\$gd" "\$ga"; do
+for g in "\$gx" "\$gd" "\$ga" "\$gu"; do
     if ! id -Gn | tr ' ' '\n' | grep -qx "\$g"; then
         echo "xdg-runtime-share: you are not in \$g yet -- log out and in again" >&2; exit 1
     fi
 done
 chgrp "\$gx" "\$d" && chmod 0710 "\$d" || exit 1
+mkdir -p "\$d/umpv" && [ -O "\$d/umpv" ] && chgrp "\$gu" "\$d/umpv" && chmod 2770 "\$d/umpv"
 # the sockets appear as the compositor and pipewire start: look for a while
 for _i in \$(seq 1 "\${1:-30}"); do
     for s in "\$d"/wayland-[0-9]*; do
@@ -663,14 +707,65 @@ $MARKER
 if [ "\$(id -un)" = "$MAIN" ] && [ -n "\${XDG_RUNTIME_DIR:-}" ] && [ -O "\$XDG_RUNTIME_DIR" ]; then
     chgrp $XDG_GROUP "\$XDG_RUNTIME_DIR" 2>/dev/null && chmod 0710 "\$XDG_RUNTIME_DIR" 2>/dev/null
 fi
+# ONE umpv FOR YOU AND THE ACCOUNTS THAT HAND VIDEOS TO IT (1.14.543/544):
+# umpv looks for its player in \$UMPV_SOCKET_DIR/.umpv first.  The directory
+# is $MAIN's, group $SHARE_UMPV, 2770 -- an account with share=umpv may make
+# the socket there, /etc/mpv/scripts/umpv-shared.lua opens it to the group
+# (mpv makes it 0600).  Whoever reaches it can command the player, so only
+# the accounts that name umpv are in the group; the others keep their own.
+if [ "\$(id -un)" = "$MAIN" ]; then
+    if [ -n "\${XDG_RUNTIME_DIR:-}" ] && [ -O "\$XDG_RUNTIME_DIR" ]; then
+        mkdir -p "\$XDG_RUNTIME_DIR/umpv" 2>/dev/null
+        [ -O "\$XDG_RUNTIME_DIR/umpv" ] && chgrp $SHARE_UMPV "\$XDG_RUNTIME_DIR/umpv" 2>/dev/null \
+            && chmod 2770 "\$XDG_RUNTIME_DIR/umpv" 2>/dev/null
+        export UMPV_SOCKET_DIR="\$XDG_RUNTIME_DIR/umpv"
+    fi
+elif [ -z "\${UMPV_SOCKET_DIR:-}" ] && id -Gn 2>/dev/null | tr ' ' '\n' | grep -qx $SHARE_UMPV; then
+    for _r in /run/user/$MAIN_UID /tmp/xdg-$MAIN /tmp/xdg-$MAIN_UID; do
+        [ -d "\$_r/umpv" ] && { export UMPV_SOCKET_DIR="\$_r/umpv"; break; }
+    done
+    unset _r
+fi
 PROF
     chmod 644 "$PROFILE_D/xdg-runtime-share.sh"
     chown root:root "$PROFILE_D/xdg-runtime-share.sh" 2>/dev/null
+    # mpv makes its IPC socket 0600 -- only its maker could connect.  For
+    # the shared one, the player opens it to the directory's group itself.
+    MPV_SCRIPT="${APP_USERS_MPV_SCRIPT:-/etc/mpv/scripts/umpv-shared.lua}"
+    mkdir -p "$(dirname "$MPV_SCRIPT")"
+    cat > "$MPV_SCRIPT" <<'LUA'
+-- written by stacks/app-users.sh -- safe to delete, regenerated
+-- umpv-shared.lua -- THE ONE umpv SOCKET (1.14.543): you and the accounts
+-- with share=umpv.
+-- umpv starts mpv with --input-ipc-server=$UMPV_SOCKET_DIR/.umpv; mpv makes
+-- that socket 0600, so only the account that started the player could add
+-- to it.  This opens it to the directory's group (2770, <prefix>share-umpv:
+-- the main user and the accounts that name umpv).  Any other IPC socket is
+-- left as mpv made it.
+local utils = require 'mp.utils'
+local dir = os.getenv("UMPV_SOCKET_DIR") or ""
+local path = mp.get_property("input-ipc-server") or ""
+dir = dir:gsub("/+$", "")
+if dir == "" or path ~= dir .. "/.umpv" then return end
+local tries = 0
+local function open_up()
+    tries = tries + 1
+    if utils.file_info(path) then
+        mp.command_native({ name = "subprocess", args = { "chmod", "g+rw", path },
+                            playback_only = false, capture_stdout = true, capture_stderr = true })
+    elseif tries < 50 then
+        mp.add_timeout(0.1, open_up)        -- the socket is made as mpv starts
+    end
+end
+open_up()
+LUA
+    chmod 644 "$MPV_SCRIPT"
     note "session group: $XDG_GROUP"
     note "   wrote /usr/bin/xdg-runtime-share and $PROFILE_D/xdg-runtime-share.sh"
+    note "   umpv: one player for the accounts with share=umpv ($SHARE_UMPV); $MPV_SCRIPT opens its socket to them"
     _mh="$(getent passwd "$MAIN" | cut -d: -f6)"
     if [ -f "$_mh/.config/sway/config" ] \
-       && ! grep -q 'xdg-runtime-share' "$_mh/.config/sway/config"; then
+       && ! sway_runs_share "$_mh/.config/sway/config" "$_mh"; then
         note "   add to $_mh/.config/sway/config (not edited -- it is yours):"
         note "     exec xdg-runtime-share"
     fi

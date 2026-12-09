@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.542)
+# AI-modified: Claude Opus 5.5 (1.14.553)
 # End-to-end test for lfs crosschain script generation.
 #
 # Builds a REAL (tiny) package through a REAL generated script: unpack from a
@@ -119,7 +119,9 @@ safe = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(\"\"|''|)$"
                   r"|^[A-Za-z_][A-Za-z0-9_]*=\"\$\(dirname [^\n]*\)[^$`]*\"$")
 first = bounds[sel[0] - 1][0]
 for i in range(marks[0], first):
-    if not heredoc[i] and safe.match(lines[i].strip()):
+    # (top-level lines only: `_up="$(dirname "$_up")"` inside a loop matched,
+    #  and every selection past it began with "_up: unbound variable")
+    if not heredoc[i] and not lines[i][:1].isspace() and safe.match(lines[i]):
         out.append(lines[i])
 for n in sel:
     s, e = bounds[n - 1]
@@ -189,7 +191,210 @@ LFS_BOOK="${2:-$(_find_book)}"
 # that RUN a script find it through PKGUSR_LIB, as the real runners do.
 PHASES_LIB="$(cd "$(dirname "$LFS_TOOL")" && pwd)/lfs-phases"
 export PKGUSR_LIB="$PHASES_LIB"
+# ROOT, OR NOT AT ALL (1.14.549).  The suite chowns, makes and removes
+# throwaway accounts and drops to nobody; it was written for root.  Run as
+# the main user it read 870 PASS / 30 FAIL, every FAIL a check that needs
+# root -- 30 false alarms.  It stops instead, and says how to run it.
+if [ "$(id -u)" != 0 ]; then
+    echo "  make check runs as root (it chowns, makes and removes test accounts," >&2
+    echo "  and drops to nobody).  As $(id -un) checks that need root would fail:" >&2
+    echo "    su -c 'make check'" >&2
+    exit 2
+fi
+# A COPY OF THE SYSTEM, NOT THE SYSTEM (1.14.550).  "please recheck the make
+# check command so nothing bad can happen!"  The suite runs as root on the
+# real machine, and a check that forgets a stub changes the real thing: the
+# quiet-setup check called the real _allow_su_via_pam (1.14.549), the setup
+# check ran the real `setup --run --yes` (1.14.548).  Finding each one after
+# the fact is not a guarantee.  So the suite runs in namespaces of its own:
+#   mount   every directory outside /tmp is an overlay whose writes land in
+#           a tmpfs and vanish with the run; / itself is read-only.  Without
+#           overlayfs the same directories are read-only instead.
+#   devices a /dev with null, zero, full, random, urandom, tty, ptmx, pts,
+#           shm -- no disks, no rtc, no rfkill, no consoles
+#   kernel  /sys and /proc/sys read-only, /proc/sysrq-trigger is /dev/null
+#   pid     it sees and signals only its own processes; a reboot() ends it
+#   net     only its own loopback: nothing is fetched, nothing reconfigured
+#   uts/ipc its own hostname, its own SysV IPC
+# What is left of the machine: /tmp (scratch, the suite's own directories)
+# and /dev/shm.
+_sandbox_mounts() {   # mount points, parents first: <depth> <fstype> <path>
+    awk '{ for (i = 7; i <= NF; i++) if ($i == "-") break; print $(i + 1), $5 }' \
+        /proc/self/mountinfo | while IFS=' ' read -r f m; do
+        m="$(printf '%b' "$m")"
+        printf '%d %s %s\n' "$(printf '%s' "$m" | tr -cd / | wc -c)" "$f" "$m"
+    done | sort -n -k1,1 -s | uniq
+}
+_sandbox_enter() {
+    local top="$LFS_TEST_SANDBOX" m d n i=0 ovl=1 how
+    # only ever in the namespace unshare made: there this shell is pid 1.
+    # LFS_TEST_SANDBOX found in an ordinary environment must not lay these
+    # mounts over the machine's own /etc and /usr.
+    [ "$$" = 1 ] || return 1
+    # /tmp stays the real scratch: make it a mount of its own first, so it is
+    # neither read-only with / nor hidden under the tmpfs below
+    mountpoint -q /tmp || mount --bind /tmp /tmp || return 1
+    mount -t tmpfs -o mode=0700 lfscheck "$top" || return 1
+    mkdir -p "$top/lower" "$top/rw" "$top/dev" || return 1
+    # 1. a handle on every mount AS IT IS, before anything covers it
+    local -a targets=() lowers=()
+    while read -r _ f m; do
+        case "$m" in
+            /proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/tmp|/tmp/*) continue ;;
+        esac
+        i=$((i + 1))
+        mkdir -p "$top/lower/$i"
+        # (read-only, so the handle itself is no way back to the real thing;
+        #  a mount that cannot even be bound is hidden below, and so is an
+        #  automount, which binding would trigger)
+        if [ "$f" != autofs ] && mount --bind "$m" "$top/lower/$i" 2>/dev/null; then
+            mount -o remount,bind,ro "$top/lower/$i" 2>/dev/null
+            lowers+=("$top/lower/$i")
+        else
+            lowers+=("")
+        fi
+        targets+=("$m")
+    done < <(_sandbox_mounts)
+    _sandbox_cover() {   # <path> <lower>: an overlay, else read-only, else hidden
+        local p="$1" lo="$2" k="$3"
+        mkdir -p "$top/rw/$k/u" "$top/rw/$k/w"
+        [ -n "$lo" ] || { mount -t tmpfs -o ro,size=4k lfscheck-hidden "$p"; return; }
+        if [ "$ovl" = 1 ]; then
+            mount -t overlay "lfscheck-$k" \
+                -o "lowerdir=$lo,upperdir=$top/rw/$k/u,workdir=$top/rw/$k/w,redirect_dir=on" "$p" 2>/dev/null \
+            || mount -t overlay "lfscheck-$k" \
+                -o "lowerdir=$lo,upperdir=$top/rw/$k/u,workdir=$top/rw/$k/w" "$p" 2>/dev/null \
+            && return 0
+        fi
+        # NO OVERLAYFS (1.14.551): the machine has none, and with every
+        # directory read-only 55 checks failed -- each one made a test account
+        # or wrote root's home.  The small directories those need are copied
+        # whole into the tmpfs instead; the big ones stay read-only.
+        case "$p" in
+            /etc|/root|/run)
+                if [ "$(du -sxm "$lo" 2>/dev/null | cut -f1)" -le 256 ] 2>/dev/null \
+                   && mkdir -p "$top/rw/$k/copy" && cp -a "$lo/." "$top/rw/$k/copy/" 2>/dev/null \
+                   && mount --bind "$top/rw/$k/copy" "$p" 2>/dev/null; then
+                    return 0
+                fi ;;
+        esac
+        { mount --bind "$lo" "$p" && mount -o remount,bind,ro "$p"; } 2>/dev/null && return 0
+        mount -t tmpfs -o ro,size=4k lfscheck-hidden "$p"
+    }
+    # overlayfs at all?  try it once on a scratch pair
+    mkdir -p "$top/probe/l" "$top/probe/u" "$top/probe/w" "$top/probe/m"
+    mount -t overlay lfscheck-probe -o "lowerdir=$top/probe/l,upperdir=$top/probe/u,workdir=$top/probe/w" \
+        "$top/probe/m" 2>/dev/null && umount "$top/probe/m" || ovl=0
+    # (LFS_TEST_NO_OVERLAY=1: the fallback, on a machine that has overlayfs)
+    [ -n "${LFS_TEST_NO_OVERLAY:-}" ] && ovl=0
+    # 2. cover them, parents first.  The root mount is not covered whole (it
+    #    is what we stand on): its top-level directories are, and / itself
+    #    goes read-only -- a new /sources is refused, not made.
+    for i in "${!targets[@]}"; do
+        m="${targets[$i]}"
+        if [ "$m" = / ]; then
+            [ -n "${lowers[$i]}" ] || return 1
+            for d in "${lowers[$i]}"/*; do
+                n="${d##*/}"
+                [ -d "$d" ] && [ ! -L "$d" ] || continue
+                case "$n" in proc|sys|dev|tmp) continue ;; esac
+                mountpoint -q "/$n" && continue    # its own mount: below
+                _sandbox_cover "/$n" "$d" "root-$n" || return 1
+            done
+        else
+            _sandbox_cover "$m" "${lowers[$i]}" "m$i" || return 1
+        fi
+    done
+    mount -o remount,bind,ro / || return 1
+    # without overlayfs /var is read-only: its scratch is a tmpfs
+    if [ "$ovl" = 0 ] && [ -d /var/tmp ]; then
+        mount -t tmpfs -o mode=1777 lfscheck-vartmp /var/tmp || return 1
+    fi
+    # sockets and FIFOs under /run lead to the real daemons (init's initctl,
+    # the system bus): gone from this view
+    find /run -xdev \( -type s -o -type p \) -delete 2>/dev/null
+    # 3. the kernel's switches
+    while read -r _ f m; do
+        case "$m" in /sys|/sys/*) mount -o remount,bind,ro "$m" 2>/dev/null ;; esac
+    done < <(_sandbox_mounts)
+    mount --bind /proc/sys /proc/sys && mount -o remount,bind,ro /proc/sys || return 1
+    [ -e /proc/sysrq-trigger ] && { mount --bind /dev/null /proc/sysrq-trigger || return 1; }
+    # 4. a /dev with nothing that reaches hardware
+    mount --rbind /dev "$top/dev" || return 1
+    mount -t tmpfs -o mode=0755,size=1m lfscheck-dev /dev || return 1
+    for n in null zero full random urandom tty; do
+        [ -e "$top/dev/$n" ] || continue
+        : > "/dev/$n" && mount --bind "$top/dev/$n" "/dev/$n" || return 1
+    done
+    # ptys from a devpts of its own: a bound /dev/ptmx finds no "pts" beside
+    # it and script(1) failed with "failed to create pseudo-terminal"
+    mkdir /dev/pts /dev/shm || return 1
+    mount -t devpts -o newinstance,ptmxmode=0666,mode=0620,gid=5 lfscheck-pts /dev/pts 2>/dev/null \
+        || mount -t devpts -o newinstance,ptmxmode=0666,mode=0620 lfscheck-pts /dev/pts \
+        || mount --rbind "$top/dev/pts" /dev/pts || return 1
+    ln -s pts/ptmx /dev/ptmx
+    [ -d "$top/dev/shm" ] && { mount --rbind "$top/dev/shm" /dev/shm || return 1; }
+    ln -s /proc/self/fd /dev/fd; ln -s /proc/self/fd/0 /dev/stdin
+    ln -s /proc/self/fd/1 /dev/stdout; ln -s /proc/self/fd/2 /dev/stderr
+    umount -l "$top/dev"
+    # 5. the network: loopback only
+    command -v ip >/dev/null 2>&1 && ip link set lo up 2>/dev/null
+    # 6. stand in the copy: the old working directory is the real one
+    cd "$(pwd -P)" || return 1
+    [ "$ovl" = 1 ] && how="a copy of the system: what it writes outside /tmp is thrown away" \
+                   || how="copies of /etc, /root and /run, the rest read-only (no overlayfs)"
+    echo "  (make check runs on $how; no network, no devices)"
+}
+if [ -z "${LFS_TEST_SANDBOX:-}" ]; then
+    if ! unshare --mount --uts --ipc --net --pid --fork --mount-proc --propagation private true 2>/dev/null; then
+        echo "  make check runs in namespaces of its own, so it cannot change the system," >&2
+        echo "  and this kernel or unshare will not make them (mount, pid, net, uts, ipc)." >&2
+        exit 2
+    fi
+    _sbd="$(mktemp -d /tmp/lfscheck.XXXXXX)" || exit 2
+    trap 'rmdir "$_sbd" 2>/dev/null' EXIT
+    trap 'exit 130' INT TERM
+    # --kill-child: Ctrl-C ends unshare, and with it everything inside
+    unshare --mount --uts --ipc --net --pid --fork --mount-proc --propagation private \
+        --kill-child env LFS_TEST_SANDBOX="$_sbd" bash "$0" "$@"
+    exit $?
+fi
+_sandbox_enter || { echo "  !! could not set up the private copy of the system -- not running" >&2; exit 2; }
+# the suite is pid 1 here, and pid 1 ignores a signal it has no handler for:
+# without this, Ctrl-C would not stop it
+trap 'exit 130' INT TERM
+# NO TERMINAL ON STDIN (1.14.548).  make check sat "for more than an hour":
+# a captured `packagemanager bootstrap --sources` asked a question into the
+# capture and read the terminal for the answer.  The sandbox always ran with
+# stdin /dev/null; the machine from a shell.  A test that needs a terminal
+# makes one (script -qec).
+exec </dev/null
+# ...and no colour: a tool that writes straight to the terminal colours its
+# report, and the update report's assertions met escape codes there -- the
+# machine's FAIL "the update report or the svn rule is wrong" (1.14.548)
+export NO_COLOR=1
+# THE MACHINE'S OWN SESSION STAYS OUT (1.14.547).  On the built system a
+# login shell carries /etc/profile.d's exports -- PKGUSR_SYS_MAIN_USER=n76310
+# and friends, SHARED_<ACCOUNT>, UMPV_SOCKET_DIR -- and the tools read them
+# first: 28 lfs-backup assertions failed there and nowhere else, each test's
+# "bob" overruled by the real main user.  Every block starts from none of
+# them; a block that wants one sets it.
+for _v in $(compgen -e); do
+    case "$_v" in
+        PKGUSR_SYS_*|SHARED_*|UMPV_SOCKET_DIR|LFS_DESKTOP_USER|LFS_HOME_USER) unset "$_v" ;;
+    esac
+done
+unset _v
 T=$(mktemp -d /tmp/lfstest.XXXXXX)
+# git without anyone's config: a global commit.gpgsign (or a signing helper
+# on localhost, unreachable in the suite's network) failed every commit the
+# git checks make.  A file of its own, since lfs-phases writes safe.directory
+# with --global (1.14.550).
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/gitconfig"
+: > "$GIT_CONFIG_GLOBAL"
+# traversable from the start: package users run below it, and a block run
+# alone (--only/--from) missed the chmod an earlier block made (1.14.547)
+chmod 755 "$T"
 # THE DESKTOP IS FIVE FILES (1.14.320): wayland, media and sway build as one
 # (sway.stack includes the other two), apps and tools beside them.  A check
 # for an ENTRY reads them all, in build order, with the include lines taken
@@ -227,6 +432,17 @@ bad() { echo "  FAIL  $1"; _tick fail; }
 # run looked like a broken one and the real failures had to be counted by
 # hand every time.
 skip() { echo "  SKIP  $1"; _tick skip; }
+# THE TOOLS' OUTPUT WORDS, FOR LIFTED FUNCTIONS (1.14.552).  Blocks lift one
+# function out of lfs-helper and run it; it says what it does with soft,
+# note, detail and hint, which the block never lifted -- every run printed
+# "soft: command not found" and the like, 30 lines of stderr between the
+# results.  Plain versions here (lfs-helper's, without colour); soft runs
+# its command and, as in a build, a failure does not stop the caller.  A
+# block that tests one of them lifts the real one over this.
+note()   { echo "$*"; }
+detail() { echo "$*"; }
+hint()   { echo "$*"; }
+soft()   { shift; [ "${1:-}" = "--" ] && shift; "$@" >/dev/null 2>&1; return 0; }
 
 # Lift ONE function out of a bash source file, to exercise it in isolation.
 #
@@ -255,6 +471,36 @@ _slice_fn() {   # _slice_fn <file> <fn>
         }
         inside { print; if (substr($0, 1, length(ind) + 1) == ind "}" ) inside = 0 }
     ' "$1"
+}
+
+# THE INSTALL-DIRECTORY RULES, LIFTED WHOLE (1.14.552).  Seven blocks lifted
+# is_install_dir and its friends four or six evals at a time, and each left
+# out a different helper: "is_never_adopt: command not found", "pkgusr_roots:
+# command not found", "WRAPPERS: unbound variable" -- a missing rule read as
+# "no", so the blocks passed on less than the tool does.  One place, all of
+# it, with lfs-helper's own defaults for what it reads.
+_lift_install_dir_rules() {   # <lfs-helper>; then eval the output
+    local f
+    for f in install_dirs_list install_dir_patterns matches_install_pattern \
+             is_install_dir never_adopt_list is_never_adopt pkgusr_roots; do
+        _slice_fn "$1" "$f"
+    done
+    cat <<'LIFTDEF'
+: "${SNAP_ROOT:=/}" "${PKGUSR_ROOT:=/usr/src/pkgusr}" "${CFGUSR_ROOT:=/usr/src/cfg}"
+: "${WRAPPERS:=/usr/lib/pkgusr}" "${INSTALLDIRS:=/nonexistent/installdirs.lst}"
+LIFTDEF
+}
+# ...and the never-claim rules: four blocks lifted the three functions but
+# not the array they fill ("_NEVER_CLAIM: unbound variable"), 1.14.552.
+_lift_never_claim_rules() {   # <lfs-helper>; then eval the output
+    echo "_NEVER_CLAIM=(); _TAB=\$'\\t'"
+    # (what never_claim_list reads, with lfs-helper's defaults; a block
+    #  that sets one keeps its own)
+    echo ': "${SNAP_ROOT:=/}" "${SRCROOT:=${SNAP_ROOT%/}/usr/src}" "${ETC:=${SNAP_ROOT%/}/etc}"'
+    echo ': "${STATE:=$SRCROOT/lfs-pkgusr}" "${WRAPPERS:=${SNAP_ROOT%/}/usr/lib/pkgusr}"'
+    _slice_fn "$1" never_claim_list
+    _slice_fn "$1" _never_claim_load
+    _slice_fn "$1" is_never_claimed
 }
 
 # _setid_table <lfs-helper>: what _setid_known PRINTS, from the repo's
@@ -407,9 +653,8 @@ else
     ok "missing tarball fails cleanly"
 fi
 
-echo
-echo "  PASS: $PASS   FAIL: $FAIL"
-[ "$(_fail_total)" -eq 0 ]
+# (an interim "PASS: 0   FAIL: 0" stood here, read from a counter nothing
+#  updates any more -- after 14 passes; only the final count is printed)
 
 # ---- tarball name resolution against a real-world /sources listing --------- #
 # Regression guard: book titles are messy (Util-linux-2.41.1, XML::Parser-2.47,
@@ -441,7 +686,6 @@ for title, want in cases:
 sys.exit(1 if bad else 0)
 PY
 _count_rc $?
-echo "  PASS: $(_pass_total)   FAIL: $(_fail_total) (incl. tarball-name cases above)"
 
 # ---- source vs documentation tarballs -------------------------------------- #
 # tcl ships tcl8.6.16-html.tar.gz alongside tcl8.6.16-src.tar.gz, and the docs
@@ -594,7 +838,7 @@ if [ -f "$helper_src" ]; then
       # Stub it to the shared tree this fixture set up.
       eval "$(_slice_fn "$helper_src" clean_stale_source)"
       build_root_for() { printf '%s' "$BUILD_ROOT"; }
-      clean_stale_source demo "$stl/script.sh" )
+      clean_stale_source demo "$stl/script.sh" >/dev/null )
     if [ -d "$stl/build/demo-9.9" ]; then
         bad "stale source tree was not cleared before the build"
     elif [ ! -f "$stl/sources/demo-9.9.tar.gz" ]; then
@@ -871,7 +1115,7 @@ _count_rc $?
 # they keep the previous owner -- which is why bison stayed owned by root.
 helper_src="$(dirname "$LFS_TOOL")/lfs-helper"
 if [ -f "$helper_src" ]; then
-    grep -q '\-newer "\$stamp"' "$helper_src" \
+    grep -q -e '-newer "\$stamp"' "$helper_src" \
         && ok "files modified during a build are reassigned, not just new ones" \
         || bad "only newly-created files get the package user's ownership"
     # a stamp must exist; WHERE it lives is checked below (not /tmp)
@@ -990,6 +1234,7 @@ fi
 helper_src="$(dirname "$LFS_TOOL")/lfs-helper"
 if [ -f "$helper_src" ]; then
     out="$( eval "$(sed -n '/^pkg_owner_name() {/,/^}/p' "$helper_src")"
+            pkgusr_prefix_for() { :; }   # no prefix: the names themselves
             for n in Python python-tmp GCC gcc-pass1 libstdcpp \
                      Binutils-pass2 XML::Parser util-linux-tmp; do
                 printf '%s=%s\n' "$n" "$(pkg_owner_name "$n")"
@@ -1262,10 +1507,7 @@ if [ -f "$helper_src" ]; then
         || bad "a needs-user exit is reported as a build failure"
     # /boot and the ESP must never be adoptable by a package
     ( SNAP_ROOT=/
-      eval "$(sed -n '/^install_dirs_list() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^install_dir_patterns() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^matches_install_pattern() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^is_install_dir() {/,/^}/p' "$helper_src")"
+      eval "$(_lift_install_dir_rules "$helper_src")"
       INSTALLDIRS=""; is_install_dir /boot && is_install_dir /boot/efi ) \
         && ok "/boot and the ESP can never be adopted by a package" \
         || bad "/boot could be chowned to a package user"
@@ -1580,22 +1822,26 @@ fi
 python3 - "$LFS_TOOL" <<'PY23'
 import sys, os, tempfile, importlib.machinery as m
 lfs = m.SourceFileLoader('lfs', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 if not hasattr(lfs, "_copy_resolv_conf"):
     print("  FAIL  nothing gives the chroot a resolver config"); sys.exit(1)
 d = tempfile.mkdtemp(); os.makedirs(os.path.join(d, "etc"))
-lfs._copy_resolv_conf(d)
+quiet(lfs._copy_resolv_conf, d)
 p = os.path.join(d, "etc", "resolv.conf")
 if os.path.isfile("/etc/resolv.conf") and not os.path.isfile(p):
     print("  FAIL  resolv.conf was not copied"); sys.exit(1)
 # an existing, usable config must not be clobbered
 open(p, "w").write("nameserver 9.9.9.9\n")
-lfs._copy_resolv_conf(d)
+quiet(lfs._copy_resolv_conf, d)
 if "9.9.9.9" not in open(p).read():
     print("  FAIL  an existing resolv.conf was overwritten"); sys.exit(1)
 # ...but the book's PLACEHOLDER file is not a usable config
 open(p, "w").write("domain <Your Domain Name>\n"
                    "nameserver <IP address of your primary nameserver>\n")
-lfs._copy_resolv_conf(d)
+quiet(lfs._copy_resolv_conf, d)
 if "<IP address" in open(p).read():
     print("  FAIL  a placeholder resolv.conf was treated as usable"); sys.exit(1)
 print("  PASS  the chroot gets DNS; real configs kept, placeholders replaced")
@@ -1942,16 +2188,34 @@ fi
 # It must REFUSE rather than half-run when the wheels were never downloaded.
 # There is no network on a fresh system, so "try it and see" is a hang.
 #
-# On a system that is ALREADY bootstrapped there is nothing left for setup to
-# install, so exit 0 with an empty sources dir is the truth, not the bug this
-# guards against.  That state is skipped, not failed -- the refusal path can
-# only be exercised where something is still missing.
-_sbx="$T/setup-empty"; mkdir -p "$_sbx"
-_o="$(LFS_SOURCES_DIR="$_sbx" python3 "$pm_src" setup --run --yes 2>&1)"; _rc=$?
-if [ "$_rc" -eq 0 ] && ! printf '%s\n' "$_o" | grep -q '^  --  '; then
-    echo "  SKIP  setup has nothing left to install on this system"
-else
+# NEVER THE REAL THING (1.14.548).  This ran the real `setup --run --yes`:
+# on the machine the modules were installed, so it went on to stages 3-6 --
+# blfs fetch, make-ca, the certificates -- as whoever ran make check, and
+# sat at a password prompt it had captured (stuck "for more than an hour").
+# The state is the machine's, but the modules read as missing, and every
+# step that would change something only says it was reached.
+_sbx="$T/setup-empty"; mkdir -p "$_sbx" "$T/setup-site"
+_o="$(LFS_SOURCES_DIR="$_sbx" python3 - "$pm_src" "$T/setup-site" 2>&1 <<'PYSETUPRUN'
+import sys, importlib.machinery as m
+pm = m.SourceFileLoader("pm", sys.argv[1]).load_module()
+_real = pm._bootstrap_state
+def _state():
+    st = _real()
+    st["site"] = sys.argv[2]
+    st["wheels"] = [w[:4] + (False,) for w in st["wheels"]]
+    return st
+pm._bootstrap_state = _state
+pm._bootstrap_finish = lambda st, yes: print("REACHED stages 3-6") or []
+pm.pip_install_module = lambda *a, **k: print("REACHED pip") or False
+pm._install_via_self = lambda *a, **k: print("REACHED install") or False
+pm._setup_install_wget = lambda *a, **k: print("REACHED wget") or False
+sys.argv = ["packagemanager", "setup", "--run", "--yes"]
+pm.main()
+PYSETUPRUN
+)"; _rc=$?
 _p=""
+printf '%s\n' "$_o" | grep -q '^REACHED' \
+    && _p="$_p;setup --run went on without its wheels: $(printf '%s' "$_o" | grep -m1 '^REACHED')"
 [ "$_rc" -ne 0 ] || _p="$_p;setup --run succeeded with no wheels on disk"
 printf '%s\n' "$_o" | grep -q 'get-sources' \
     || _p="$_p;it does not say where the wheels were supposed to come from"
@@ -1963,7 +2227,6 @@ if [ -n "$_p" ]; then
     done
 else
     ok "setup stops when the wheels are missing, and says which"
-fi
 fi
 fi
 
@@ -2048,12 +2311,7 @@ if [ -f "$helper_src" ]; then
     # conflating them is what once made /root root:install drwxrwx---, and what
     # made /sources root:install 775, dropping the o+w a build needs.
     ( SNAP_ROOT=/; INSTALLDIRS=""
-      eval "$(sed -n '/^install_dirs_list() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^install_dir_patterns() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^matches_install_pattern() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^is_install_dir() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^never_adopt_list() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^is_never_adopt() {/,/^}/p' "$helper_src")"
+      eval "$(_lift_install_dir_rules "$helper_src")"
       is_install_dir /sources && is_install_dir /build \
         && is_install_dir /usr/src \
         && is_never_adopt /sources && is_never_adopt /build \
@@ -2191,10 +2449,7 @@ fi
 helper_src="$(dirname "$LFS_TOOL")/lfs-helper"
 if [ -f "$helper_src" ]; then
     ( SNAP_ROOT=/; INSTALLDIRS=""
-      eval "$(sed -n '/^install_dirs_list() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^install_dir_patterns() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^matches_install_pattern() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^is_install_dir() {/,/^}/p' "$helper_src")"
+      eval "$(_lift_install_dir_rules "$helper_src")"
       for d in /usr/share/zsh/site-functions /usr/share/applications \
                /usr/lib/girepository-1.0 /usr/share/glib-2.0/schemas \
                /usr/lib/systemd/system /usr/libexec; do
@@ -2510,10 +2765,14 @@ store = tempfile.mkdtemp()
 os.environ["LFS_STORE"] = store
 os.makedirs(os.path.join(store, "books"), exist_ok=True)
 lfs = m.SourceFileLoader('lfs', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 lfs.remote_versions = lambda: ["12.3", "12.4", "12.4-systemd"]
 def try_set(v):
     try:
-        lfs.cmd_set_default(argparse.Namespace(version=v))
+        quiet(lfs.cmd_set_default, argparse.Namespace(version=v))
         return True                       # accepted
     except SystemExit:
         return False                      # refused
@@ -2863,10 +3122,7 @@ if [ -f "$helper_src" ]; then
 
     # the header trees are shared by nature and must never be adopted at all
     ( SNAP_ROOT=/; INSTALLDIRS=""
-      eval "$(sed -n '/^install_dirs_list() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^install_dir_patterns() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^matches_install_pattern() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^is_install_dir() {/,/^}/p' "$helper_src")"
+      eval "$(_lift_install_dir_rules "$helper_src")"
       is_install_dir /usr/include || exit 1
       exit 0 ) \
         && ok "/usr/include itself is a shared install directory" \
@@ -3256,13 +3512,17 @@ esac
 python3 - "$LFS_TOOL" <<'PY48'
 import sys, os, tempfile, importlib.machinery as m
 lfs = m.SourceFileLoader('lfs', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 root = tempfile.mkdtemp()
 os.makedirs(os.path.join(root, "usr", "src", "lfs-pkgusr", "manifests"))
 os.makedirs(os.path.join(root, "usr"), exist_ok=True)
 script = ("mkdir -p %s/usr/include/c++/15.2.0/experimental\n"
           "echo hdr > %s/usr/include/c++/15.2.0/experimental/algorithm\n"
           % (root, root))
-lfs._run_tracked("gcc-pass2", script, as_lfs=False, lfs=root)
+quiet(lfs._run_tracked, "gcc-pass2", script, as_lfs=False, lfs=root)
 dirs = os.path.join(root, "usr", "src", "lfs-pkgusr", "manifests", "gcc-pass2.dirs")
 problems = []
 if not os.path.isfile(dirs) or not open(dirs).read().strip():
@@ -3390,10 +3650,7 @@ esac
 # without asking.  /usr/include is shared; its SUBTREES belong to gcc.
 if [ -f "$helper_src" ]; then
     ( SNAP_ROOT=/; INSTALLDIRS=""
-      eval "$(sed -n '/^install_dirs_list() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^install_dir_patterns() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^matches_install_pattern() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^is_install_dir() {/,/^}/p' "$helper_src")"
+      eval "$(_lift_install_dir_rules "$helper_src")"
       is_install_dir /usr/include || exit 1
       is_install_dir /usr/include/c++/15.2.0/bits && exit 1
       exit 0 ) \
@@ -4336,12 +4593,14 @@ PYHC
         printf '%s' "$_io2" | grep -qE '^  installed +1\.2\.3' \
             || _p="$_p;info does not show the bare version number"
     fi
-    # the label column: {colors.normal:<9} padded the ESCAPE SEQUENCE
-    printf '%s' "$_pd" | grep -q "colors.normal:<9" \
-        && _p="$_p;the why label pads a colour code instead of the word"
     # and info must PRINT the version, both the installed one and the book's
     # (1.14.497: print_package_info, rows `installed` and `newest`)
-    _pd="$(sed -n '/^def print_package_info(/,/^def /p' "$pm_src")"
+    _pd="$(sed -n '/^def print_package_info(/,/^def /p' "$pm_src"; _slice_def "$pm_src" _info_row)"
+    # the label column: {colors.normal:<9} padded the ESCAPE SEQUENCE.  (This
+    # read $_pd before it was set -- "_pd: unbound variable" -- and so never
+    # checked anything; 1.14.552)
+    printf '%s' "$_pd" | grep -q "colors.normal:<9" \
+        && _p="$_p;the why label pads a colour code instead of the word"
     printf '%s' "$_pd" | grep -q '_info_row("installed"' \
         || _p="$_p;info does not print the installed version as a field"
     printf '%s' "$_pd" | grep -q '_info_row("newest"' \
@@ -4370,7 +4629,7 @@ _au="$(dirname "$LFS_TOOL")/stacks/app-users.sh"
 _ac2="$(dirname "$LFS_TOOL")/stacks/app-users.conf"
 if [ -f "$_au" ] && [ -f "$_ac2" ]; then
     bash -n "$_au" || _p="$_p;app-users.sh does not parse"
-    grep -qE '^cfg +app-users' "$(dirname "$LFS_TOOL")/stacks/services.stack" \
+    grep -qE '^cfg +app-users' "$(dirname "$LFS_TOOL")/stacks/base.stack" \
         || _p="$_p;nothing runs the app-users step"
     # ONE NAMESPACE FOR THIS SYSTEM'S FACTS, AND IT MUST BE INERT.
     # PKGUSR_BASE, PKGUSR_CONFIG and PKGUSR_LIB are READ by the tools as
@@ -5024,7 +5283,7 @@ PYCL
     if [ -f "$_sp" ] && [ -f "$_sc" ]; then
         bash -n "$_sp" || _p="$_p;shadow-pam.sh does not parse"
         grep -qE '^cfg +shadow-pam' \
-            "$(dirname "$LFS_TOOL")/stacks/services.stack" \
+            "$(dirname "$LFS_TOOL")/stacks/base.stack" \
             || _p="$_p;nothing rebuilds shadow after linux-pam"
         grep -q 'update shadow --reinstall --regenerate' "$_sp" \
             || _p="$_p;it does not rebuild shadow against pam"
@@ -5130,7 +5389,7 @@ PYCL
             || _p="$_p;su_u_user, which root runs, is not forced to root ownership"
         grep -q 'cached as done, but its check fails' "$_pmf" \
             || _p="$_p;a cached cfg entry is never re-checked"
-        grep -qE '^cfg +app-users +\\$' "$(dirname "$LFS_TOOL")/stacks/services.stack" \
+        grep -qE '^cfg +app-users +\\$' "$(dirname "$LFS_TOOL")/stacks/base.stack" \
             || _p="$_p;cfg app-users has no expect= to re-check"
         # REGROUP A DIRECTORY (1.14.276): a command, dispatched, that asks
         # and shows a plan before it changes anything
@@ -5196,7 +5455,7 @@ print(m._versioned_script_in(sys.argv[1]))" "$_vd" 2>/dev/null | tail -1; rm -rf
         case "$_vs" in */install_Mesa-26.1.7) ;; *) _p="$_p;script runs the alphabetically first version, not the installed one ($_vs)" ;; esac
         # THE su TRAP: shadow's configure writes su WITHOUT the pam_exec
         # line, so app-users must run after shadow-pam to put it back.
-        _svs="$(dirname "$LFS_TOOL")/stacks/services.stack"
+        _svs="$(dirname "$LFS_TOOL")/stacks/base.stack"
         _i_sp="$(grep -nE '^cfg +shadow-pam' "$_svs" | head -1 | cut -d: -f1)"
         _i_au="$(grep -nE '^cfg +app-users' "$_svs" | head -1 | cut -d: -f1)"
         [ -n "$_i_sp" ] && [ -n "$_i_au" ] && [ "$_i_sp" -lt "$_i_au" ] \
@@ -5331,11 +5590,11 @@ print(m._versioned_script_in(sys.argv[1]))" "$_vd" 2>/dev/null | tail -1; rm -rf
 
     # ...and linux-pam is now a WANTED package, not an avoided one: su
     # without a password needs pam_exec, which needs pam
-    grep -qE '^book +linux-pam' "$(dirname "$LFS_TOOL")/stacks/services.stack" \
+    grep -qE '^book +linux-pam' "$(dirname "$LFS_TOOL")/stacks/base.stack" \
         || _p="$_p;nothing installs linux-pam, so passwordless su cannot work"
     grep -qE '^avoid +linux-pam' "$_av" \
         && _p="$_p;linux-pam is both built and avoided"
-    _lpo="$(python3 - "$pm_src" "$(dirname "$LFS_TOOL")/stacks/services.stack" <<'PYLP'
+    _lpo="$(python3 - "$pm_src" "$(dirname "$LFS_TOOL")/stacks/base.stack" <<'PYLP'
 import sys, types, os
 os.environ["PKGUSR_CONFIG"] = "/dev/null"
 mod = types.ModuleType("pm"); mod.__file__ = sys.argv[1]
@@ -5347,7 +5606,7 @@ PYLP
 )"
     [ "$_lpo" = OK ] || _p="$_p;$_lpo"
     # the shadow rebuild is the dangerous half and must stay manual
-    grep -B14 -E '^book +linux-pam' "$(dirname "$LFS_TOOL")/stacks/services.stack" \
+    grep -B14 -E '^book +linux-pam' "$(dirname "$LFS_TOOL")/stacks/base.stack" \
         | grep -q 'update shadow --reinstall' \
         || _p="$_p;nothing says shadow must be rebuilt for pam to be read"
     grep -qE '^(book|git|tar) +shadow' "$(dirname "$LFS_TOOL")"/stacks/*.stack \
@@ -5633,12 +5892,7 @@ _count_rc $?
 helper_src="$(dirname "$LFS_TOOL")/lfs-helper"
 if [ -f "$helper_src" ]; then
     ( SNAP_ROOT=/; INSTALLDIRS=""
-      eval "$(sed -n '/^install_dirs_list() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^install_dir_patterns() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^matches_install_pattern() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^is_install_dir() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^never_adopt_list() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^is_never_adopt() {/,/^}/p' "$helper_src")"
+      eval "$(_lift_install_dir_rules "$helper_src")"
       for d in /tmp /var/tmp /root /home; do is_install_dir "$d" || exit 1; done
       exit 0 ) \
         && ok "/tmp, /var/tmp, /root and /home are never adopted" \
@@ -5664,7 +5918,7 @@ if [ -f "$pmt" ]; then
     bb="$(sed -n '/^def _blfs_book_available/,/^def /p' "$pmt")"
     case "$bb" in
         *'run_blfs(\["books"\])'*)
-            bad "book availability is asked of `blfs books`, which lists the site too" ;;
+            bad "book availability is asked of 'blfs books', which lists the site too" ;;
         *) ok "book availability is checked on disk, not from a listing" ;;
     esac
     grep -q 'printError("Could not install: "' "$pmt" \
@@ -5912,7 +6166,8 @@ fi
 # to stdout lands inside whatever a caller is capturing.  The config-conflict
 # note was read back as part of the value it stood next to.  (1.11.28)
 if [ -f "$pmt" ]; then
-    _pw="$(grep 'def printWarning' "$pmt")"
+    # (the whole function: it counts warnings too since 1.14.547)
+    _pw="$(_slice_def "$pmt" printWarning)"
     case "$_pw" in
         *sys.stderr*) : ;;
         *) _p="$_p;packagemanager warns onto stdout, polluting captured output" ;;
@@ -7235,7 +7490,10 @@ if "UNCHECKED" not in rn:
     problems.append("a failed consult is not reported as unchecked")
 # functional: with no lfs present the answer is 'failed', never 'current'
 _which = pm.shutil.which
+_access = pm.os.access
 pm.shutil.which = lambda x: None
+# (and not at /usr/bin either: on the built system it IS there, 1.14.547)
+pm.os.access = lambda p, m: False if p == "/usr/bin/lfs" else _access(p, m)
 try:
     _r = pm._lfs_update_report([])
     kind = _r[0] if isinstance(_r, tuple) else "current" if _r == [] else "lines"
@@ -7243,6 +7501,7 @@ try:
         problems.append("a missing lfs reads as a clean bill of health")
 finally:
     pm.shutil.which = _which
+    pm.os.access = _access
 # a script from the other book is not an old script
 lfs_hdr = "### lfs-crosschain-script v17: shadow\n"
 if not hasattr(pm, "_is_lfs_book_script"):
@@ -7792,7 +8051,7 @@ PYWRAP
     # gets a shell reading the terminal and waits there forever -- which is
     # exactly how a build sat idle for twenty minutes with no compiler under
     # it.
-    python3 - "$_bt" <<'PYSUB' || _p="$_p;a bare `bash -e` from the book still hangs the build"
+    python3 - "$_bt" <<'PYSUB' || _p="$_p;a bare 'bash -e' from the book still hangs the build"
 import sys, importlib.machinery as m
 b = m.SourceFileLoader('b', sys.argv[1]).load_module()
 out = b._unwrap_interactive_subshell("bash -e\nfor p in a b; do echo $p; done\nexit")
@@ -9068,7 +9327,7 @@ if [ -f "$pmt" ]; then
         && ok "an existing user can be set up after the fact" \
         || bad "the setup only happens at creation time"
     grep -q '"setup"' "$pmt" \
-        && ok "`user setup` is registered" \
+        && ok "'user setup' is registered" \
         || bad "the setup command is not reachable"
     # it must refuse on a user that does not exist, rather than half-creating
     cs="$(sed -n '/^def cmd_user_setup/,/^def _write_desktop_entry/p' "$pmt")"
@@ -9148,7 +9407,10 @@ PY
         # A MENU ENTRY HAS NO TERMINAL (1.14.295).  su fails without one and
         # its message goes nowhere, so the entry "does nothing".  The launcher
         # must notice and give it a pty.
-        if grep -q 'if \[ -t 0 \] && \[ -t 1 \]' "$pmt" && grep -q 'script -qec' "$pmt"; then
+        # A terminal on stdin is enough for su (1.14.547): `app | wl-copy` from
+        # a terminal no longer goes through script, which echoed stray input.
+        if grep -q 'if \[ -t 0 \]; then' "$pmt" && grep -q 'script -qec' "$pmt" \
+           && ! grep -q 'if \[ -t 0 \] && \[ -t 1 \]' "$pmt"; then
             ok "with no terminal the launcher gives su a pty"
         else
             bad "the launcher runs su with no pty: every .desktop entry does nothing"
@@ -10620,12 +10882,7 @@ if [ -f "$helper_src" ]; then
         && ok "protected-from-adoption is separate from shared" \
         || bad "the two ideas are still conflated"
     ( SNAP_ROOT=/; INSTALLDIRS=""
-      eval "$(sed -n '/^never_adopt_list() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^is_never_adopt() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^install_dirs_list() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^install_dir_patterns() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^matches_install_pattern() {/,/^}/p' "$helper_src")"
-      eval "$(sed -n '/^is_install_dir() {/,/^}/p' "$helper_src")"
+      eval "$(_lift_install_dir_rules "$helper_src")"
       # never group-writable
       for d in /root /home /tmp /var/tmp; do
           install_dirs_list | grep -qx "$d" && exit 1
@@ -11053,6 +11310,10 @@ fi
 python3 - "$LFS_TOOL" "$LFS_BOOK" <<'PYCFG8'
 import sys, importlib.machinery as m
 lfs = m.SourceFileLoader('lfs', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 problems = []
 try:
     from bs4 import BeautifulSoup
@@ -11067,7 +11328,7 @@ soup = BeautifulSoup(open(sys.argv[2], encoding='utf-8', errors='replace').read(
 secs = {sid: (t, sec) for sid, t, sec in lfs.iter_sections(soup)}
 
 for name, sid in lfs.CHROOT_CONFIG_STEPS_8:
-    e = lfs._resolve_section(secs, sid)
+    e = quiet(lfs._resolve_section, secs, sid)
     if not e:
         problems.append("%s: '%s' resolves to no section" % (name, sid))
     elif not e[1]["commands"]:
@@ -11081,7 +11342,7 @@ if lfs._resolve_section(secs, "Adding nsswitch.conf") is None:
 if lfs._resolve_section(secs, "zzz-no-such-section") is not None:
     problems.append("a nonexistent section resolves to something")
 # an ambiguous fragment must NOT be resolved by picking the first match
-if lfs._resolve_section(secs, "Configuring") is not None:
+if quiet(lfs._resolve_section, secs, "Configuring") is not None:
     problems.append("an ambiguous title fragment is silently resolved")
 
 # /tools deletion and stripping are opt-in: neither should ever be a default.
@@ -12269,9 +12530,7 @@ fi
 helper_src="$(dirname "$LFS_TOOL")/lfs-helper"
 if [ -f "$helper_src" ]; then
   _o="$( SNAP_ROOT=/
-      eval "$(_slice_fn "$helper_src" never_claim_list)"
-      eval "$(_slice_fn "$helper_src" _never_claim_load)"
-      eval "$(_slice_fn "$helper_src" is_never_claimed)"
+      eval "$(_lift_never_claim_rules "$helper_src")"
       for f in /usr/share/info/dir /etc/ld.so.cache /var/cache/ldconfig/aux-cache; do
           is_never_claimed "$f" || echo "$f can still be claimed by a package"
       done
@@ -12338,7 +12597,7 @@ _count_rc $?
 helper_src="$(dirname "$LFS_TOOL")/lfs-helper"
 if [ -f "$helper_src" ]; then
   _p=""
-  _slice_fn "$helper_src" _vfy_build_user_leftovers | grep -q '\-user lfs' \
+  _slice_fn "$helper_src" _vfy_build_user_leftovers | grep -q -e '-user lfs' \
       || _p="$_p;verify cannot find files the build user still owns"
   _slice_fn "$helper_src" _vfy_build_user_leftovers | grep -q 'real_chown -h root:root' \
       || _p="$_p;verify --fix cannot hand the build user's leftovers back to root"
@@ -12855,9 +13114,7 @@ fi
 helper_src="$(dirname "$LFS_TOOL")/lfs-helper"
 if [ -f "$helper_src" ]; then
   _o="$( ETC=/etc; SNAP_ROOT=/
-      eval "$(_slice_fn "$helper_src" never_claim_list)"
-      eval "$(_slice_fn "$helper_src" _never_claim_load)"
-      eval "$(_slice_fn "$helper_src" is_never_claimed)"
+      eval "$(_lift_never_claim_rules "$helper_src")"
       for f in /etc/passwd /etc/passwd- /etc/group /etc/group- \
                /etc/shadow /etc/gshadow /etc/.pwd.lock; do
           is_never_claimed "$f" || echo "$f can be claimed by a package"
@@ -13243,9 +13500,7 @@ helper_src="$(dirname "$LFS_TOOL")/lfs-helper"
 if [ -f "$helper_src" ]; then
   _o="$( ETC=/etc; SNAP_ROOT=/; STATE=/usr/src/lfs-pkgusr
       WRAPPERS=/usr/lib/pkgusr
-      eval "$(_slice_fn "$helper_src" never_claim_list)"
-      eval "$(_slice_fn "$helper_src" _never_claim_load)"
-      eval "$(_slice_fn "$helper_src" is_never_claimed)"
+      eval "$(_lift_never_claim_rules "$helper_src")"
       command -v is_never_claimed >/dev/null 2>&1 \
           || { echo "there is no is_never_claimed"; exit 0; }
       for f in "$STATE/manifests/gcc.files" "$STATE/scripts/gcc.sh" \
@@ -13378,7 +13633,7 @@ fi
 # (1.12.0) packagemanager_install is retired -- the check inverted: its
 # PRESENCE anywhere in the shipped tree is now the bug.
 if [ -f "$(dirname "$LFS_TOOL")/packagemanager_install" ]; then
-  bad "the retired packagemanager_install is back in the tree"
+  bad "the retired packagemanager_install is back in the tree (left by an unzip over the repo? git rm packagemanager_install)"
 else
   ok "the fifth tool stays retired"
 fi
@@ -13400,9 +13655,7 @@ fi
 helper_src="$(dirname "$LFS_TOOL")/lfs-helper"
 if [ -f "$helper_src" ]; then
   _o="$( ETC=/etc; SNAP_ROOT=/; STATE=/usr/src/lfs-pkgusr; WRAPPERS=/usr/lib/pkgusr
-      eval "$(_slice_fn "$helper_src" never_claim_list)"
-      eval "$(_slice_fn "$helper_src" _never_claim_load)"
-      eval "$(_slice_fn "$helper_src" is_never_claimed)"
+      eval "$(_lift_never_claim_rules "$helper_src")"
       command -v is_never_claimed >/dev/null 2>&1 \
           || { echo "there is no is_never_claimed"; exit 0; }
       for f in /var/mail/lfs /var/mail/p_gcc; do
@@ -14119,8 +14372,7 @@ fi
 # left the directory behind -- a real bootstrap ended with ten husks beside
 # the roots (/usr/src/p_wget, /usr/src/p_requests, ...).  fix-home is the one
 # implementation of the whole repair; the other two tools must call it.
-echo
-echo "== fix-home repairs a misplaced home, and only as much as is safe =="
+# (the only block that printed a header of its own; the results say it)
 _fh="$T/fixhome"; mkdir -p "$_fh/etc" "$_fh/src/pkgusr" "$_fh/state"
 mkdir -p "$_fh/src/pkgusr/p_wget/log" "$_fh/src/p_wget/log" "$_fh/src/p_requests"
 echo 'shared profile' > "$_fh/src/pkgusr/p_wget/.bash_profile"
@@ -14727,6 +14979,10 @@ PYCFGSRC
 python3 - "$pm_src" <<'PYTWOREADERS' || _p="$_p;a dependency key is passed to meson as a build option"
 import sys, os, tempfile, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 d = tempfile.mkdtemp()
 conf = os.path.join(d, "fixes.conf")
 open(conf, "w").write("[mesa]\nneeds = glslang\nllvm = enabled\n")
@@ -14734,7 +14990,7 @@ script = os.path.join(d, "install_Mesa-1")
 open(script, "w").write("#!/bin/bash\nmeson setup ..\n")
 os.environ["PM_PACKAGE_FIXES"] = conf
 os.environ["PM_MACHINE_CONF"] = "/nonexistent"
-pm.apply_machine_opts("mesa", script)
+_quiet(pm.apply_machine_opts, "mesa", script)
 body = open(script).read()
 assert "-Dneeds=" not in body, body
 assert "-Dllvm=enabled" in body, body
@@ -14742,7 +14998,7 @@ assert "-Dllvm=enabled" in body, body
 # repaired, not left to fail forever: merging is idempotent, so nothing else
 # would ever take it out
 open(script, "w").write("#!/bin/bash\nmeson setup -Dneeds=glslang -Dllvm=enabled ..\n")
-pm.apply_machine_opts("mesa", script)
+_quiet(pm.apply_machine_opts, "mesa", script)
 body = open(script).read()
 assert "-Dneeds=" not in body, body
 assert "-Dllvm=enabled" in body, body
@@ -15215,9 +15471,9 @@ fi
 # one file and install(1) refused:
 #   install: '.../install_p_nss' and '.../install_p_nss' are the same file
 _p=""
-[ "$(_slice_fn "$helper_src" cmd_build | grep -c '\-ef "\$staged"')" -ge 2 ] \
+[ "$(_slice_fn "$helper_src" cmd_build | grep -c -e '-ef "\$staged"')" -ge 2 ] \
     || _p="$_p;staging does not notice that the source IS the destination"
-[ "$(grep -c '\-ef "\$staged"' "$helper_src")" -ge 2 ] \
+[ "$(grep -c -e '-ef "\$staged"' "$helper_src")" -ge 2 ] \
     || _p="$_p;only one of the two staging paths checks for the same file"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do
@@ -16188,7 +16444,11 @@ for _i in 1 2 3; do
         python3 - "$pm_src" "$_mo/idem" <<'PYIDEM' >/dev/null 2>&1
 import sys, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
-pm.apply_machine_opts('libassuan', sys.argv[2])
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
+_quiet(pm.apply_machine_opts, 'libassuan', sys.argv[2])
 PYIDEM
 done
 [ "$(grep -c -- '--disable-doc' "$_mo/idem")" = 1 ] \
@@ -16197,7 +16457,11 @@ PM_MACHINE_CONF="$_mo/auto.conf" python3 - "$pm_src" "$_mo/install_libassuan-1" 
     || _p="$_p;machine.conf cannot pass an option to an autotools package"
 import sys, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
-pm.apply_machine_opts('libassuan', sys.argv[2])
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
+_quiet(pm.apply_machine_opts, 'libassuan', sys.argv[2])
 body = open(sys.argv[2]).read()
 assert "./configure --disable-doc --prefix=/usr" in body, body
 PYAUTO
@@ -16213,7 +16477,11 @@ python3 - "$pm_src" "$_mo/install_Mesa-2" <<'PYSPACED' \
     || _p="$_p;a book option written with a space survives the machine.conf merge"
 import sys, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
-pm.apply_machine_opts('mesa', sys.argv[2])
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
+_quiet(pm.apply_machine_opts, 'mesa', sys.argv[2])
 body = open(sys.argv[2]).read()
 assert "gallium-drivers=auto" not in body, body
 assert body.count("gallium-drivers=radeonsi") == 1, body
@@ -16224,7 +16492,11 @@ PM_MACHINE_CONF="$_mo/m.conf" python3 - "$pm_src" "$_mo/install_Mesa-1" <<'PYMO'
     || _p="$_p;machine.conf options are not merged into a fresh script"
 import sys, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
-pm.apply_machine_opts('mesa', sys.argv[2])
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
+_quiet(pm.apply_machine_opts, 'mesa', sys.argv[2])
 t = open(sys.argv[2]).read()
 assert '-Dgallium-drivers=radeonsi' in t and 'auto' not in t
 PYMO
@@ -16308,7 +16580,7 @@ fi
 _slice_fn "$helper_src" _pm_add_account | grep -q '_repair_misplaced_home' \
     && ok "pm-install account creation runs the one home repair" \
     || bad "pm-install creates accounts without the home repair"
-rm -rf "$_fh"
+rm -rf "${_fh:-}"
 
 # ---- the runner moved out of every script  (1.14.0) -------------------------- #
 # A generated script was ~230 lines for 5 lines of book commands: source
@@ -17116,6 +17388,10 @@ _pmB="$(dirname "$LFS_TOOL")/packagemanager"
 python3 - "$_pmB" "$T/order" <<'PYORD' || _p="$_p;a package is not ordered after the tool its commands call"
 import sys, os, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 d = sys.argv[2]; os.makedirs(d, exist_ok=True)
 pm._tool_available = lambda t: False              # nothing installed
 def sc(n, body):
@@ -17141,7 +17417,7 @@ assert moved2 == [], moved2
 # and a tool the plan BUILDS is not also reported as missing
 pm._tool_available = lambda t: False
 pm._MISSING_TOOLS.clear()
-pm._warn_missing_build_tools("libaom", steps[0][3])
+_quiet(pm._warn_missing_build_tools, "libaom", steps[0][3])
 assert "cmake" in pm._MISSING_TOOLS
 in_plan = {a.lower() for a, _n, _r, _p in out}
 for t in list(pm._MISSING_TOOLS):
@@ -17971,6 +18247,9 @@ for _h in ("_stdint_type", "_dep_name_forms", "_pc_providers", "_package_providi
 print('note() { echo "$*"; }; pkgusr_home_for() { echo "/nonexistent/$1"; }')
 print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
+# the machine's book list is not the case under test: with blfs installed
+# libdrm_intel read as "the module of libdrm, NOT installed"
+print('blfs() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
 print('phase_done() { return 1; }; missing_dirs_from_log() { :; }')
 print('SNAP_ROOT="/"; s="/x"; staged="/x"; auto_repair=1; auto_fix=0; _perm_ish=0')
@@ -18432,10 +18711,11 @@ print('}')
 PYSLICE4
 sed -i "s|^SRCROOT=.*|SRCROOT=\"$_mf\"|" "$_mf/rep.sh"
 bash -n "$_mf/rep.sh" || _p="$_p;the report does not parse"
-printf "../meson.build:28:10: ERROR: Program 'cargo-cbuild' not found or not executable\n" \
+# (a program no machine has: cargo-cbuild itself is on the one that builds librsvg)
+printf "../meson.build:28:10: ERROR: Program 'cargo-cnowhere' not found or not executable\n" \
     > "$_mf/log"
 # 1. a package's record CLAIMS the file: name it and rebuild it
-printf '/usr/bin/cargo-cbuild\n/usr/bin/cargo-capi\n' > "$_mf/p_cargo-c/pkg.lst"
+printf '/usr/bin/cargo-cnowhere\n/usr/bin/cargo-capi\n' > "$_mf/p_cargo-c/pkg.lst"
 _o="$(bash -c '. "'"$_mf"'/rep.sh"; report librsvg all "'"$_mf"'/log"' 2>&1)"
 case "$_o" in
     *"'p_cargo-c' RECORDS having installed it"*) ;;
@@ -18456,7 +18736,7 @@ case "$_o2" in
     *) _p="$_p;an unprovided program is reported as a bad record" ;;
 esac
 case "$_o2" in
-    *"packagemanager search cargo-cbuild"*) ;;
+    *"packagemanager search cargo-cnowhere"*) ;;
     *) _p="$_p;no way offered to find what provides it" ;;
 esac
 # the search stays bounded -- a failure report cannot hang
@@ -18736,11 +19016,15 @@ _pmM="$(dirname "$LFS_TOOL")/packagemanager"
 python3 - "$_pmM" "$T/wrapmode" <<'PYWRAP' || _p="$_p;wrap_mode cannot be set per package"
 import sys, os, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 d = sys.argv[2]; os.makedirs(d, exist_ok=True)
 p = os.path.join(d, "install_gegl-0.4.66")
 open(p, "w").write("build_pkg() {\nmeson setup --wrap-mode=nofallback --prefix=/usr ..\n}\n")
 pm._machine_opts_for = lambda a: {"wrap_mode": "default"}
-pm.apply_machine_opts("gegl", p)
+_quiet(pm.apply_machine_opts, "gegl", p)
 body = open(p).read()
 assert "--wrap-mode=default" in body, body
 assert "nofallback" not in body, body
@@ -18941,6 +19225,9 @@ print('fail() { echo "$*"; }; say() { echo "$*"; }; warn() { echo "$*" >&2; }')
 print('detail() { :; }; hint() { :; }; show_build_errors() { :; }')
 print('pkg_owner_name() { echo "p_$1"; }; unprefix_pkg_user() { echo "${1#p_}"; }')
 print('user_exists() { return 1; }        # nothing installed')
+# ...and no book list: on the machine `blfs versions` answers, and the page
+# for libtiff-4 is `tiff` -- right there, and not what this case is about
+print('blfs() { :; }')
 print('phase_done() { return 1; }; missing_dirs_from_log() { :; }')
 print('SNAP_ROOT="/nonexistent"; s="/x"; staged="/x"')
 print('auto_repair=1; auto_fix=0; _perm_ish=0')
@@ -19111,14 +19398,18 @@ esac
 python3 - "$_pmN" "$_st" <<'PYQUOTE2' || _p="$_p;a multi-word option value is split by the shell"
 import sys, os, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 p = os.path.join(sys.argv[2], "install_w")
 open(p, "w").write("build_pkg() {\nmeson setup build --prefix=/usr\n}\n")
 pm._machine_opts_for = lambda a: {"cpp_args": "-include cstdint"}
-pm.apply_machine_opts("webrtc-audio-processing", p)
+_quiet(pm.apply_machine_opts, "webrtc-audio-processing", p)
 body = open(p).read()
 assert "-Dcpp_args='-include cstdint'" in body, body
 # and applying it twice does not nest the quotes
-pm.apply_machine_opts("webrtc-audio-processing", p)
+_quiet(pm.apply_machine_opts, "webrtc-audio-processing", p)
 assert body == open(p).read(), open(p).read()
 PYQUOTE2
 if [ -n "$_p" ]; then
@@ -19143,13 +19434,17 @@ _pmO="$(dirname "$LFS_TOOL")/packagemanager"
 python3 - "$_pmO" <<'PYMOPT' || _p="$_p;machine.conf does not reach a git stack entry"
 import sys, tempfile, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 e = {"target": "webrtc-audio-processing", "kind": "git",
      "opts": {"url": "https://example.invalid/w.git", "ref": "v2.1",
               "build": "meson setup build --prefix=/usr; ninja -C build",
               "install": "ninja -C build install"}}
 p, _ = pm._stack_git_script(e, tempfile.mkdtemp())
 pm._machine_opts_for = lambda a: {"cpp_args": "-include cstdint"}
-pm.apply_machine_opts("webrtc-audio-processing", p)
+_quiet(pm.apply_machine_opts, "webrtc-audio-processing", p)
 body = open(p).read()
 assert "-Dcpp_args='-include cstdint'" in body, body
 PYMOPT
@@ -19430,7 +19725,7 @@ PYDOC2
         *) _p="$_p;there is no way to see the differences it filtered out" ;;
     esac
 fi
-python3 "$_b49" diff-init --help 2>&1 | grep -q '\-\-all' \
+python3 "$_b49" diff-init --help 2>&1 | grep -q -e '--all' \
     || _p="$_p;--all is not offered"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do
@@ -19448,7 +19743,7 @@ fi
 # a package with an account has been built or is about to be.
 _p=""
 _b50="$(dirname "$LFS_TOOL")/blfs"
-python3 "$_b50" diff-init --help 2>&1 | grep -q '\-\-installed' \
+python3 "$_b50" diff-init --help 2>&1 | grep -q -e '--installed' \
     || _p="$_p;there is no way to narrow the survey to this machine"
 _bk50=""
 for _c in "$(dirname "$LFS_TOOL")"/BLFS-BOOK-*nochunks.html; do
@@ -19765,25 +20060,29 @@ _pmR="$(dirname "$LFS_TOOL")/packagemanager"
 python3 - "$_pmR" "$T/cmakeopts" <<'PYCMAKE' || _p="$_p;machine.conf does not reach a cmake package"
 import sys, os, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 d = sys.argv[2]; os.makedirs(d, exist_ok=True)
 p = os.path.join(d, "install_w")
 open(p, "w").write("build_pkg() {\nmkdir -vp build &&\ncd build &&\n"
                    "cmake -D CMAKE_BUILD_TYPE=Release \\\n      -D PORT=GTK ..\n"
                    "ninja\n}\n")
 pm._machine_opts_for = lambda a: {"ENABLE_SPELLCHECK": "OFF"}
-pm.apply_machine_opts("webkitgtk", p)
+_quiet(pm.apply_machine_opts, "webkitgtk", p)
 body = open(p).read()
 assert "-DENABLE_SPELLCHECK=OFF" in body, body
 assert "cmake" in body and "ninja" in body, body
 # an option the BOOK already sets is replaced, not duplicated
 pm._machine_opts_for = lambda a: {"PORT": "GTK4"}
-pm.apply_machine_opts("webkitgtk", p)
+_quiet(pm.apply_machine_opts, "webkitgtk", p)
 body = open(p).read()
 assert body.count("PORT=") == 1, body
 assert "-DPORT=GTK4" in body, body
 # applying twice changes nothing further
 before = body
-pm.apply_machine_opts("webkitgtk", p)
+_quiet(pm.apply_machine_opts, "webkitgtk", p)
 assert open(p).read() == before, open(p).read()
 PYCMAKE
 # a script with neither build system says so, and names the alternative
@@ -20013,23 +20312,27 @@ _pmS="$(dirname "$LFS_TOOL")/packagemanager"
 python3 - "$_pmS" "$T/ninjajobs" <<'PYNINJA' || _p="$_p;a per-package ninja job cap cannot be set"
 import sys, os, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 d = sys.argv[2]; os.makedirs(d, exist_ok=True)
 p = os.path.join(d, "install_w")
 open(p, "w").write("build_pkg() {\ncmake .. &&\nninja\n}\n"
                    "install_pkg() {\nninja install\nninja -C build install\n}\n")
 pm._machine_opts_for = lambda a: {"jobs": "8"}
-pm.apply_machine_opts("webkitgtk", p)
+_quiet(pm.apply_machine_opts, "webkitgtk", p)
 body = open(p).read()
 assert "ninja -j8\n" in body, body
 assert "ninja -j8 install" in body, body
 assert "ninja -j8 -C build install" in body, body
 # applying it again does not stack more -j flags
-pm.apply_machine_opts("webkitgtk", p)
+_quiet(pm.apply_machine_opts, "webkitgtk", p)
 assert open(p).read().count("-j8") == 3, open(p).read()
 # a ninja line that ALREADY has -j is left alone
 p2 = os.path.join(d, "install_x")
 open(p2, "w").write("build_pkg() {\nninja -j4\n}\n")
-pm.apply_machine_opts("webkitgtk", p2)
+_quiet(pm.apply_machine_opts, "webkitgtk", p2)
 assert open(p2).read().count("-j") == 1, open(p2).read()
 assert "-j4" in open(p2).read()
 PYNINJA
@@ -20063,6 +20366,10 @@ _pmT="$(dirname "$LFS_TOOL")/packagemanager"
 python3 - "$_pmT" "$T/prose" <<'PYPROSE' || _p="$_p;options still land in a comment, or lose their case"
 import sys, os, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 d = sys.argv[2]; os.makedirs(d, exist_ok=True)
 p = os.path.join(d, "install_w")
 note = ("## NOTE: add the -D CMAKE_CXX_FLAGS_RELEASE option to the cmake "
@@ -20070,7 +20377,7 @@ note = ("## NOTE: add the -D CMAKE_CXX_FLAGS_RELEASE option to the cmake "
 open(p, "w").write("build_pkg() {\n%s\nmkdir -vp build &&\ncd build &&\n"
                    "cmake -D PORT=GTK -D USE_GTK4=OFF ..\nninja\n}\n" % note)
 pm._machine_opts_for = lambda a: {"ENABLE_JOURNALD_LOG": "OFF", "USE_GTK4": "ON"}
-pm.apply_machine_opts("webkitgtk", p)
+_quiet(pm.apply_machine_opts, "webkitgtk", p)
 body = open(p).read()
 # the NOTE is untouched
 assert note in body, body
@@ -20473,7 +20780,7 @@ fi
 # a --check-refs would turn this class into a five-second report; here it is.
 _p=""
 _pmV="$(dirname "$LFS_TOOL")/packagemanager"
-python3 "$_pmV" stack --help 2>&1 | grep -q '\-\-check-refs' \
+python3 "$_pmV" stack --help 2>&1 | grep -q -e '--check-refs' \
     || _p="$_p;there is no way to check a stack's pinned refs"
 _cr="$(sed -n '/^def _check_stack_refs/,/^def /p' "$_pmV")"
 printf '%s' "$_cr" | grep -q 'ls-remote' \
@@ -20763,6 +21070,10 @@ _pmY="$(dirname "$LFS_TOOL")/packagemanager"
 python3 - "$_pmY" "$T/confargs" <<'PYCONF' || _p="$_p;configure_args does not override the opposite flag"
 import sys, os, re, subprocess, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 d = sys.argv[2]; os.makedirs(d, exist_ok=True)
 p = os.path.join(d, "install_i")
 open(p, "w").write(
@@ -20772,7 +21083,7 @@ open(p, "w").write(
     "            --enable-libipq    &&\n"
     "make\n}\n")
 pm._machine_opts_for = lambda a: {"configure_args": "--enable-nftables"}
-pm.apply_machine_opts("iptables", p)
+_quiet(pm.apply_machine_opts, "iptables", p)
 body = open(p).read()
 assert "--enable-nftables" in body, body
 assert "--disable-nftables" not in body, body
@@ -20787,7 +21098,7 @@ assert subprocess.run(["bash", "-n", p]).returncode == 0, body
 # an unrelated flag is not touched
 open(p, "w").write("build_pkg() {\n./configure --disable-static --enable-shared\n}\n")
 pm._machine_opts_for = lambda a: {"configure_args": "--enable-nftables"}
-pm.apply_machine_opts("iptables", p)
+_quiet(pm.apply_machine_opts, "iptables", p)
 assert "--disable-static" in open(p).read(), open(p).read()
 PYCONF
 # the network stack carries libnftnl, ahead of iptables, and says where the
@@ -21586,7 +21897,7 @@ if [ -f "$_hl7" ]; then
     [ "$_jn" = 13 ] || _p="$_p;a build.env-style MAKEFLAGS parses to '$_jn'"
     # derived from MAKEFLAGS when --jobs was not given, or build.env limits
     # only make
-    grep -qF 'grep -oE '"'"'\-j ?[0-9]+'"'"'' "$_hl7" \
+    grep -qF 'grep -oE -e '"'"'-j ?[0-9]+'"'"'' "$_hl7" \
         || _p="$_p;a job count in MAKEFLAGS is not carried to cmake and cargo"
 fi
 if [ -f "$pm_src" ]; then
@@ -22949,9 +23260,9 @@ if [ -f "$_pw" ]; then
     grep -q 'id -nG' "$_pw" || _p="$_p;the group membership is not read back"
     # and the two rules that cannot fire are named
     # (since 1.14.2xx the step REMOVES both lines, with the reason beside it)
-    grep -qE 'KERNEL==\"state\"|KERNEL==\"\(state\|bootlog\)\"' "$_pw" \
+    grep -qE 'KERNEL=="state"|KERNEL=="\(state\|bootlog\)"' "$_pw" \
         || _p="$_p;a udev rule that cannot fire is left unexplained"
-    grep -qE 'KERNEL==\"bootlog\"|KERNEL==\"\(state\|bootlog\)\"' "$_pw" \
+    grep -qE 'KERNEL=="bootlog"|KERNEL=="\(state\|bootlog\)"' "$_pw" \
         || _p="$_p;the bootlog rule is left looking like something that works"
     grep -q 'a file the bootscripts write, not a device' "$_pw" \
         || _p="$_p;it does not say why the bootlog rule can never match"
@@ -23400,6 +23711,7 @@ PYRICE
         ( cd "$_fx"
           _pp_say() { :; }
           _pp_mirrors_for() { printf '%s\n' "$1"; }
+          _pp_is_html() { return 1; }   # a tarball, not a web page
           wget() { _o=""; while [ $# -gt 0 ]; do case "$1" in
                      -O) _o="$2"; shift 2 ;; -4|-c) shift ;; *) shift ;; esac; done
                    echo body > "${_o:-wrong-name.tar.gz}"; }
@@ -23957,7 +24269,10 @@ fi
 # the first, naming its file.
 _p=""
 _pmH2="$(dirname "$LFS_TOOL")/packagemanager"
-_al="$T/alts"; rm -rf "$_al"; mkdir -p "$_al/stacks" "$_al/pc"
+_al="$T/alts"; rm -rf "$_al"; mkdir -p "$_al/stacks" "$_al/pc" "$_al/tool"
+# a copy with no stacks/ beside it: the shipped sway.stack's own wlroots line
+# is satisfied on a machine that has wlroots, and won over the case's files
+cp "$_pmH2" "$_al/tool/packagemanager"; _pmH2="$_al/tool/packagemanager"
 : > "$_al/pc/wlroots-0.19.pc"
 printf 'git    wlroots url=https://x/w have=/nonexistent/wlr build="true" install="true"\n' \
     > "$_al/stacks/sway.stack"
@@ -24083,10 +24398,10 @@ if [ -f "$_sd5/mytools.sh" ]; then
     grep -qE 'packagemanager add-user "\$pkg"( \|\||$)' "$_sd5/mytools.sh" \
         || _p="$_p;add-user is called with options it does not take"
 fi
-grep -qE '^cfg +mytools' "$_sd5/services.stack" \
-    || _p="$_p;services.stack does not run the mytools step"
-grep -qE '^cfg +desktop-user' "$_sd5/services.stack" \
-    && _p="$_p;services.stack still runs the old step"
+grep -qE '^cfg +mytools' "$_sd5/base.stack" \
+    || _p="$_p;base.stack does not run the mytools step"
+grep -qE '^cfg +desktop-user' "$_sd5"/*.stack \
+    && _p="$_p;a stack still runs the old step"
 # add-user must test the ACCOUNT: `add-user n76310` asked whether the human
 # login n76310 existed, said "already exists", created nothing, and the
 # account was then made by the runner with the hint's default home
@@ -24249,11 +24564,11 @@ if [ -f "$_sd2/shell-env.sh" ]; then
         || _p="$_p;the package users do not get the shared bashrc"
 fi
 # the stack runs it, and pins a bash-completion the remote really has
-grep -qE '^cfg +shell-env' "$_sd2/services.stack" \
-    || _p="$_p;services.stack does not run the shell-environment step"
-grep -qE '^git +bash-completion' "$_sd2/services.stack" \
+grep -qE '^cfg +shell-env' "$_sd2/base.stack" \
+    || _p="$_p;base.stack does not run the shell-environment step"
+grep -qE '^git +bash-completion' "$_sd2/base.stack" \
     || _p="$_p;bash-completion is not in any stack"
-grep -A2 -E '^git +bash-completion' "$_sd2/services.stack" | grep -qE 'ref=(latest|[0-9])' \
+grep -A2 -E '^git +bash-completion' "$_sd2/base.stack" | grep -qE 'ref=(latest|[0-9])' \
     || _p="$_p;bash-completion follows no release (1.14.490: ref=latest)"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do
@@ -25352,12 +25667,16 @@ sed -n '/^\[libdisplay-info\]/,/^$/p' "$_mc2" | grep -q 'wrap_mode = nodownload'
 python3 - "$_pmSP" "$_mc2" "$T/wrapmode" <<'PYWRAP' || _p="$_p;wrap_mode does not replace the book's value"
 import sys, os, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 d = sys.argv[3]; os.makedirs(d, exist_ok=True)
 p = os.path.join(d, "install_ldi")
 open(p, "w").write("build_pkg() {\nmkdir build &&\ncd build &&\n"
                    "meson setup --wrap-mode=nofallback --prefix=/usr .. &&\nninja\n}\n")
 pm._machine_opts_for = lambda a: pm._read_conf_section(sys.argv[2], "libdisplay-info")
-pm.apply_machine_opts("libdisplay-info", p)
+_quiet(pm.apply_machine_opts, "libdisplay-info", p)
 line = [l for l in open(p) if "meson setup" in l][0]
 assert "--wrap-mode=nodownload" in line, line
 assert "nofallback" not in line, line
@@ -25405,15 +25724,19 @@ if [ "$(id -u)" = 0 ] && command -v useradd >/dev/null 2>&1; then
     python3 - "$_pmRC" "$_rd" <<'PYRC' || _p="$_p;reclaim does not return a taken file"
 import sys, os, pwd, importlib.machinery as m
 pm = m.SourceFileLoader('pm', sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 d = sys.argv[2]
 pm.pkgusr_home = lambda a: d + "/home"
 pm.pkgusr_name = lambda n: "reclaimdemo"
 class A: packages = ["reclaimdemo"]; run = False
-pm.cmd_reclaim(A())
+_quiet(pm.cmd_reclaim, A())
 # dry run changed nothing
 assert pwd.getpwuid(os.stat(d + "/taken").st_uid).pw_name == "root"
 class B: packages = ["reclaimdemo"]; run = True
-pm.cmd_reclaim(B())
+_quiet(pm.cmd_reclaim, B())
 assert pwd.getpwuid(os.stat(d + "/taken").st_uid).pw_name == "reclaimdemo"
 # a file that was already ours is untouched, a missing one is skipped
 assert pwd.getpwuid(os.stat(d + "/mine").st_uid).pw_name == "reclaimdemo"
@@ -26099,17 +26422,25 @@ os.makedirs(f"{R}/state/manifests")
 open(f"{R}/state/manifests/{A}.files", "w").write(
     f"{R}/sbin/su\n{R}/sbin/iptables\n{R}/sbin/mine\n")
 
+# LFS_STORE: a store with no config.json -- the machine's /usr/share/lfs one
+# carries pkgusr_prefix=p_, and `bin` became p_bin with no pkg.lst (1.14.547)
+os.makedirs(f"{R}/store")
 os.environ.update(PKGUSR_BASE=f"{R}/base", PKGUSR_CONFIG=f"{R}/conf",
-                  PM_STACK_DIR=f"{R}/stacks", LFS_PKGUSR_DIR=f"{R}/state")
+                  PM_STACK_DIR=f"{R}/stacks", LFS_PKGUSR_DIR=f"{R}/state",
+                  LFS_STORE=f"{R}/store")
 pm = m.SourceFileLoader("pm", sys.argv[1]).load_module()
+import io as _qio, contextlib as _qcl
+def _quiet(f, *a, **k):   # the tool's own report is not this check's output (1.14.552)
+    with _qcl.redirect_stdout(_qio.StringIO()), _qcl.redirect_stderr(_qio.StringIO()):
+        return f(*a, **k)
 
 class Args:
     packages = [A]; all = False; run = False
-pm.cmd_disown(Args())
+_quiet(pm.cmd_disown, Args())
 print("DRYRUN-KEPT", pwd.getpwuid(os.lstat(f"{R}/sbin/su").st_uid).pw_name == A)
 
 Args.run = True
-pm.cmd_disown(Args())
+_quiet(pm.cmd_disown, Args())
 st = os.lstat(f"{R}/sbin/su")
 print("SU-ROOT", st.st_uid == 0)
 print("SU-MODE", oct(st.st_mode & 0o7777) == "0o4711")
@@ -27102,6 +27433,7 @@ _lk="$(dirname "$LFS_TOOL")/lfs-kernel"
 _K="$T/k468"; rm -rf "$_K"; mkdir -p "$_K/esp/EFI/NimGnu" "$_K/esp/EFI/refind" "$_K/esp/EFI/LFS"
 : > "$_K/esp/EFI/NimGnu/vmlinuz"
 eval "$(_slice_fn "$_lk" _esp_name_bad)"
+eval "$(_slice_fn "$_lk" _esp_dir_is_ours)"   # _esp_name_bad asks it (1.14.552)
 eval "$(_slice_fn "$_lk" _root_options)"
 eval "$(_slice_fn "$_lk" _write_refind_linux_conf)"
 if type _esp_name_bad >/dev/null 2>&1 && type _write_refind_linux_conf >/dev/null 2>&1; then
@@ -27203,7 +27535,7 @@ fi
 # through the very su that was broken.
 _p=""
 _sp="$(dirname "$LFS_TOOL")/stacks/shadow-pam.sh"
-_sv="$(dirname "$LFS_TOOL")/stacks/services.stack"
+_sv="$(dirname "$LFS_TOOL")/stacks/base.stack"
 grep -q "ldd /usr/bin/su 2>/dev/null | grep -q libpam || test -f /etc/pam.d/su" "$_sv" \
     || _p="$_p;shadow-pam's expect does not notice a missing /etc/pam.d/su"
 grep -q 'not rebuilding shadow against PAM' "$_sp" || _p="$_p;shadow is rebuilt against PAM without /etc/pam.d/su"
@@ -27651,7 +27983,7 @@ _nw="$(dirname "$LFS_TOOL")/stacks/net-wifi.sh"
 grep -qx 'ONBOOT=no' "$(dirname "$LFS_TOOL")/stacks/net-wifi.conf" || _p="$_p;net-wifi.conf does not say ONBOOT=no"
 _W="$_R/nw"; mkdir -p "$_W/sys/wlp1s0/wireless" "$_W/sys/wlp2s0/wireless" "$_W/sysconf" "$_W/udev"
 printf 'ONBOOT="yes"\nIFACE="wlp2s0"\nSERVICE="wpa"\n' > "$_W/sysconf/ifconfig.wlp2s0"
-_nwr() { NET_WIFI_CONF="$_W/conf" NET_WIFI_SYSCONF="$_W/sysconf" NET_WIFI_SYSFS="$_W/sys" NET_WIFI_UDEVDIR="$_W/udev" \
+_nwr() { NET_WIFI_SVCDIR="$_W/svc" NET_WIFI_CONF="$_W/conf" NET_WIFI_SYSCONF="$_W/sysconf" NET_WIFI_SYSFS="$_W/sys" NET_WIFI_UDEVDIR="$_W/udev" \
          bash "$_nw" 2>&1; }
 printf 'WRITE=yes\n' > "$_W/conf"; _nwr >/dev/null
 grep -qx 'ONBOOT="no"' "$_W/sysconf/ifconfig.wlp1s0" 2>/dev/null \
@@ -28088,7 +28420,7 @@ else
     ok "lfs update reads the book once; info asks it about one package; machine.conf's chosen build is the book's; claws-mail in apps"
 fi
 
-# ---- claws-mail 4.4.0 and libical 4: the calendar plugin waits  (1.14.499)
+# ---- claws-mail without its calendar plugin  (1.14.499, 1.14.546)
 # The first build stopped in src/plugins/vcalendar: "invalid initializer",
 # "implicit declaration of function 'icaltime_subtract'" -- 4.4.0 predates
 # libical 4, which BLFS 13.1 ships; upstream's fix (bug 4942) is in git,
@@ -28102,24 +28434,14 @@ exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
 print(next(e["opts"]["build"] for e in m._parse_stack_file(sys.argv[2]) if e["target"] == "claws-mail"))
 PYCB
 )"
-_cw="$T/cm498"; mkdir -p "$_cw/src/plugins/vcalendar" "$_cw/bin"
-printf '#!/bin/sh\necho "CONFIGURE $*"\n' > "$_cw/configure"; chmod +x "$_cw/configure"
-printf '#!/bin/sh\necho MAKE\n' > "$_cw/bin/make"; chmod +x "$_cw/bin/make"
-_cbrun() {   # <libical major> <fixed source: 0|1>
-    printf '#!/bin/sh\n[ "$1" = --atleast-version=4 ] && [ %s -ge 4 ]\n' "$1" > "$_cw/bin/pkg-config"; chmod +x "$_cw/bin/pkg-config"
-    if [ "$2" = 1 ]; then echo '#ifdef HAVE_LIBICAL_V4' > "$_cw/src/plugins/vcalendar/vcal_folder.c"
-    else echo 'struct icalrecurrencetype rrule = icalproperty_get_rrule(prop);' > "$_cw/src/plugins/vcalendar/vcal_folder.c"; fi
-    (cd "$_cw" && PATH="$_cw/bin:$PATH" bash -c "$_cb" 2>&1)
-}
-_r1="$(_cbrun 4 0)"; _r2="$(_cbrun 4 1)"; _r3="$(_cbrun 3 0)"
-printf '%s\n' "$_r1" | grep -q 'CONFIGURE .*--disable-vcalendar-plugin' && printf '%s\n' "$_r1" | grep -qx MAKE \
-    || _p="$_p;libical 4 with 4.4.0's sources does not leave the calendar plugin out: $(printf '%s' "$_r1" | head -2 | tr '\n' ' ')"
-printf '%s\n' "$_r2" | grep -q 'disable-vcalendar' && _p="$_p;a claws-mail that knows libical 4 still loses its calendar plugin"
-printf '%s\n' "$_r3" | grep -q 'disable-vcalendar' && _p="$_p;libical 3 loses the calendar plugin"
+# 1.14.546: "i dont need claws-mail calender" -- never built, any libical
+printf '%s\n' "$_cb" | grep -q -- '--disable-vcalendar-plugin' \
+    || _p="$_p;claws-mail builds its calendar plugin: $_cb"
+printf '%s\n' "$_cb" | grep -q 'libical' && _p="$_p;claws-mail's build still asks about libical"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
-    ok "claws-mail: the calendar plugin is left out only for libical 4 with sources that predate it"
+    ok "claws-mail: no calendar plugin"
 fi
 
 # ---- an application account declared in the stack, next to its package (1.14.500)
@@ -28261,18 +28583,22 @@ done
 # app-users.sh --check: what the step keeps true, from the stacks' accounts
 _cw1="$T/chk501"; mkdir -p "$_cw1/bin"
 printf '#!/bin/sh\ncase "$*" in "user app-lines --names") echo mail ;; "config --show user-prefix") echo u_ ;; esac\n' > "$_cw1/pm"
-printf '#!/bin/sh\n' > "$_cw1/xrs"; chmod +x "$_cw1/pm" "$_cw1/xrs"
+# (1.14.543: the session script, the profile and mpv's script carry the one umpv socket)
+printf '#!/bin/sh\nmkdir -p "$d/umpv"\n' > "$_cw1/xrs"; chmod +x "$_cw1/pm" "$_cw1/xrs"
+mkdir -p "$_cw1/profile.d"; printf 'export UMPV_SOCKET_DIR=x\n' > "$_cw1/profile.d/xdg-runtime-share.sh"
+printf -- '-- umpv-shared\n' > "$_cw1/umpv-shared.lua"
 printf '#!/bin/sh\ncase "$1 $2" in "passwd u_mail") echo "u_mail:x:1:1::/home/shared_user/u_mail:/bin/bash" ;; "group install") echo "install:x:9999:p_a,$(cat %s/inst)" ;; *) exit 2 ;; esac\n' "$_cw1" > "$_cw1/bin/getent"
 chmod +x "$_cw1/bin/getent"
 printf 'auth sufficient pam_exec.so quiet /etc/pam.d/su_u_user\n' > "$_cw1/su"
 _chk1() { PATH="$_cw1/bin:$PATH" APP_USERS_PM="$_cw1/pm" APP_USERS_XRS="$1" APP_USERS_PAM_SU="$_cw1/su" \
           APP_USERS_PAM="$_cw1/none" APP_USERS_CONF="$_sd1/app-users.conf" PKGUSR_SYS_MAIN_USER=nobody-here \
+          APP_USERS_PROFILE_D="$_cw1/profile.d" APP_USERS_MPV_SCRIPT="$_cw1/umpv-shared.lua" \
           bash "$_sd1/app-users.sh" --check >/dev/null 2>&1; echo $?; }
 echo p_b > "$_cw1/inst"; _k1="$(_chk1 "$_cw1/xrs")"
 echo u_mail > "$_cw1/inst"; _k2="$(_chk1 "$_cw1/xrs")"
 echo p_b > "$_cw1/inst"; _k3="$(_chk1 "$_cw1/missing")"
 [ "$_k1 $_k2 $_k3" = "0 1 1" ] || _p="$_p;app-users.sh --check: fine/in-install/no-session-script gave $_k1 $_k2 $_k3, not 0 1 1"
-grep -q "expect='bash \"\${PM_STACK_DIR:-/etc/pkgusr/stacks}/app-users.sh\" --check'" "$_sd1/services.stack" \
+grep -q "expect='bash \"\${PM_STACK_DIR:-/etc/pkgusr/stacks}/app-users.sh\" --check'" "$_sd1/base.stack" \
     || _p="$_p;cfg app-users does not use app-users.sh --check"
 grep -q 'note "no application accounts yet' "$_sd1/app-users.sh" || _p="$_p;a machine with no accounts yet fails cfg app-users"
 sed -n '/^def cmd_stack/,$p' "$pm_src" | grep -q 'elif kind == "app" and target in _app_ran:' \
@@ -28305,7 +28631,7 @@ _nwsetup() {
     chmod 600 "$_W2/sysconf/wpa_supplicant/"*.conf
     printf '#!/bin/sh\necho "groupadd $*" >> "%s/calls"\n' "$_W2" > "$_W2/bin/groupadd"; chmod +x "$_W2/bin/groupadd"
 }
-_nwr2() { PATH="$_W2/bin:$PATH" NET_WIFI_CONF="$_W2/conf" NET_WIFI_SYSCONF="$_W2/sysconf" NET_WIFI_SYSFS="$_W2/sys" \
+_nwr2() { PATH="$_W2/bin:$PATH" NET_WIFI_SVCDIR="$_W2/svc" NET_WIFI_CONF="$_W2/conf" NET_WIFI_SYSCONF="$_W2/sysconf" NET_WIFI_SYSFS="$_W2/sys" \
           NET_WIFI_UDEVDIR="$_W2/udev" bash "$_nw2" 2>&1; }
 _nwsetup; printf 'WRITE=yes\nCOPY_WPA=yes\nONBOOT=no\n' > "$_W2/conf"
 _o2="$(_nwr2)"
@@ -29165,7 +29491,7 @@ m._write_launcher("bob", "u_mpv", "/usr/bin/umpv {}", "umpv")
 PYUM
 )"
 printf '%s\n' "$_uo" | grep -qx 'N 1' || _p="$_p;media.stack has no umpv entry on the mpv account: $(printf '%s' "$_uo" | tr '\n' '|')"
-printf '%s\n' "$_uo" | grep -q '^LINE mpv | umpv | /usr/bin/umpv {} | display,audio | no | no | yes' \
+printf '%s\n' "$_uo" | grep -q '^LINE mpv | umpv | /usr/bin/umpv {} | display,audio,umpv | no | no | yes' \
     || _p="$_p;the umpv line is not a launcher without a menu entry: $(printf '%s' "$_uo" | grep '^LINE')"
 _lf="$_um/home/bin/umpv"
 if [ -f "$_lf" ]; then
@@ -29284,8 +29610,12 @@ rm -f "$_W/rc/rc3.d/S45syswatch"; _ss
 [ -e "$_W/rc/rc3.d/S45syswatch" ] && _p="$_p;a disabled boot link comes back"
 grep -q "^'file|syswatch|syswatch|/usr/sbin|'" "$(dirname "$LFS_TOOL")/stacks/mytools/install_mytools" \
     || _p="$_p;mytools does not ship syswatch"
+# (1.14.545: mytools is base.stack's, which system.stack runs before services)
 awk '/^cfg    mytools/ { m = NR } /^cfg    leds/ { l = NR } /^cfg    syswatch/ { s = NR } END { exit !(m && l && s > m && s > l) }' \
-    "$(dirname "$LFS_TOOL")/stacks/services.stack" || _p="$_p;the syswatch step is not after mytools and leds"
+    "$(dirname "$LFS_TOOL")/stacks/base.stack" "$(dirname "$LFS_TOOL")/stacks/services.stack" \
+    || _p="$_p;the syswatch step is not after mytools and leds"
+awk '/^include base$/ { b = NR } /^include services$/ { s = NR } END { exit !(b && s && b < s) }' \
+    "$(dirname "$LFS_TOOL")/stacks/system.stack" || _p="$_p;system.stack does not run base before services"
 rm -rf "$_W"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
@@ -29571,6 +29901,8 @@ m.resolve_script = lambda name, bv, d, **k: "/tmp/x"
 m._package_script_outdated = lambda n, v: False
 m._pending_edit_conflict = lambda *a: False
 m._lfs_stale_list = lambda include_current=False: []
+# the machine HAS lfs, and its real `lfs update` was relayed into the report
+m._lfs_update_report = lambda names: ("failed", "lfs is not installed here")
 m._systemctl_users = lambda s: []
 m._report_stale_requires = lambda n, _verbose=False: False
 m.use_stored_plan = lambda *a, **k: None
@@ -30133,11 +30465,335 @@ _ld="$(_slice_def "$pm_src" cmd_stack)"; [ -n "$_ld" ] || _ld="$(cat "$pm_src")"
 printf '%s' "$_ld" | grep -q '_app_launcher_missing(e)' || _p="$_p;an app entry is done without its launcher"
 # modules-off was taken out again in 1.14.535 (bluetooth is a module now)
 [ ! -e "$(dirname "$LFS_TOOL")/stacks/modules-off.sh" ] && ! grep -q 'modules-off' "$(dirname "$LFS_TOOL")/stacks/services.stack" \
-    || _p="$_p;modules-off is back"
+    || _p="$_p;modules-off is back (left by an unzip over the repo? git rm stacks/modules-off.sh)"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
     ok "private launchers (a home in memory per run); app done needs its launcher"
+fi
+
+# ---- the open tasks  (1.14.544) -------------------------------------------- #
+# shadow: "A second configure run copies the ALREADY-edited login.defs over
+# login.defs.orig" -- the pristine copy is taken once.
+_p=""
+_ko="$(python3 - "$(dirname "$LFS_TOOL")/blfs" 2>&1 <<'PY544'
+import sys, types
+m = types.ModuleType("b")
+exec(compile(open(sys.argv[1]).read(), "b", "exec"), m.__dict__)
+print(m._keep_first_backup("install -v -m644 /etc/login.defs /etc/login.defs.orig &&\ncp /etc/a /etc/b\n# cp /etc/x /etc/x.orig"))
+PY544
+)"
+printf '%s\n' "$_ko" | grep -qxF '{ [ -e /etc/login.defs.orig ] || install -v -m644 /etc/login.defs /etc/login.defs.orig; } &&' \
+    || _p="$_p;the .orig copy is not taken once: $(printf '%s' "$_ko" | head -1)"
+printf '%s\n' "$_ko" | grep -qxF 'cp /etc/a /etc/b' || _p="$_p;a plain copy was changed"
+printf '%s\n' "$_ko" | grep -qxF '# cp /etc/x /etc/x.orig' || _p="$_p;a comment was changed"
+# run it twice: the .orig keeps the first content
+_kd="$(mktemp -d "$T/orig544.XXXXXX")"; echo first > "$_kd/defs"
+_kc="$(printf '%s\n' "$_ko" | head -1 | sed "s|/etc/login.defs|$_kd/defs|g; s/ &&\$//")"
+bash -c "$_kc" >/dev/null; echo edited > "$_kd/defs"; bash -c "$_kc" >/dev/null
+[ "$(cat "$_kd/defs.orig")" = first ] || _p="$_p;a second run overwrote the .orig"
+rm -rf "$_kd"
+# "limit the access to umpv to some accounts like youtube, the doku and mpv"
+_ua="$(PKGUSR_CONFIG=/dev/null python3 - "$pm_src" 2>&1 <<'PY544C'
+import sys, types
+m = types.ModuleType("pm")
+exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+m.printInfo = m.printError = lambda *a, **k: None
+print("ACCESS", m._parse_access("display,audio,umpv"), m._parse_access("full"))
+PY544C
+)"
+printf '%s\n' "$_ua" | grep -qxF "ACCESS ['display', 'audio', 'umpv'] ['display', 'audio', 'camera']" \
+    || _p="$_p;umpv is not an access kind of its own: $(printf '%s' "$_ua" | grep -m1 -E 'ACCESS|Error')"
+_umpv_accts="$(cat "$(dirname "$LFS_TOOL")"/stacks/*.stack | awk '$1 == "app" && $0 ~ /share=[a-z,]*umpv/ { print $2 }' | sort -u | tr '\n' ' ')"
+[ "$_umpv_accts" = "dokus mpv youtube " ] || _p="$_p;the accounts with umpv are: $_umpv_accts"
+grep -q 'display|audio|camera|umpv) ;;' "$(dirname "$LFS_TOOL")/stacks/app-users.sh" || _p="$_p;app-users.sh refuses share=umpv"
+# MIT-Kerberos: a session typed into kadmin.local, and the book's placeholders
+_kb="$(python3 - "$(dirname "$LFS_TOOL")/blfs" 2>&1 <<'PY544D'
+import sys, types
+m = types.ModuleType("b")
+exec(compile(open(sys.argv[1]).read(), "b", "exec"), m.__dict__)
+s = "\n".join(['cat > /etc/krb5.conf << "EOF"', '    default_realm = __EXAMPLE_ORG__', 'EOF',
+                'kadmin.local', 'kadmin.local: add_policy dict-only', '', 'kadmin.local: quit',
+                'python3 -c "import x; print(x.__version__)"', 'ldconfig'])
+print(m._comment_reader_values(m._comment_transcripts(s)))
+PY544D
+)"
+for _w in '# cat > /etc/krb5.conf << "EOF"' '#     default_realm = __EXAMPLE_ORG__' '# EOF' \
+          '## SKIPPED -- the book leaves these values to you: __EXAMPLE_ORG__' \
+          '# kadmin.local' '# kadmin.local: add_policy dict-only' '# kadmin.local: quit' \
+          'python3 -c "import x; print(x.__version__)"' 'ldconfig'; do
+    printf '%s\n' "$_kb" | grep -qxF -- "$_w" || _p="$_p;configure filters: expected '$_w'"
+done
+# vcs_versioning stopped on "packaging>=26.2" with packaging installed older:
+# an older PYTHON module required by a planned package is updated before it
+_pd="$(PKGUSR_CONFIG=/dev/null python3 - "$pm_src" 2>&1 <<'PY544B'
+import sys, types
+m = types.ModuleType("pm")
+exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+m.printInfo = lambda *a, **k: None
+m.build_install_plan.behind = [("packaging", "24.2", "packaging-26.2"),
+                               ("glib2", "2.86.4", "glib-2.88.3"),
+                               ("pyyaml", "6.0.1", "PyYAML-6.0.3"),
+                               ("idna", "3.6", "idna-3.11")]
+m.build_install_plan.already = {"packaging", "glib2", "pyyaml", "idna"}
+m._is_python_dist = lambda a: a in ("packaging", "pyyaml", "idna")
+why = {"packaging": ("required", "vcs_versioning"), "glib2": ("required", "vcs_versioning"),
+       "pyyaml": ("recommended", "yt-dlp"), "idna": ("required", "requests")}
+plan = [("hatchling", "hatchling-1.29", "new"), ("vcs_versioning", "vcs_versioning-1.0", "new"),
+        ("yt-dlp", "yt-dlp-2026", "new")]
+out = m._python_deps_first(plan, why)
+print("PLAN", " ".join(r[0] + ":" + r[2] for r in out))
+print("BEHIND", " ".join(b[0] for b in m.build_install_plan.behind))
+PY544B
+)"
+printf '%s\n' "$_pd" | grep -qx 'PLAN hatchling:new packaging:update vcs_versioning:new yt-dlp:new' \
+    || _p="$_p;an older python module is not updated before what requires it: $(printf '%s' "$_pd" | grep -m1 -E 'PLAN|Error')"
+printf '%s\n' "$_pd" | grep -qx 'BEHIND glib2 pyyaml idna' \
+    || _p="$_p;a C library, a recommended module or an unplanned parent's module moved: $(printf '%s' "$_pd" | grep -m1 BEHIND)"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "open tasks: .orig taken once; older python modules first; Kerberos's transcript and placeholders; umpv by access"
+fi
+
+# ---- services.stack split: base.stack  (1.14.545) ------------------------- #
+# "Split: services keeps only the boot services, and the rest moves to a new
+# stack, base" -- and an entry that moved keeps its done mark.
+_p=""
+_sd="$(dirname "$LFS_TOOL")/stacks"
+for _e in "cfg    mytools" "git    bash-completion" "cfg    shell-env" "book   btrfs-progs" "tar    exfatprogs" \
+          "book   dosfstools" "book   efibootmgr" "book   ntfs-3g" "book   linux-pam" "cfg    shadow-pam" "cfg    app-users"; do
+    grep -q "^$_e" "$_sd/base.stack" || _p="$_p;base.stack lacks '$_e'"
+    grep -q "^$_e" "$_sd/services.stack" && _p="$_p;services.stack still has '$_e'"
+done
+for _e in "book   acpid" "cfg    power" "book   fcron" "cfg    fcron-periodic" "book   bluez" "tar    blfs-bootscripts" \
+          "cfg    bootscripts" "cfg    mountpoints" "cfg    lid" "cfg    leds" "cfg    syswatch"; do
+    grep -q "^$_e" "$_sd/services.stack" || _p="$_p;services.stack lost '$_e'"
+done
+# the "add exec xdg-runtime-share" hint reads the includes and audio-start (1.14.546)
+eval "$(_slice_fn "$_sd/app-users.sh" sway_runs_share)"
+if type sway_runs_share >/dev/null 2>&1; then
+    _sw="$(mktemp -d "$T/sway546.XXXXXX")"; mkdir -p "$_sw/.config/sway/config.d"
+    printf 'set $mod Mod4\n' > "$_sw/.config/sway/config"
+    sway_runs_share "$_sw/.config/sway/config" "$_sw" && _p="$_p;a config without it counts as running xdg-runtime-share"
+    printf 'include ~/.config/sway/config.d/*\n' >> "$_sw/.config/sway/config"
+    printf 'exec xdg-runtime-share\n' > "$_sw/.config/sway/config.d/50-share"
+    sway_runs_share "$_sw/.config/sway/config" "$_sw" || _p="$_p;xdg-runtime-share in an included file is not seen"
+    printf 'set $mod Mod4\nexec audio-start pipewire\n' > "$_sw/.config/sway/config"
+    sway_runs_share "$_sw/.config/sway/config" "$_sw" || _p="$_p;exec audio-start pipewire is not seen as running it"
+    printf 'exec audio-start alsa\n' > "$_sw/.config/sway/config"
+    sway_runs_share "$_sw/.config/sway/config" "$_sw" && _p="$_p;audio-start alsa counts as running xdg-runtime-share"
+    rm -rf "$_sw"
+else
+    _p="$_p;no sway_runs_share"
+fi
+grep -rqE "stack services (--run )?--only (app-users|mytools|shell-env|shadow-pam|linux-pam)" \
+    "$(dirname "$LFS_TOOL")"/packagemanager "$(dirname "$LFS_TOOL")"/lfs-helper "$(dirname "$LFS_TOOL")"/lfs-backup "$_sd"/*.sh \
+    && _p="$_p;a hint still sends a moved entry to the services stack"
+_tk="$(mktemp -d "$T/split545.XXXXXX")"; mkdir -p "$_tk/progress/stacks" "$_tk/st"
+printf 'include avoid\ncfg    app-users\nbook   linux-pam\n' > "$_tk/st/base.stack"
+printf 'book   acpid\n' > "$_tk/st/services.stack"
+printf 'include base\ninclude services\n' > "$_tk/st/system.stack"
+printf 'avoid  nothing-here\n' > "$_tk/st/avoid.stack"
+printf 'cfg app-users\nbook acpid\nbook linux-pam\n' > "$_tk/progress/stacks/services.done"
+printf 'cfg app-users\tabc123\n' > "$_tk/progress/stacks/services.cfgsum"
+printf 'cfg app-users\n' > "$_tk/progress/stacks/system.done"
+_to="$(LFS_PKGUSR_DIR="$_tk" PKGUSR_CONFIG=/dev/null python3 - "$pm_src" "$_tk/st" 2>&1 <<'PY545'
+import sys, types, os
+m = types.ModuleType("pm")
+exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+m.printInfo = lambda *a, **k: print("INFO", *a)
+st = sys.argv[2]
+p = os.path.join(st, "base.stack")
+got = m._stack_take_moved(p, m._parse_stack_file(p), set())
+print("TAKEN", " | ".join(sorted(got)))
+print("SERVICES", " | ".join(sorted(m._stack_done_set(os.path.join(st, "services.stack")))))
+print("SUM", m._cfg_sums(p).get("cfg app-users"))
+q = os.path.join(st, "system.stack")
+print("UMBRELLA", " | ".join(sorted(m._stack_take_moved(q, m._parse_stack_file(q), m._stack_done_set(q)))))
+PY545
+)"
+rm -rf "$_tk"
+printf '%s\n' "$_to" | grep -qx 'TAKEN book linux-pam | cfg app-users' || _p="$_p;moved entries do not keep their done mark: $(printf '%s' "$_to" | grep -m1 -E 'TAKEN|Error')"
+printf '%s\n' "$_to" | grep -qx 'SERVICES book acpid' || _p="$_p;the old stack keeps the moved marks: $(printf '%s' "$_to" | grep -m1 SERVICES)"
+printf '%s\n' "$_to" | grep -qx 'SUM abc123' || _p="$_p;a moved cfg entry lost its md5"
+# 1.14.547: two entries "keep their done marks", not "keep its done mark"
+printf '%s\n' "$_to" | grep -qx 'INFO   2 entries moved here from services.stack keep their done marks: app-users, linux-pam' \
+    || _p="$_p;the moved-entries line reads wrong: $(printf '%s' "$_to" | grep -m1 'moved here')"
+printf '%s\n' "$_to" | grep -qx 'UMBRELLA cfg app-users' || _p="$_p;system.stack took base's entries: $(printf '%s' "$_to" | grep -m1 UMBRELLA)"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "services.stack split: base.stack holds the rest, moved entries keep their done marks; the sway hint reads includes"
+fi
+
+# ---- the suite's output is its results  (1.14.552) ------------------------- #
+# Every run printed ~70 lines between the results: "soft: command not
+# found", "WRAPPERS: unbound variable", the tools' own reports from inside
+# the checks, a "PASS: 0 FAIL: 0" after 14 passes.  Each was fixed where it
+# came from; these keep the two kinds that are easy to bring back.
+_p=""
+# a backtick inside a double-quoted message RUNS the words: `user setup`
+# printed "user: command not found" and the check "PASS   is registered"
+_bt="$(grep -nE '(^|[^a-z_])(ok|bad|skip) "[^"]*[^\\]`' "$_SELF" | grep -v '_bt=' | head -3)"
+[ -z "$_bt" ] || _p="$_p;a message runs a command in backticks: $_bt"
+_bt="$(grep -nE '_p="\$_p;[^"]*[^\\]`' "$_SELF" | grep -v '_bt=' | head -3)"
+[ -z "$_bt" ] || _p="$_p;a failure text runs a command in backticks: $_bt"
+# the one count is the final one
+[ "$(grep -c '^echo "  PASS: ' "$_SELF")" = 1 ] || _p="$_p;an interim count is printed again"
+# a quiet chroot refresh is quiet: with the host's book chosen, each one
+# printed "BLFS default book -> 13.1-systemd (the host's)" -- four lines in
+# the machine's run and none here, where no book was chosen (1.14.553)
+_qb="$(mktemp -d "$T/quietbook.XXXXXX")"
+mkdir -p "$_qb/store/books" "$_qb/tree"
+echo '<html></html>' > "$_qb/store/books/blfs-13.1.html"
+echo '{"default": "13.1-systemd"}' > "$_qb/store/config.json"
+_qo="$(BLFS_STORE="$_qb/store" python3 - "$LFS_TOOL" "$_qb/tree" 2>&1 <<'PYQBOOK'
+import sys, io, contextlib, json, os, importlib.machinery as m
+lfs = m.SourceFileLoader("lfs", sys.argv[1]).load_module()
+b = io.StringIO()
+with contextlib.redirect_stdout(b):
+    lfs._copy_blfs_books(sys.argv[2], quiet=True)
+print("SAID", repr(b.getvalue()))
+cfg = os.path.join(sys.argv[2], "usr", "share", "blfs", "config.json")
+print("SET", json.load(open(cfg)).get("default") if os.path.isfile(cfg) else None)
+PYQBOOK
+)"
+printf '%s\n' "$_qo" | grep -qx "SAID ''" || _p="$_p;a quiet chroot refresh still names the book: $(printf '%s' "$_qo" | grep -m1 -E 'SAID|Error')"
+printf '%s\n' "$_qo" | grep -qx 'SET 13.1-systemd' || _p="$_p;the host's book choice no longer reaches the tree"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "the suite's output is its results: no command runs from a message, one final count, a quiet refresh is quiet"
+fi
+
+# ---- make check cannot reach the system  (1.14.550) ----------------------- #
+# "please recheck the make check command so nothing bad can happen!"  The
+# suite re-executes itself in namespaces of its own (preamble): this block
+# checks, from inside, that it really is there.
+_p=""
+[ -n "${LFS_TEST_SANDBOX:-}" ] || _p="$_p;the suite is not running in its sandbox"
+[ "$$" = 1 ] || _p="$_p;the suite is not pid 1 of its own pid namespace (pid $$)"
+# (an overlay; without overlayfs a copy in the sandbox's tmpfs -- 1.14.551)
+case "$(findmnt -n -o FSTYPE -T /etc 2>/dev/null) $(findmnt -n -o OPTIONS -T /etc 2>/dev/null)" in
+    overlay*|tmpfs*|*ro,*|*,ro|*,ro,*) ;;
+    *) _p="$_p;/etc is the real, writable /etc: $(findmnt -n -o FSTYPE,OPTIONS -T /etc)" ;;
+esac
+_zz="/lfscheck-probe-$$-$RANDOM"
+if mkdir "$_zz" 2>/dev/null; then rmdir "$_zz"; _p="$_p;/ itself is writable"; fi
+[ -z "$(find /dev -type b 2>/dev/null)" ] || _p="$_p;/dev has block devices: $(find /dev -type b | head -3 | tr '\n' ' ')"
+case ",$(findmnt -n -o OPTIONS /proc/sys 2>/dev/null)," in
+    *,ro,*) ;; *) _p="$_p;/proc/sys is writable" ;;
+esac
+# (/proc/net is the namespace's own; /sys/class/net is the sysfs that was
+#  mounted outside, and lists the machine's cards whatever the namespace)
+_net="$(awk -F: 'NR > 2 { gsub(/ /, "", $1); if ($1 != "lo") print $1 }' /proc/net/dev | tr '\n' ' ')"
+[ -z "$_net" ] || _p="$_p;the network is the machine's: $_net"
+[ "$(ls -d /proc/[0-9]* | wc -l)" -lt 200 ] || _p="$_p;the machine's processes are visible"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "make check runs on a copy: overlays over the system, / read-only, no disks, no network, its own processes"
+fi
+
+# ---- a run that changes nothing says nothing  (1.14.547) ------------------ #
+# app-users ran `user setup` for 21 accounts and printed every chmod and
+# usermod each time, though nothing had changed since the run before.  Each
+# step now runs only where it differs, and --quiet shows an account's output
+# only when something changed or warned.
+_p=""
+_qt="$(mktemp -d "$T/quiet547.XXXXXX")"; mkdir -m 700 "$_qt/home"
+_qo="$(PKGUSR_CONFIG=/dev/null python3 - "$pm_src" "$_qt" 2>&1 <<'PY547'
+import sys, types, argparse, io, contextlib
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+qt = sys.argv[2]
+ran = []
+m.subprocess = types.SimpleNamespace(run=lambda c, **k: ran.append(" ".join(c)) or types.SimpleNamespace(returncode=0, stderr=""),
+                                     DEVNULL=None)
+def cap(fn):
+    b = io.StringIO()
+    with contextlib.redirect_stdout(b):
+        fn()
+    return b.getvalue()
+Q = m._quiet_unless_changed
+print("SILENT", repr(cap(lambda: Q(lambda: m.printInfo("  already right")))))
+print("CHANGE", "chmod" in cap(lambda: Q(lambda: m._run(["chmod", "0700", "/x"]))))
+print("WARN", "careful" in cap(lambda: Q(lambda: m.printWarning("  careful"))))
+print("FAILED", "why" in cap(lambda: Q(lambda: (m.printInfo("why"), 1)[1])))
+def boom():
+    m.printInfo("before the crash"); raise RuntimeError("x")
+b = io.StringIO()
+try:
+    with contextlib.redirect_stdout(b):
+        Q(boom)
+except RuntimeError:
+    pass
+print("CRASH", "before the crash" in b.getvalue())
+# an account that is set up already: no command runs
+m._app_home = lambda u: qt + "/home"
+m.main_user = lambda: "me"
+m._in_group = lambda u, g: True
+m._leave_install_group = lambda u: None
+# NOT THE REAL PAM FILE (1.14.549): as root this edited /etc/pam.d/su_u_user;
+# as a user it warned "Permission denied" and failed the check
+m._allow_su_via_pam = lambda u, main: None
+del ran[:]
+a = argparse.Namespace(groups="", shared=False, access_list=None, share_dir=False,
+                       launcher=False, desktop=False, app="x", name="a")
+out = cap(lambda: Q(lambda: m._setup_application_user("u_a", a)))
+print("SETUP", ran == [] and out == "", ran, repr(out[:200]))
+# ...and one that is not: the home is 0755
+import os; os.chmod(qt + "/home", 0o755)
+out = cap(lambda: Q(lambda: m._setup_application_user("u_a", a)))
+print("FIX", ran == ["chmod 0700 " + qt + "/home"] and "0700" in out, ran)
+PY547
+)"
+rm -rf "$_qt"
+printf '%s\n' "$_qo" | grep -qx "SILENT ''" || _p="$_p;--quiet prints when nothing changed: $(printf '%s' "$_qo" | grep -m1 -E 'SILENT|Error')"
+printf '%s\n' "$_qo" | grep -qx 'CHANGE True' || _p="$_p;--quiet hides a change"
+printf '%s\n' "$_qo" | grep -qx 'WARN True' || _p="$_p;--quiet hides a warning"
+printf '%s\n' "$_qo" | grep -qx 'FAILED True' || _p="$_p;--quiet hides a failure"
+printf '%s\n' "$_qo" | grep -qx 'CRASH True' || _p="$_p;--quiet swallows the output of a crash"
+printf '%s\n' "$_qo" | grep -q '^SETUP True' || _p="$_p;an account set up already runs commands again: $(printf '%s' "$_qo" | grep -m1 -E 'SETUP|Error')"
+printf '%s\n' "$_qo" | grep -q '^FIX True' || _p="$_p;a home that is not 0700 is not fixed: $(printf '%s' "$_qo" | grep -m1 -E 'FIX|Error')"
+# The book/init mismatch question goes to stdout: asked with stdout
+# captured, nobody saw it and input() read the terminal -- make check sat
+# there "for more than an hour" (1.14.548).
+_wq="$(PKGUSR_CONFIG=/dev/null python3 - "$pm_src" 2>&1 <<'PYWIM'
+import sys, types, io
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+m._current_blfs_book = lambda: "13.1-systemd"
+m.shutil = types.SimpleNamespace(which=lambda x: None)
+m.os.path.isdir = lambda p: False
+m.load_config = lambda: {}
+asked = []
+m.ask_yes_no = lambda q: asked.append(q) or False
+class _T(io.StringIO):
+    def __init__(self, tty): super().__init__(); self._tty = tty
+    def isatty(self): return self._tty
+for out_tty in (False, True):
+    del asked[:]
+    real_in, real_out = sys.stdin, sys.stdout
+    sys.stdin, sys.stdout = _T(True), _T(out_tty)
+    try:
+        m._warn_init_mismatch()
+    finally:
+        sys.stdin, sys.stdout = real_in, real_out
+    print("OUT_TTY", out_tty, "ASKED", bool(asked))
+PYWIM
+)"
+printf '%s\n' "$_wq" | grep -qx 'OUT_TTY False ASKED False' \
+    || _p="$_p;the book-mismatch question is asked into a captured stdout: $(printf '%s' "$_wq" | grep -m1 -E 'OUT_TTY False|Error')"
+printf '%s\n' "$_wq" | grep -qx 'OUT_TTY True ASKED True' \
+    || _p="$_p;the book-mismatch question is no longer asked at a terminal"
+_aq="$(dirname "$LFS_TOOL")/stacks/app-users.sh"
+grep -q 'set -- user setup "$name" --quiet' "$_aq" || _p="$_p;app-users does not set accounts up quietly"
+grep -q '\$PM "\$@" --quiet || warn' "$_aq" || _p="$_p;app-users does not write launchers quietly"
+grep -q 'note "\$name: \$PM \$\*"' "$_aq" && _p="$_p;app-users still names every account's command"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a run that changes nothing says nothing: setup steps only where they differ, --quiet shows changes and warnings; no question into a capture"
 fi
 
 # ---- a launcher never hides a system command  (1.14.535) ------------------ #
@@ -30178,6 +30834,7 @@ m.cmd_user_remove_launcher(argparse.Namespace(name=None, hiding=True, run=True))
 print("SWEPT", sorted(os.listdir(home + "/bin")))
 es = [e for e in m._parse_stack_file(sys.argv[3]) if e["kind"] == "app" and e["target"] == "git"]
 print("STACK", es[0]["opts"].get("name") if es else "-")
+print("ICON", es[0]["opts"].get("icon") if es else "-")
 PY535
 )"
 printf '%s\n' "$_ho" | grep -qx "HIDES $_hd/sys/git - -" || _p="$_p;_launcher_hides is wrong: $(printf '%s' "$_ho" | grep -m1 -E 'HIDES|Error')"
@@ -30186,6 +30843,8 @@ printf '%s\n' "$_ho" | grep -qx 'WRITE False' || _p="$_p;a launcher named like a
 printf '%s\n' "$_ho" | grep -qx "LEFT \['browser-mini'\] \[\]" || _p="$_p;the old hiding launcher or its menu entry stayed: $(printf '%s' "$_ho" | grep -m1 LEFT)"
 printf '%s\n' "$_ho" | grep -qx "SWEPT \['browser-mini'\]" || _p="$_p;remove-launcher --hiding leaves it: $(printf '%s' "$_ho" | grep -m1 -E 'SWEPT|Error')"
 printf '%s\n' "$_ho" | grep -qx 'STACK git-nimbin' || _p="$_p;sway.stack still names the git site's launcher git"
+# the icon is looked up by the launcher's name; there is no "git-nimbin" (1.14.547)
+printf '%s\n' "$_ho" | grep -qx 'ICON git' || _p="$_p;git-nimbin has no icon of its own: $(printf '%s' "$_ho" | grep -m1 ICON)"
 printf '%s\n' "$_ho" | grep -qx 'LAUNCHER git git-nimbin browser-mini https://git.example False False' \
     || _p="$_p;the sweep leaves the renamed launcher unwritten: $(printf '%s' "$_ho" | grep -m1 -E 'LAUNCHER|Error')"
 grep -q 'user remove-launcher --hiding --run' "$(dirname "$LFS_TOOL")/stacks/app-users.sh" \
@@ -30235,9 +30894,13 @@ _lp="$(dirname "$LFS_TOOL")/lfs-phases"
 _lt="$(mktemp -d "$T/ro540.XXXXXX")"
 printf 'old\n' > "$_lt/cups"; chmod 444 "$_lt/cups"
 # root may write any file -- the case is a package user's: run as nobody then
+# (LFS builds util-linux without runuser and setpriv: python drops to nobody)
+_asnobody() { python3 -c 'import os,pwd,sys
+p = pwd.getpwnam("nobody"); os.setgroups([]); os.setgid(p.pw_gid); os.setuid(p.pw_uid)
+os.execvp(sys.argv[1], sys.argv[1:])' "$@"; }
 _asu=""
-if [ "$(id -u)" = 0 ] && command -v runuser >/dev/null; then
-    chmod 755 "$_lt"; chown nobody "$_lt" "$_lt/cups"; _asu="runuser -u nobody --"
+if [ "$(id -u)" = 0 ] && getent passwd nobody >/dev/null; then
+    chmod 755 "$T" "$_lt"; chown nobody "$_lt" "$_lt/cups"; _asu=_asnobody
 fi
 _lo="$($_asu env _F="$_lt/cups" bash -c '
     _pp_say() { echo "$*"; }
@@ -30259,6 +30922,32 @@ printf '%s\n' "$_lo" | grep -qx 'AFTER 444 new' || _p="$_p;the mode did not come
 rm -rf "$_lt"
 # "libcups.so.2  book: cups" -- a run that stopped there does not fetch 138 MB again
 grep -q '^if \[ -x "\$dest" \]; then' "$_sg" || _p="$_p;the signal step fetches again when the AppImage is installed"
+# "all shared-users shall by default share the same umpv socket as the
+# default user": the login profile makes the directory and names it
+_au="$(dirname "$LFS_TOOL")/stacks/app-users.sh"
+_ut="$(mktemp -d "$T/umpv543.XXXXXX")"; mkdir -m 700 "$_ut/rt"
+_prof="$(MARKER='# m' MAIN="$(id -un)" XDG_GROUP="$(id -gn)" SHARE_UMPV="$(id -gn)" MAIN_UID="$(id -u)" bash -c \
+    "eval \"\$(sed -n '/^    cat > \"\$PROFILE_D\/xdg-runtime-share.sh\" <<PROF\$/,/^PROF\$/p' '$_au' | sed '1s/.*/cat <<PROF/')\"")"
+_uo="$(XDG_RUNTIME_DIR="$_ut/rt" bash -c "$_prof"'
+echo "DIR $UMPV_SOCKET_DIR $(stat -c %a "$UMPV_SOCKET_DIR")"')"
+printf '%s\n' "$_uo" | grep -qx "DIR $_ut/rt/umpv 2770" || _p="$_p;the login profile does not make the shared umpv directory: $(printf '%s' "$_uo" | tr '\n' '|')"
+# 1.14.544: only the accounts with share=umpv -- the profile decides, by group
+grep -q 'UMPV_SOCKET_DIR' "$(dirname "$LFS_TOOL")/packagemanager" \
+    && _p="$_p;a launcher passes the umpv directory to every account"
+grep -q 'chgrp "\\\$gu" "\\\$d/umpv" && chmod 2770 "\\\$d/umpv"' "$_au" || _p="$_p;xdg-runtime-share does not make the umpv directory, group share-umpv"
+_tm="tmain544$$"; mkdir -p "/tmp/xdg-$_tm/umpv"
+_pr2="$(MARKER='# m' MAIN="$_tm" XDG_GROUP=x SHARE_UMPV="$(id -gn)" MAIN_UID=99999 bash -c \
+    "eval \"\$(sed -n '/^    cat > \"\$PROFILE_D\/xdg-runtime-share.sh\" <<PROF\$/,/^PROF\$/p' '$_au' | sed '1s/.*/cat <<PROF/')\"")"
+_in="$(env -u UMPV_SOCKET_DIR bash -c "$_pr2"'
+echo "IN ${UMPV_SOCKET_DIR:-none}"')"
+_pr3="$(printf '%s' "$_pr2" | sed "s/grep -qx $(id -gn)\$/grep -qx nosuchgroup544/; s/grep -qx $(id -gn);/grep -qx nosuchgroup544;/")"
+_out="$(env -u UMPV_SOCKET_DIR bash -c "$_pr3"'
+echo "OUT ${UMPV_SOCKET_DIR:-none}"')"
+rm -rf "/tmp/xdg-$_tm"
+printf '%s\n' "$_in" | grep -qx "IN /tmp/xdg-$_tm/umpv" || _p="$_p;a member of share-umpv does not get the shared player: $_in"
+printf '%s\n' "$_out" | grep -qx 'OUT none' || _p="$_p;an account outside share-umpv gets the shared player: $_out"
+grep -q '"chmod", "g+rw", path' "$_au" || _p="$_p;no mpv script opens the shared socket to the group"
+rm -rf "$_ut"
 # "click on a link to pip it into umpv ... not working anymore": the video
 # sites name their player in the stack line
 for _vs in youtube arte ard zdf; do
@@ -30274,7 +30963,7 @@ eval "$(_slice_fn "$_lk" _wrapw)"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
-    ok "a launcher named like a system command it does not run is refused and swept (git -> git-nimbin); bluetooth as modules; kernel.conf changes read as a diff; lfs-kernel in colour and columns; signal from its AppImage; its own read-only file is writable for the configure phase; video sites hand links to umpv"
+    ok "a launcher named like a system command it does not run is refused and swept (git -> git-nimbin); bluetooth as modules; kernel.conf changes read as a diff; lfs-kernel in colour and columns; signal from its AppImage; its own read-only file is writable for the configure phase; video sites hand links to umpv; one umpv socket for every account"
 fi
 
 # ---- late-deps in the table every list uses  (1.14.494) ------------------- #

@@ -1,0 +1,178 @@
+# base.stack -- the base of the system that is not a boot service: your own
+# tools (mytools), the shell, the filesystem tools, PAM and what the
+# application accounts share.
+# stack-version: 1.14.553
+# AI-modified: Claude Opus 5.5 (1.14.545)
+#
+#   packagemanager stack base --run
+#
+# SPLIT OFF services.stack (1.14.545).  That stack had grown to hold
+# bash-completion, the shell environment, the filesystem tools, Linux-PAM,
+# shadow-pam, app-users and mytools beside the boot services; it keeps the
+# boot services, this holds the rest.  The entries moved as they were, and
+# keep their done marks (a run takes them over from services' record).
+# system.stack runs this right before services: syswatch and the lid
+# switch there use mytools from here.
+#
+# WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
+# here: the exclusions are a property of the machine, not of one stack.
+include avoid
+
+# Everything of your own, under ONE package user (p_mytools): the seatd-user
+# wrapper, sway_start, the wifi script, and -- when you uncomment them in
+# stacks/mytools/install_mytools -- swas, swov, swbr and browser.  Add a line
+# to SOURCES there and re-run; the package user owns the files, pkg.lst
+# records them, and `packagemanager remove mytools` removes the lot.
+#
+# seatd-user replaces a seatd boot service: a setuid program compiled for ONE
+# username, so there is no daemon and no `seat` group.
+cfg    mytools
+
+# (The kernel is NOT a stack entry: it is `lfs-kernel`, its own tool, so the
+#  config can be edited before anything is built.  See /etc/pkgusr/kernel.conf
+#  and `lfs-kernel --help`.)
+
+# bash-completion is NOT a BLFS package -- it comes from upstream.  2.18.0 is
+# what the remote reports as newest (checked with git ls-remote); `--check-refs`
+# will confirm it before any build.
+git    bash-completion url=https://github.com/scop/bash-completion ref=latest \
+       have=/usr/share/bash-completion/bash_completion \
+       build="autoreconf -i && ./configure --prefix=/usr --sysconfdir=/etc" \
+       install="make install"
+
+# coloured ls, the BLFS /etc/bashrc, `su <tab>` over the package users, and
+# $LANG.  The Bash Shell Startup Files page is CONFIG, not a package, so no
+# package stack ever ran it.
+#
+# expect= is what this step keeps true, re-checked even when the entry is
+# cached (see shadow-pam).  Without it a machine that ran this step before
+# the locale was part of it stays at `done` for ever -- and a terminal keeps
+# saying `'C' is not a UTF-8 locale`, with nothing to say why.
+cfg    shell-env \
+       expect='test -f /etc/bashrc && test -f /etc/locale.conf && { test ! -d /etc/profile.d || test -f /etc/profile.d/i18n.sh; }'
+
+# BTRFS, ON A BTRFS MACHINE ONLY.  `btrfs check`, `scrub`, `balance`,
+# subvolumes and snapshots all come from btrfs-progs, and without it a btrfs
+# root can be mounted and nothing else -- no repair, no snapshot, and
+# mkinitramfs/fsck have no helper.  when= asks the machine: a filesystem
+# mounted now, or a partition on any disk (so it is also right in a chroot
+# whose target is btrfs and in the installer, before the mount).
+book   btrfs-progs \
+       when="grep -qw btrfs /proc/mounts || lsblk -no FSTYPE 2>/dev/null | grep -qx btrfs || blkid -t TYPE=btrfs >/dev/null 2>&1" \
+       expect="command -v btrfs >/dev/null && btrfs --version >/dev/null"
+
+# EXFAT, WHICH ARRIVES IN A POCKET.  mkfs.exfat / fsck.exfat / exfatlabel
+# for the cards and sticks that come formatted that way -- no when= test,
+# because the medium is not in the machine when the stack runs.
+#
+# NOT A BLFS PAGE.  The book carries no exFAT package at all (checked
+# against the stable index, 1.14.330); what it links to in passing is
+# relan/exfat, the FUSE implementation -- a different thing.  This is the
+# userspace for the KERNEL driver, which is the modern path and the one
+# this machine uses:
+#     lfs-kernel enable exfat        # EXFAT_FS=m, then lfs-kernel --run
+# relan/exfat (mount.exfat-fuse) is only worth having on a kernel without
+# that driver.
+#
+# The release tarball is an autotools dist, so ./configure is in it; the
+# build line falls back to autogen.sh if a future tarball is a bare export.
+tar    exfatprogs \
+       url=https://github.com/exfatprogs/exfatprogs/releases/download/{tag}/exfatprogs-{version}.tar.xz \
+       pkg=exfatprogs-{version}.tar.xz \
+       prog=mkfs.exfat \
+       build="test -x ./configure || ./autogen.sh; ./configure --prefix=/usr --sbindir=/usr/sbin; make" \
+       install="make install" \
+       expect="command -v mkfs.exfat >/dev/null && command -v fsck.exfat >/dev/null"
+
+# FAT: the EFI system partition, and every USB stick and SD card.
+# mkfs.fat / fsck.fat / fatlabel -- an ESP cannot be made or checked without
+# them, and boot media builders (Ventoy and friends) call mkfs.vfat.  The
+# kernel side is VFAT_FS, which a booting LFS on UEFI already has.
+book   dosfstools \
+       expect="command -v mkfs.fat >/dev/null && command -v fsck.fat >/dev/null"
+
+# EFI BOOT ENTRIES: efibootmgr lists, adds and reorders what the firmware
+# boots (efibootmgr -v; -c to add the LFS kernel, -o for the order).  The
+# book brings efivar and popt with it.  It talks to the firmware through
+# efivarfs (EFIVAR_FS, mounted at /sys/firmware/efi/efivars), so it is only
+# built where the machine booted through UEFI -- in a chroot, the host's
+# /sys says so.
+book   efibootmgr \
+       when="test -d /sys/firmware/efi" \
+       expect="command -v efibootmgr >/dev/null"
+
+# NTFS: the disks Windows formatted.  The kernel's ntfs3 driver mounts them
+# (lfs-kernel enable ntfs3); ntfs-3g brings what it does not: mkntfs,
+# ntfsfix, ntfsresize, ntfslabel -- which is what gparted calls to create,
+# repair and resize an NTFS partition -- and the FUSE mount.ntfs-3g as the
+# fallback driver.  The book builds it against its own bundled FUSE
+# (--with-fuse=internal), so the only other need is the kernel's:
+#     lfs-kernel enable fuse         # FUSE_FS=m, then lfs-kernel --run
+book   ntfs-3g \
+       expect="command -v mkntfs >/dev/null && command -v ntfsfix >/dev/null"
+
+# linux-pam, BEFORE the accounts that need it.
+#
+# `su - u_claude` without a password works through pam_exec.so reading
+# /etc/pam.d/su_u_user -- which needs Linux-PAM, and LFS installs neither pam
+# nor a pam-aware shadow.  Without it the accounts, groups, shared
+# directories and launchers all still work; only PASSWORDLESS su does not.
+#
+# This entry installs the LIBRARY, which on its own changes nothing: until
+# shadow is rebuilt against it, nothing reads /etc/pam.d at all.  That
+# rebuild is deliberately NOT here:
+#
+#     packagemanager update shadow --reinstall --regenerate --run --yes
+#
+# It is the one step in this whole system that can leave you unable to `su`
+# or log in, so it wants a root shell open, the book's Shadow page read, and
+# a moment when nothing else is running.  `cfg app-users` prints the same
+# thing when it finds no /etc/pam.d.
+#
+# It was in avoid.stack until 1.14.235 -- as systemd's dependency, which is
+# not why it is here now.  With `install`/`update` honouring the avoid list
+# (also 1.14.234), asking for it no longer drags systemd in behind it.
+book   linux-pam
+
+# ...AND THE REBUILD THAT MAKES IT MEAN ANYTHING, immediately after it.
+#
+# Linux-PAM above installs a library and changes nothing: until shadow is
+# rebuilt against it, nothing reads /etc/pam.d, so `su - u_claude` keeps
+# asking for a password however right su_u_user is.  The book's Linux-PAM
+# page ends with "You should now reinstall the Shadow package" -- so this
+# step does, and then puts back the setuid bits that the rebuild strips
+# (the BLFS Shadow page never sets them; the LFS one does).
+#
+# It is idempotent and checks its own effect: pam linkage with ldd, the
+# modes by reading them back.  With no Linux-PAM installed it says so and
+# does nothing.
+#
+# expect= is what this step keeps true, and it is re-checked on every run even
+# when the entry is cached: shadow's configure phase or a rebuild can undo it
+# later, and a cached "done" then hides it (1.14.275).  It did not name
+# /etc/pam.d/su: with that file gone and su linked to PAM, every build
+# failed "su: Authentication failure" while this step stayed done (1.14.471).
+cfg    shadow-pam \
+       expect='test -u /usr/bin/su && test "$(stat -c %U /usr/bin/su)" = root && { test ! -d /etc/pam.d || { test -f /etc/pam.d/login && test -f /etc/pam.d/passwd && test -f /etc/pam.d/system-auth; }; } && { ! ldd /usr/bin/su 2>/dev/null | grep -q libpam || test -f /etc/pam.d/su; }'
+
+# THE APPLICATION ACCOUNTS -- what they share.  The accounts themselves are
+# `app` lines in the stacks (1.14.501), after the package each one runs:
+# sway.stack (the browser and its sites), media.stack (mpv), apps.stack
+# (libreoffice, claws-mail, and the options).  Each stack makes its
+# accounts at that point.  This step does what no single account can:
+# merge /etc/pam.d/su_u_user (every account your login may become without
+# a password), write /etc/profile.d/shared-dirs.sh (SHARED_<NAME> for each
+# link in the hub, /home/Shared), the session group script, su's pam line
+# -- and it re-applies every account that exists, so a changed line in any
+# stack takes effect here too.
+#
+# Needs a main user: `packagemanager config --main-user <your-login>`.
+# Nothing of yours is edited -- no .bashrc, no .bash_profile -- and the PAM
+# file is backed up before it is touched.
+#
+# Re-checked on every run, by app-users.sh --check: the session script is
+# there, no account's home is directly in /home, none is in `install`, su
+# calls su_u_user, root owns it 755 and it checks the caller, and your
+# ~/Shared is the link to the hub.
+cfg    app-users \
+       expect='bash "${PM_STACK_DIR:-/etc/pkgusr/stacks}/app-users.sh" --check'
