@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.547)
+# AI-modified: Claude Opus 5.5 (1.14.558)
 # lfs-kernel -- build and install a kernel.
 #
 #   lfs-kernel                 what a build would do (nothing is built)
@@ -569,7 +569,7 @@ _kcfg_current() {
         [ -n "$c" ] && _kcfg_readable "$c" && { printf '%s' "$c"; return 0; }
     done
     if [ -r /proc/config.gz ]; then
-        c="$(mktemp)"; gunzip < /proc/config.gz > "$c" 2>/dev/null \
+        c="$(mktemp)"; gunzip < /proc/config.gz 2>/dev/null > "$c" \
             && { printf '%s' "$c"; return 0; }
         rm -f "$c"
     fi
@@ -1122,7 +1122,7 @@ _kdev_list() {
 # No name: every symbol of CONFIG_SET.  A name or a machine: its rows.
 if [ "${_CHECK:-0}" = 1 ]; then
     _rc="$(mktemp)"
-    if [ -r /proc/config.gz ]; then gunzip < /proc/config.gz > "$_rc" 2>/dev/null
+    if [ -r /proc/config.gz ]; then gunzip < /proc/config.gz 2>/dev/null > "$_rc"
     elif [ -r "/boot/config-$(uname -r)" ]; then cp "/boot/config-$(uname -r)" "$_rc"   # uname: the running config (check)
     elif [ -n "${ESP:-}" ] && [ -r "$ESP/config-$(uname -r)" ]; then cp "$ESP/config-$(uname -r)" "$_rc"   # uname: the running config (check)
     fi

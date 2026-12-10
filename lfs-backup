@@ -1,9 +1,12 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.545)
+# AI-modified: Claude Opus 5.5 (1.14.558)
 # lfs-backup -- back up the configuration files you changed, and put them on
 # another system without overwriting anything there.
 #
 #   lfs-backup list                      what the config names, and what exists
+#   lfs-backup uncovered                 what it does NOT take: your home's and
+#                                        root's files, /etc's that no package
+#                                        installed -- read it before a reinstall
 #   lfs-backup create [--run] [ARCHIVE]  write the archive (root; secrets inside)
 #                                        (first refreshes the collector-group
 #                                        export: lfs-helper export-groups)
@@ -98,7 +101,7 @@
 # accounts' logins): created 0600, root.
 set -u
 
-VERSION="1.3.14"
+VERSION="1.3.17"
 PROG="lfs-backup"
 CONF="${LFS_BACKUP_CONF:-/etc/pkgusr/backup.conf}"
 # ROOT: the tree to read from (create) and write to (restore).  / on a
@@ -140,6 +143,13 @@ need_root() { [ "$(id -u)" = 0 ] || die "$PROG $1 needs root (root's files, /etc
 # did not source it still gets the answer from the file itself.
 main_user() {
     local u="${PKGUSR_SYS_MAIN_USER:-}"
+    # THE CHROOT'S ANSWER (1.3.17).  setup-system's step 2 made n76310 from
+    # LFS_MAIN_USER -- the session's answer, exported into the chroot -- and
+    # step 3 asked the files below, none of which exist before step 5:
+    # "this system's: ?", and every [user] file failed.  The same answer,
+    # read in the same order as lfs-helper.  Only for this system: a tree
+    # under LFS_BACKUP_ROOT has its own.
+    [ -n "$u" ] || [ -n "$ROOT" ] || u="${LFS_MAIN_USER:-}"
     if [ -z "$u" ] && [ -r "$ROOT/etc/profile.d/pkgusr-system.sh" ]; then
         u="$(sed -n "s/^export PKGUSR_SYS_MAIN_USER=['\"]\{0,1\}\([^'\"]*\).*/\1/p" \
              "$ROOT/etc/profile.d/pkgusr-system.sh" | head -n1)"
@@ -271,9 +281,12 @@ selected() {   # selected <scope> <label>
 # ---- config -> one resolved file per line: scope<TAB>name<TAB>source<TAB>label
 #   name   what is recorded: ~/rel for user/root, the absolute path for system
 #   source where it is read on this system
+declare -A EMITTED=()
 resolve() {
     [ -r "$CONF" ] || die "no config: $CONF"
     local mu uhome rhome scope="" label="" line pat base rel f
+    EMITTED=()
+    local deferred=()
     # EXCLUDES FIRST, from the whole file: they apply to every section
     EXCLUDES=()
     while IFS= read -r line || [ -n "$line" ]; do
@@ -303,6 +316,12 @@ resolve() {
         [ "${ALL_SECTIONS:-0}" = 1 ] || selected "$scope" "$label" || continue
         local whole=""
         case "$line" in "whole "*) whole="="; line="$(printf '%s' "${line#whole }" | sed 's/^[[:space:]]*//')" ;; esac
+        case "$line" in
+            unclaimed|"unclaimed "*)
+                [ "$scope" = system ] || { warn "[$scope] '$line': unclaimed belongs in a [system] section -- skipped"; continue; }
+                resolve_unclaimed "$label" ${line#unclaimed}
+                continue ;;
+        esac
         if [ "$scope" = app ]; then
             resolve_app "$line" "$label"
             continue
@@ -313,6 +332,12 @@ resolve() {
                 base="$uhome" ;;
             root)   base="$rhome" ;;
             system) base="" ;;
+        esac
+        case "$line" in
+            links|"links "*)
+                [ "$scope" != system ] || { warn "[system] '$line': links belongs in a [user] or [root] section -- skipped"; continue; }
+                deferred+=("$scope"$'\t'"$base"$'\t'"$label"$'\t'"${line#links}")
+                continue ;;
         esac
         if [ "$scope" = system ]; then
             case "$line" in /*) ;; *) warn "[system] '$line' is not absolute -- skipped"; continue ;; esac
@@ -342,9 +367,15 @@ resolve() {
         done
         [ "$matched" = 1 ] || printf 'missing\t%s\t%s\t%s\n' "$scope" "$line" "$label"
     done < "$CONF"
+    local dl ds db dlab dargs
+    for dl in "${deferred[@]+"${deferred[@]}"}"; do
+        IFS=$'\t' read -r ds db dlab dargs <<< "$dl"
+        # shellcheck disable=SC2086 -- the line's words, on purpose
+        resolve_links "$ds" "$db" "$dlab" $dargs
+    done
 }
-emit() {   # emit <scope> <home> <path-in-ROOT> <label> [<app> <unit>]
-    local scope="$1" base="$2" src="$3" name="${3#$ROOT}" label="$4" app="${5:-}" unit="${6:--}"
+emit() {   # emit <scope> <home> <path-in-ROOT> <label> [<app> <unit> <kind>]
+    local scope="$1" base="$2" src="$3" name="${3#$ROOT}" label="$4" app="${5:-}" unit="${6:--}" kind="${7:-file}"
     case "$name" in *$'\t'*|*$'\n'*|*' | '*) warn "a tab, newline or ' | ' in '$name' -- skipped"; return ;; esac
     # under the home: ~/...; a [user] file outside it keeps its path
     case "$name" in "$base"/*) [ "$scope" = system ] || name="~/${name#$base/}" ;; esac
@@ -353,15 +384,87 @@ emit() {   # emit <scope> <home> <path-in-ROOT> <label> [<app> <unit>]
         # shellcheck disable=SC2053 -- a pattern, on purpose
         [[ "$name" == $x ]] && return
     done
+    # A FILE IS TAKEN ONCE, by the first section that names it (1.3.15):
+    # `unclaimed` and a whole home overlap what a line names on its own.
+    [ -n "${EMITTED[$src]+x}" ] && return
+    EMITTED[$src]=1
     # an application account's file is named after the account: ~claude/...
     [ "$scope" = app ] && name="~$app/${name#\~/}"
-    printf '%s\t%s\t%s\t%s\t%s\n' "$scope" "$name" "$src" "$label" "$unit"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$scope" "$name" "$src" "$label" "$unit" "$kind"
+}
+# `links [~/dir ...]` (1.3.16): every symbolic link there, on this
+# filesystem, kept AS A LINK.  ~/bin -> Data/bin/ and ~/Git -> Data/Git/
+# point into a partition a reinstall does not touch: the link is what is
+# yours, not the files behind it.  Resolved after every other line, so a
+# link a section reads through (~/.vim as a link: its files are taken) is
+# not taken a second time as a link.
+taken_under() {   # taken_under <path>: a file below it is taken already
+    local k
+    for k in "${!EMITTED[@]}"; do
+        case "$k" in "$1"/*) return 0 ;; esac
+    done
+    return 1
+}
+resolve_links() {   # resolve_links <scope> <home> <label> [~ | ~/dir]...
+    local scope="$1" base="$2" label="$3" p d l; shift 3
+    [ "$#" -gt 0 ] || set -- "~"
+    for p in "$@"; do
+        case "$p" in
+            "~"|"~/") d="$ROOT$base" ;;
+            "~/"*)    d="$ROOT$base/${p#\~/}" ;;
+            *) warn "[$scope:$label] links '$p' does not start with ~ -- skipped"; continue ;;
+        esac
+        [ -d "$d" ] || continue
+        while IFS= read -r l; do
+            taken_under "$l" && continue
+            emit "$scope" "$base" "$l" "$label" "" "" link
+        done < <(find "$d" -xdev -type l 2>/dev/null | LC_ALL=C sort)
+    done
+}
+# `unclaimed /usr /opt` (1.3.15): every file root owns there that no package
+# installed -- what you put into the system yourself.  backup.conf named
+# vim's restored.vim, and restored_light.vim beside it stayed behind; a
+# list of names is always one file short.  lfs-helper knows the records
+# (both registries) and what a tool regenerates; listed per directory.
+# lfs-helper beside this script, else on PATH; its `unclaimed` for THIS
+# tree -- a mounted system's own records, not the running one's
+helper() { local h; h="$(dirname "$0")/lfs-helper"; [ -x "$h" ] || h="$(command -v lfs-helper 2>/dev/null)"; printf '%s' "$h"; }
+helper_unclaimed() {   # helper_unclaimed <dir>...
+    LFS_SNAP_ROOT="${ROOT:-/}" LFS_SRC_ROOT="$ROOT/usr/src" bash "$(helper)" unclaimed "$@" 2>/dev/null
+}
+resolve_unclaimed() {   # resolve_unclaimed <label> <dir>...
+    local label="$1" p; shift
+    if [ -z "$(helper)" ]; then
+        warn "[system:$label] unclaimed: lfs-helper is not installed -- nothing taken"
+        return
+    fi
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        emit system "" "$ROOT$p" "$label" "" "${p%/*}"
+    done < <(helper_unclaimed "$@")
+}
+# A WHOLE HOME's unit (1.3.15): what one program keeps -- ~/.config/Signal,
+# ~/.local/share/wkview, ~/.claws-mail -- so a program used on the new system
+# already leaves only its own directory alone, not the account's.  Sets HU
+# (no fork: a browser profile is thousands of files).
+home_unit() {   # home_unit <path below the home>
+    local rest="$1" n=1 i
+    case "$1" in .config/*|.local/*) n=2 ;; esac
+    case "$1" in .local/share/*|.local/state/*) n=3 ;; esac
+    HU=""
+    for ((i = 0; i < n; i++)); do
+        HU="${HU:+$HU/}${rest%%/*}"
+        [ "${rest#*/}" != "$rest" ] || break
+        rest="${rest#*/}"
+    done
 }
 # [app] -- the line in every application account's home.  The unit is what
 # the line matched (~claude/.local/share/wkview): restored whole or not at all.
+# `~` alone is the whole home (1.3.15): its files, no link followed -- ~/Shared
+# and the XDG profile are links the tools make, not the account's data.
 resolve_app() {   # resolve_app <line> <label>
     local line="$1" label="$2" rel u a h f matched=0 accts
-    case "$line" in "~/"*) rel="${line#\~/}" ;; *) warn "[app] '$line' does not start with ~/ -- skipped"; return ;; esac
+    case "$line" in "~"|"~/") rel="" ;; "~/"*) rel="${line#\~/}" ;; *) warn "[app] '$line' does not start with ~/ -- skipped"; return ;; esac
     accts="$(app_accounts)"
     # NONE AT ALL is said once, with what was looked for
     if [ -z "$accts" ] && [ -z "${APP_NONE_SAID:-}" ]; then
@@ -370,6 +473,14 @@ resolve_app() {   # resolve_app <line> <label>
     fi
     while IFS=$'\t' read -r u a h; do
         [ -n "$u" ] || continue
+        if [ -z "$rel" ]; then
+            while IFS= read -r f; do
+                matched=1
+                home_unit "${f#$ROOT$h/}"
+                emit app "$h" "$f" "$label" "$a" "~$a/$HU"
+            done < <(find "$ROOT$h" -xdev -type f 2>/dev/null | LC_ALL=C sort)
+            continue
+        fi
         # the glob is expanded here, unquoted on purpose
         for f in $ROOT$h/$rel; do
             [ -e "$f" ] || continue
@@ -435,9 +546,9 @@ u_add() {   # u_add <label> <unit> <file> <its own line>
 }
 
 do_list() {
-    local scope name src label unit n=0 m=0 ln
+    local scope name src label unit kind n=0 m=0 ln
     APFX="$(app_prefix)"
-    while IFS=$'\t' read -r scope name src label unit; do
+    while IFS=$'\t' read -r scope name src label unit kind; do
         if [ "$scope" = missing ]; then
             u_flush
             if [ "$name" = app ]; then
@@ -449,7 +560,9 @@ do_list() {
         fi
         n=$((n + 1))
         [ "$scope" = app ] && { ag_add "$label" "$unit" "$src"; continue; }
-        if [ -L "$src" ]; then
+        if [ "$kind" = link ]; then
+            printf -v ln '  %-9s %-48s link -> %s' "$label" "$name" "$(readlink "$src")"
+        elif [ -L "$src" ]; then
             printf -v ln '  %-9s %-48s -> %s' "$label" "$name" "$(readlink -f "$src")"
         else
             printf -v ln '  %-9s %s' "$label" "$name"
@@ -462,10 +575,123 @@ do_list() {
     note "$n file(s) to back up, $m entr(y/ies) with nothing there  (config: $CONF)"
 }
 
+# ---- uncovered (1.3.15) ---------------------------------------------------
+# WHAT THE CONFIG LEAVES BEHIND.  restored_light.vim was found missing on the
+# NEW system; this shows such a file on the old one, while it can still be
+# added.  Looked at: every home (/home, root's) -- its files and links --
+# and the files in /etc root owns that no package installed -- the book's,
+# the tools', yours.  (A
+# package's own config you edited in place keeps its package owner and is
+# not among them.)  Not shown: what a section takes, what a ! line leaves
+# out.  One line per file, or per directory past DIR_LINES files.
+glob_ere() {   # the config's glob (* crosses /) as an anchored ERE
+    local g="$1" r="" c i
+    for ((i = 0; i < ${#g}; i++)); do
+        c="${g:i:1}"
+        case "$c" in
+            '*') r+='.*' ;;
+            '?') r+='.' ;;
+            '['|']') r+="$c" ;;
+            [.+\(\){}\|^\$\\]) r+="\\$c" ;;
+            *) r+="$c" ;;
+        esac
+    done
+    printf '^%s$\n' "$r"
+}
+do_uncovered() {
+    local mu uhome rhome lh x u a h
+    TMPD="$(mktemp -d)" || die "no temporary directory"
+    ALL_SECTIONS=1 resolve > "$TMPD/resolved"       # sets EXCLUDES too
+    awk -F'\t' '$1 != "missing" { print $3 }' "$TMPD/resolved" > "$TMPD/carried"
+    : > "$TMPD/ex"
+    for x in "${EXCLUDES[@]+"${EXCLUDES[@]}"}"; do glob_ere "$x" >> "$TMPD/ex"; done
+    # the homes: prefix <TAB> label <TAB> what the name starts with
+    mu="$(main_user)"
+    uhome="$([ -n "$mu" ] && home_of "$mu")"
+    rhome="$(home_of root)"; rhome="${rhome:-/root}"
+    {
+        [ -n "$uhome" ] && printf '%s/\tuser\t~/\n' "$ROOT$uhome"
+        printf '%s/\troot\t~/\n' "$ROOT$rhome"
+        APFX="$(app_prefix)"
+        while IFS=$'\t' read -r u a h; do
+            [ -n "$u" ] && printf '%s/\tapp\t%s ~/\n' "$ROOT$h" "$u"
+        done < <(app_accounts)
+    } > "$TMPD/homes"
+    lh="$(helper)"
+    [ -n "$lh" ] || warn "lfs-helper is not installed -- /etc is not looked at"
+    {
+        for x in "$ROOT/home" "$ROOT$rhome"; do
+            [ -d "$x" ] && find "$x" -xdev \( -type f -o -type l \) -printf '%s\t%p\t%y\t%l\n' 2>/dev/null
+        done
+        [ -n "$lh" ] && helper_unclaimed /etc \
+            | sed "s|^|$ROOT|" | tr '\n' '\0' | xargs -0 -r stat -c '%s	%n	f	' 2>/dev/null
+    } | LC_ALL=C sort -t$'\t' -k2 -u | awk -F'\t' -v root="$ROOT" -v lines="$DIR_LINES" '
+        FILENAME == ARGV[1] { took[$0] = 1; next }
+        FILENAME == ARGV[2] { ex[++nex] = $0; next }
+        FILENAME == ARGV[3] { hp[++nh] = $1; hl[nh] = $2; hn[nh] = $3; next }
+        function cut(p, n,   s, k, i, u) {
+            k = split(p, s, "/"); u = s[1]
+            for (i = 2; i <= n && i <= k; i++) u = u "/" s[i]
+            return u
+        }
+        function human(b,   v, i) {
+            split("B KB MB GB TB", v, " "); i = 1
+            while (b >= 1024 && i < 5) { b /= 1024; i++ }
+            return sprintf(i == 1 ? "%d %s" : "%.1f %s", b, v[i])
+        }
+        function flush(   i) {
+            if (cur == "") return
+            if (cn > lines) printf "  %-9s %-48s %d file(s), %s\n", clab, cur "/", cn, human(cs)
+            else for (i = 1; i <= cn; i++) print buf[i]
+            cur = ""; cn = 0; cs = 0
+        }
+        {
+            if ($2 in took) next
+            abs = substr($2, length(root) + 1)
+            best = 0
+            for (i = 1; i <= nh; i++)
+                if (substr($2, 1, length(hp[i])) == hp[i] && (!best || length(hp[i]) > length(hp[best]))) best = i
+            if (best) {
+                rel = substr($2, length(hp[best]) + 1)
+                lab = hl[best]; name = hn[best] rel; match_as = "~/" rel
+                n = 1
+                if (rel ~ /^\.(config|local)\//) n = 2
+                if (rel ~ /^\.local\/(share|state)\//) n = 3
+                u = hn[best] cut(rel, n)
+            } else if (abs ~ /^\/etc\//) {
+                lab = "system"; name = abs; match_as = abs
+                u = abs; sub("/[^/]*$", "", u)
+            } else {
+                lab = "home"; name = abs; match_as = abs
+                u = cut(abs, 4)
+            }
+            for (i = 1; i <= nex; i++) if (match_as ~ ex[i]) next
+            # a link: yours in a home (links keeps them); in the home of an
+            # application account the tools make them (~/Shared, the profile)
+            if ($3 == "l") {
+                if (lab == "app") next
+                # one a section reads through: its files are taken
+                for (t in took) if (index(t, $2 "/") == 1) next
+                name = name " -> " $4; $1 = 0
+            }
+            if (u != cur || lab != clab) { flush(); cur = u; clab = lab }
+            cn++; cs += $1; files++
+            if (cn <= lines) buf[cn] = sprintf("  %-9s %s", lab, name)
+        }
+        END { flush(); print files + 0 > "/dev/stderr" }' \
+        "$TMPD/carried" "$TMPD/ex" "$TMPD/homes" - 2> "$TMPD/count"
+    local nf; nf="$(head -n1 "$TMPD/count" 2>/dev/null)"
+    say ""
+    case "$nf" in ''|0) note "the config takes everything there is  (config: $CONF)" ;;
+        *) note "$nf file(s) the config does not take  (config: $CONF)"
+           note "  to keep one: add it to a section;  to stop seeing it: a ! line" ;;
+    esac
+}
+
 # ---- create -------------------------------------------------------------
 do_create() {
     need_root create
-    local out="${1:-}" host stage scope name src mode owner group n=0 m=0 link label unit ar
+    local out="${1:-}" host stage scope name src mode owner group n=0 m=0 link label unit kind ar
     APFX="$(app_prefix)"
     host="$(cat "$ROOT/etc/hostname" 2>/dev/null || hostname 2>/dev/null || echo lfs)"
     [ -n "$out" ] || out="/root/lfs-backup-${host}-$(date +%Y%m%d-%H%M%S).tar.gz"
@@ -476,6 +702,7 @@ do_create() {
         printf '# lfs-backup %s manifest\n' "$VERSION"
         printf '# host=%s main_user=%s created=%s\n' "$host" "$(main_user)" "$(date -Iseconds)"
         printf '# scope\tname\tmode\towner\tgroup\twas_link_to\tsection\n'
+        printf '# was_link_to "@target": the entry IS a link, restored as one (no file)\n'
     } > "$stage/manifest"
     # THE COLLECTOR-GROUP MAP IS EXPORTED FIRST (1.14.463), so the archive
     # carries which directory went to which group as it is NOW, not as it
@@ -487,10 +714,18 @@ do_create() {
         lfs-helper export-groups >/dev/null 2>&1 \
             || warn "lfs-helper export-groups failed -- the archive takes the last export, if there is one"
     fi
-    while IFS=$'\t' read -r scope name src label unit; do
+    while IFS=$'\t' read -r scope name src label unit kind; do
         if [ "$scope" = missing ]; then
             u_flush
             note "not there: [$label] $([ "$name" = app ] && printf '%s* ' "$APFX")$src"; m=$((m + 1)); continue
+        fi
+        # A LINK KEPT AS A LINK (1.3.16): its target, as written; no file
+        if [ "$kind" = link ]; then
+            link="$(readlink "$src")"
+            u_flush; say "  $label  $name   (a link -> $link: kept as a link)"
+            [ "$RUN" = 1 ] && printf '%s\t%s\t%s\t%s\t%s\t@%s\t%s\n' "$scope" "$name" 777 \
+                "$(uname_of "$(stat -c %u "$src")")" "$(gname_of "$(stat -c %g "$src")")" "$link" "$label" >> "$stage/manifest"
+            n=$((n + 1)); continue
         fi
         # the FILE: stat -L and cp -L read through a symlink
         mode="$(stat -L -c %a "$src")" && owner="$(uname_of "$(stat -L -c %u "$src")")" \
@@ -553,7 +788,7 @@ do_show() {
             else for (i = 1; i <= cn; i++) print buf[i]
             cu = ""; cn = 0
         }
-        {   l = sprintf("  %-9s %-48s %4s %s:%s%s", ($7 != "" ? $7 : $1), $2, $3, $4, $5, ($6 != "-" ? "   (was a link)" : ""))
+        {   l = sprintf("  %-9s %-48s %4s %s:%s%s", ($7 != "" ? $7 : $1), $2, $3, $4, $5, ($6 ~ /^@/ ? "   link -> " substr($6, 2) : ($6 != "-" ? "   (was a link)" : "")))
             if ($8 == "" || $8 == "-") { flush(); print l; next }
             if ($8 != cu) { flush(); cu = $8; cl = ($7 != "" ? $7 : $1) }
             buf[++cn] = l
@@ -669,6 +904,10 @@ do_plan() {
             if [ -z "$t" ]; then state="no-home"; act=skip
             elif [ "$scope" = system ] && [ ! -d "$(dirname "$t")" ] && ! own_tree "${t#$ROOT}"; then state="no-dir"; act=restore
             elif [ ! -e "$t" ] && [ ! -L "$t" ]; then state="new"; act=restore
+            elif [ "${link#@}" != "$link" ]; then
+                # a link: the same link, or something else there (left alone)
+                if [ -L "$t" ] && [ "$(readlink "$t")" = "${link#@}" ]; then state="same"; else state="differs"; fi
+                act=skip
             elif cmp -s "$tmp/files/$scope/${name#\~/}" "$t"; then state="same"; act=skip
             else state="differs"; act=restore
             fi
@@ -722,7 +961,7 @@ do_restore() {
 
     local scope name mode owner group link label unit rel target o g planned
     local created=() created_u=() same=() news=() skipped=() modediff=() unselected=0 planskip=0 unplanned=0
-    local nouser=0 nodir=() mergedkeep=0 waited=0 madedirs=() seenlist=()
+    local nouser=0 nodir=() mergedkeep=0 waited=0 madedirs=() seenlist=() linkleft=()
     local seen; seen="$(seen_file "$a")"
     local have_seen=0; [ -f "$seen" ] && have_seen=1
     [ -n "$PLAN" ] && { load_plan "$PLAN"; note "restoring by plan $PLAN"; }
@@ -808,6 +1047,12 @@ do_restore() {
             [ "$(printf '%s' "$line" | cut -f2)" = restore ] || { planskip=$((planskip + 1)); continue; }
             planned="$(printf '%s' "$line" | cut -f3-)"
         fi
+        # NO MAIN USER, NO [user] FILE (1.3.17) -- not only the ones in the
+        # home: /srv/git is [user] too, and went to `install -o ''` once
+        # per file.  It waits, like the rest, for a restore that knows.
+        if [ "$scope" = user ] && [ -z "$new_main" ]; then
+            nouser=$((nouser + 1)); continue
+        fi
         target="$(target_for "$scope" "$planned")"
         if [ -z "$target" ]; then
             if [ -z "$uhome" ] && [ "$scope" = user ]; then
@@ -815,6 +1060,28 @@ do_restore() {
             else
                 skipped+=("$name (target '$planned' is neither ~/... nor absolute)")
             fi
+            continue
+        fi
+        # A LINK (1.3.16) is made where nothing is.  The same link is
+        # identical; anything else there is this system's and stays -- a
+        # link has no .new to merge.
+        if [ "${link#@}" != "$link" ]; then
+            seenlist+=("$scope:$name")
+            local lt="${link#@}"
+            if [ -L "$target" ] && [ "$(readlink "$target")" = "$lt" ]; then same+=("$target"); continue; fi
+            if [ -e "$target" ] || [ -L "$target" ]; then linkleft+=("${target#$ROOT}  (not the link -> $lt)"); continue; fi
+            read -r o g <<< "$(owner_for "$scope" "$owner" "$group")"
+            if [ "$RUN" = 1 ]; then
+                local d md=()
+                d="$(dirname "$target")"
+                while [ ! -d "$d" ]; do md=("$d" ${md[@]+"${md[@]}"}); d="$(dirname "$d")"; done
+                for d in ${md[@]+"${md[@]}"}; do
+                    { mkdir "$d" && chown "$(uid_of "$o"):$(gid_of "$g")" "$d"; } || { warn "cannot create $d"; continue 2; }
+                done
+                { ln -s "$lt" "$target" && chown -h "$(uid_of "$o"):$(gid_of "$g")" "$target"; } \
+                    || { warn "could not make the link $target"; continue; }
+            fi
+            created+=("$target -> $lt"); created_u+=("-")
             continue
         fi
         # A SYSTEM FILE GOES WHERE THE SYSTEM HAS A PLACE FOR IT (1.3.2).
@@ -932,6 +1199,10 @@ do_restore() {
         [ "$cn" -le "$DIR_LINES" ] && cl+=("    ${created[$ci]}")
     done
     say "identical, left alone: ${#same[@]}"
+    if [ "${#linkleft[@]}" -gt 0 ]; then
+        say "links, left alone -- something else is there: ${#linkleft[@]}"
+        for x in "${linkleft[@]}"; do say "    $x"; done
+    fi
     [ "$mergedkeep" -gt 0 ] && say "differ, left alone (--missing-only: merged before): $mergedkeep"
     [ "$waited" -gt 0 ] && say "differ, not seen before -> .new (to merge): $waited"
     for x in "${modediff[@]}"; do say "    mode only: $x"; done
@@ -988,6 +1259,8 @@ do_restore() {
     fi
     [ "$RUN" = 1 ] || note "dry run -- nothing written.  Apply:  $PROG restore $a$([ -n "$PLAN" ] && printf ' --plan %s' "$PLAN") --run$(sel_args)"
     [ "${#news[@]}" -gt 0 ] && note "merged everything?  $PROG clean $a$(sel_args)  removes the .new files"
+    # an fstab restored here (none was there) names its mount points too
+    [ "$RUN" = 1 ] && make_mountpoints
     return 0
 }
 
@@ -1161,6 +1434,30 @@ do_merge() {
     exec 3<&-
     say ""
     note "kept live: $kept   took backup: $took   left for later: $((total - kept - took))"
+    make_mountpoints
+    return 0
+}
+
+# THE PLACES /etc/fstab MOUNTS ON (1.3.16).  The backup's fstab brings a
+# data partition (/mnt/data) and a bind onto ~/Data; at boot mountfs fails
+# on a mount point that is not there.  Each missing one is made -- one
+# level, owned like the directory it is in (~/Data the user's, /mnt/data
+# root's).  A parent that is not there yet (a home before its account)
+# waits.  Not under /proc, /sys, /dev: the kernel's.
+make_mountpoints() {
+    local f="$ROOT/etc/fstab" mp up made=() waits=()
+    [ -r "$f" ] || return 0
+    while read -r mp; do
+        case "$mp" in /proc|/proc/*|/sys|/sys/*|/dev|/dev/*) continue ;; esac
+        { [ -e "$ROOT$mp" ] || [ -L "$ROOT$mp" ]; } && continue
+        up="$(dirname "$ROOT$mp")"
+        [ -d "$up" ] || { waits+=("$mp"); continue; }
+        { mkdir -m 755 "$ROOT$mp" && chown "$(stat -c %u:%g "$up")" "$ROOT$mp"; } \
+            || { warn "cannot make the mount point $mp"; continue; }
+        made+=("$mp")
+    done < <(awk '$0 !~ /^[[:space:]]*(#|$)/ && $2 ~ /^\// && $3 != "swap" { print $2 }' "$f")
+    [ "${#made[@]}" -gt 0 ] && note "made the mount point(s) /etc/fstab names: ${made[*]}"
+    [ "${#waits[@]}" -gt 0 ] && note "mount point(s) waiting for their parent directory: ${waits[*]}"
     return 0
 }
 
@@ -1236,6 +1533,7 @@ while [ $# -gt 0 ]; do
 done
 case "$cmd" in
     list)             do_list ;;
+    uncovered)        do_uncovered ;;
     create)           do_create "${args[@]+"${args[@]}"}" ;;
     show)             do_show "${args[@]+"${args[@]}"}" ;;
     restore)          do_restore "${args[@]+"${args[@]}"}" ;;

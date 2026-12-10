@@ -9,16 +9,16 @@ SysV book (`lfs-sysvbook`: 13.1-sysv); BLFS from the **systemd** stable book
 (13.1-systemd), with the svn book -- the **System V Edition** -- for the
 pages that need SysV commands (media.stack `from-book svn`, elogind).
 
-    all six tools at 1.14.553  (lfs-backup has its own: 1.3.14)
-    lfs               94a98c4
-    lfs-helper        22b92f3
-    packagemanager    a5f3134
-    blfs              bf5779b
-    lfs-phases        c02b8c0
-    lfs-kernel        cd754cc   (no version line of its own)
-    lfs-backup        b9e0059   (1.3.14; replaces lfs-config)
+    all six tools at 1.14.563  (lfs-backup has its own: 1.3.17)
+    lfs               0fee276
+    lfs-helper        b21b3b8
+    packagemanager    d1a74ca
+    blfs              a7c36d4
+    lfs-phases        484713f
+    lfs-kernel        8d747ae   (no version line of its own)
+    lfs-backup        e857127   (1.3.17; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             896 PASS, 0 FAIL  (make check as root; overlay copy, and the no-overlayfs fallback)
+    suite             907 PASS, 0 FAIL  (make check as root, overlay copy)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -130,6 +130,60 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
 4. sway: `exec xdg-runtime-share` in the sway config, or no account can open
    a window.  Where the user's sway config lives is not known (the old
    system's `~/.config/sway` held only backgroundImg.jpg); asked.
+62. Restarted the tree from snapshot at_llvm (chapters 5-6) (12-10): the
+   restore refused (dev/proc/sys/run mounted) in a red block, then
+   "rm: cannot remove '/mnt/lfs/swap/swapfile': Operation not permitted";
+   "a colored tag at the start (like INFO WARNING)"; "in the man/info page
+   ... how to create a system, quick one and detailed one" -> 1.14.563.
+   The tree's /root was cleared: the backup archive goes into it again
+   before setup-system.
+61. Step 7 on the tree (12-10): "will this get recompiled later on?"
+   (freetype2's expect= failed: no brotli), "a script/program that
+   propperly increases the size of my cursor on the fly ... as close to the
+   root that handles the cursor as possible", "we need man or/and info
+   pages" -> 1.14.562.
+60. "the lfs run command dose not seem to sync all tools?" (12-10): setup-
+   system step 1 ran the five cfg_conf-* steps, step 5 then said "These
+   tools differ from the copies on the host" -- the copies were current
+   (gen-chroot-scripts' install_helper), the stamps were not -> 1.14.561.
+59. "think it would be good to get the syslog running" (12-10): the
+   generated sysklogd script has no syslog.conf -- 8.81.2 has its own
+   anchor and no step named it -> 1.14.560.  On the tree: host
+   `lfs build-system gen-chroot-scripts --run`, then setup-system (step 1
+   runs the five new steps); old system: cp the tree's syslog.conf,
+   restart sysklogd.
+58. "my cron job was not running last two days" (12-10, old system): fcron
+   ran, systab.orig had the run-parts lines, but no compiled table was
+   ever written -- /var/spool/fcron p_blfs-bootscripts:nimgnu_cron 775,
+   /etc/fcron.{conf,allow,deny} p_fcron 640 -> 1.14.559.  Open: no
+   /etc/syslog.conf on the old system NOR the new tree (LFS 12.4 puts it
+   in 8.81.2 "Configuring Sysklogd", sysklogd's configure phase) -- asked
+   for the generated sysklogd script and its log.  /etc/cron.daily/gitsync
+   (the user's) parses backup.conf itself and warns on `~`.
+57. The reinstall onto nvme0n1p6, in the chroot (12-10): build-all's end
+   said init-accounts, the banner setup-system; step 2 made n76310 and
+   asked no password; step 3 said "this system's: ?" and printed
+   `install: invalid user ''` per /srv/git file (^C) -> 1.14.558.
+   Resume: make install on the host, `lfs build-system chroot enter`,
+   `lfs-helper setup-system --run` (step 2 asks n76310's password).
+56. "pass me the commands for the backup and the new installation. i will
+   install on nvme0n1p6" (12-10) -> 1.14.557.  Root is nvme0n1p7, data
+   nvme0n1p8 (/mnt/data, bound onto ~/Data), ESP nvme0n1p1 (EFI/NimGnu).
+55. "i mount the data dir where i have my git projects and bin dir, which i
+   at the end link over to my home" (12-09; fstab: nvme0n1p8 on /mnt/data,
+   /mnt/data/Data bound onto ~/Data; ~/bin -> Data/bin/, ~/Git -> Data/Git/)
+   -> 1.14.556.  The machine's ~/.local is root's (the launcher writer):
+   `chown n76310: ~/.local ~/.local/share` once, the tools no longer do it.
+54. "recheck the backup script ... youtube and gemini login credentials ...
+   the light version [of the vim colour scheme] was missing (without
+   making individual fixes)" (12-09) -> 1.14.555.  Before the reinstall:
+   `lfs-backup uncovered` and `lfs-backup list` on the old system, then a
+   fresh `lfs-backup create --run`.
+53. "i dont realy understand that last message ... espacially the python
+   and pearl part" (12-09) -> 1.14.554.
+52. Closed (12-09): WebKitWebDriver is installed (/usr/bin, p_webkitgtk,
+   2.54.4 regenerated since 1.14.498); the dhcpcd "already running" was a
+   one-off (`network restart` silent).  --noissue applied to tty1-6.
 51. 1.14.552 on the machine: 896 / 0, clean but for four "BLFS default
    book -> 13.1-systemd (the host's)" lines (12-09) -> 1.14.553.
 50. fallback run on the machine: 895 / 0 (12-09); "so we can move on" ->
@@ -373,6 +427,225 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.563 -- snapshot restore, tagged messages, the guides as pages
+
+  * snapshot restore --run takes the chroot's own mounts off itself
+    (_chroot_unmount, shared with `chroot unmount`), then refuses ANY
+    mount left inside the tree (_mounts_below, from mountinfo).  It
+    checked dev/proc/sys/run only -- not boot/efi, where `chroot enter`
+    binds the machine's ESP: with the rest unmounted, the clear would have
+    emptied the EFI partition.  The clear (_clear_tree) uses rm -rf
+    --one-file-system and keeps an active swap file (/proc/swaps; the
+    kernel refuses to unlink one).  The prompt names the snapshot.
+  * Messages on a terminal: ERROR / WARN / NOTE as a coloured tag in place
+    of the line's !! / ! / #, the text plain, an indented line starting
+    with a command green (as --help already had it), a rule line in the
+    tag's colour.  lfs (_tagged), lfs-helper (_tagged, warn/note/die/fail),
+    packagemanager (_styled; printInfo no longer blue).  Piped output is
+    byte-for-byte what it was.  dry_run_note keeps its plain yellow.
+  * Makefile: README.md -> lfs-pkgusr(7) (the overview, BUILD A SYSTEM =
+    the quick way), BUILD.md -> lfs-pkgusr-build(7) (step by step), by
+    MD2MAN (an awk program in the Makefile: headings, lists, tables, code
+    blocks, bold and code spans); every tool page's SEE ALSO points there.
+
+## 1.14.562 -- man pages, the cursor, a feature check the stack fixes
+
+  * Makefile: `make install` writes a man page per tool from its own
+    `--help` (MKMAN: NAME from the help's " -- " sentence or argparse's
+    description, the help verbatim in .nf, SEE ALSO the other tools);
+    uninstall removes them; `make man [MANOUT=]` previews.  A help that
+    writes to stderr fails the install.  `info <tool>` falls back to man.
+  * lfs-helper --help ran `build-all` and `lfs-helper list` out of
+    backticks in its unquoted heredoc (the second one really ran on a
+    system with lfs-helper on PATH).  Escaped; the suite checks every
+    tool's help for stderr.
+  * stacks/mytools/cursor: `cursor [<size>|+|-|reset|theme <name>]` --
+    `swaymsg seat * xcursor_theme <theme> <size>`: sway draws the cursor for
+    every client using cursor-shape-v1 (GTK4, GTK3 >= 3.24.49, Qt6, foot,
+    Chromium/Electron), whatever account runs it; steps through the
+    theme's own Xcursor sizes (read from the file's table of contents);
+    kept as the one `seat * xcursor_theme` line of ~/.config/sway/config.
+  * app launchers pass XCURSOR_SIZE/XCURSOR_THEME on to the account (`su -`
+    dropped them) -- for clients that still draw their own cursor.
+  * stack: a `book` entry whose expect= fails is rebuilt ONCE by the stack
+    (_expect_rebuild_once, `update --reinstall --regenerate`), every entry
+    before it being installed by then; a rebuild that still fails is
+    remembered against pkg.lst's time (<stack>.expect-rebuilt) and not
+    repeated until something else rebuilds it.
+
+## 1.14.561 -- the chroot's tools are recorded as what they are
+
+Three paths copy the tools into a tree: install_helper (every `lfs run`,
+gen-chroot-scripts), _refresh_chroot_tools (chroot enter), install-tools.
+Only the last two wrote tool-stamps.json, and the refresh only when it had
+copied something.  gen-chroot-scripts copied all five; chroot enter found
+nothing to copy and wrote nothing; packagemanager compared its running
+copies with the old stamps and told the user to sync.
+  * _write_tool_stamps merges into the file and writes only on a change;
+    install_helper records what it copied; the refresh always reconciles.
+  * _build_book_label: generated root and crosschain scripts, and
+    cfg_fstab, name the BUILD book (build_version) -- they said `lfs config
+    default` ("LFS development") or a typed-in "LFS 12.4".
+  * create_service_accounts_from_script: `useradd -D ...` sets defaults --
+    it said "creating system user '999'" (conf-shadow) and ran the line,
+    which only set the defaults the step sets anyway.  No account was made.
+  * build-all says the interrupted-build note once per run (it stood before
+    each of the five new steps), and says that a stop while compiling
+    installed nothing.
+
+## 1.14.560 -- every "Configuring <package>" of chapter 8 runs
+
+parse_sections starts a section at every anchored heading, so a package
+page's "Configuring X" (id conf-x) was its own section: never in the
+package's script, and only glibc's three had a step in
+CHROOT_CONFIG_STEPS_8.  Dropped without a word, on every system built:
+conf-shadow (pwconv/grpconv, useradd -D, subuid -- shadow-pam later ran
+pwconv for the missing /etc/shadow, the symptom), conf-sysklogd (no
+/etc/syslog.conf: syslogd ran and logged nothing), conf-udev (no hwdb.bin),
+conf-e2fsprogs (mke2fs.conf), conf-vim (/etc/vimrc).
+  * ch8_conf_steps: every `conf-*` section with commands under a
+    ch-system-* page becomes a root step cfg_<id>, after the table's
+    (conf-ld stays cfg_ld), in book order.
+  * _drop_interactive: a block whose one command is passwd, vim, vi,
+    tzselect, less, more or man is not run (passwd root, vim -c
+    ':options'); the generator says which.
+  * _keep_existing: `cat > /file << "EOF"` in those steps writes only
+    where nothing is -- a restored /etc/vimrc is kept when the step runs
+    on a tree whose backup came first.
+  * OPEN: cfg_rcsite builds its file block (_auto_file_block) and then
+    writes the script from the section's commands, which are empty -- the
+    block never reaches the script.  lfs-bootscripts installs rc.site, so
+    nothing is missing; left as it was.
+
+## 1.14.559 -- fcron runs the system table it was given
+
+On the machine fcron had run nothing since Nov 27: systab.orig carried the
+four run-parts lines, but no compiled `systab` existed -- fcrontab could
+not write into /var/spool/fcron (p_blfs-bootscripts:nimgnu_cron 775), and
+fcron ignored /etc/fcron.conf (p_fcron 640, "must be owned by root:fcron").
+fcron-periodic loaded the table only the time it wrote it, and its expect=
+checked run-parts alone, so no stack run ever came back to it.
+  * fcron-periodic.sh: 0. the owners fcron checks -- fcron.conf/allow/deny
+    root:fcron 640 (a valid 644 is kept), the spool fcron:fcron 770; 4.
+    the table LOADED whenever neither systab nor new.systab is in the
+    spool (fcrontab -z -u systab), its errors shown when it fails.
+    FCRON_ROOT/FCRON_USER/FCRON_GROUP for the suite.
+  * services.stack: expect= adds the spool's and fcron.conf's owners and
+    a compiled table, so the next stack run repairs a system like this.
+
+## 1.14.558 -- setup-system in the chroot: the main user, the passwords (lfs-backup 1.3.17)
+
+From the reinstall onto nvme0n1p6:
+  * lfs-backup main_user() read PKGUSR_SYS_MAIN_USER, profile.d,
+    packagemanager.conf, desktop-user -- none exists in the chroot before
+    step 5 (install-tools writes packagemanager.conf; setup-system skips
+    it).  lfs-helper reads LFS_MAIN_USER, the session's answer exported
+    into the chroot.  lfs-backup now reads it too (only with no
+    LFS_BACKUP_ROOT: another tree has its own).
+  * restore: with no main user, every [user] file waits ("waiting for
+    the main user") -- the home's did, /srv/git went to `install -o ''`.
+  * _has_password (passwd -S: P usable, L locked, NP none; the suite's
+    ETC by pattern): init-accounts, setup-system's step 2 and the end of
+    build-all read the shadow field by pattern, so n76310 was made and
+    never asked for a password.  Step 2 is now done only when root AND
+    the main user can log in.
+  * `: > "$f" 2>/dev/null` opens $f before stderr goes away: cfg_fstab
+    printed "line 7429: .../.pkgusr-setid.requests: No such file".  All
+    33 such writes now put 2>/dev/null first.
+  * the end of build-all names setup-system for the passwords (its step
+    2), init-accounts --force as the one-off.
+
+## 1.14.557 -- the build device is never the running system's
+
+The reinstall builds FROM the running system (root nvme0n1p7) onto
+nvme0n1p6, and the running system's config.json came from the machine
+that built it -- lfs_device may name nvme0n1p7.  `session` does not re-ask
+saved answers, the path check passes /mnt/lfs, and `mount nvme0n1p7
+/mnt/lfs` succeeds (a second mount of the running root): the build, and
+`restart --run`, would have worked in the running system.
+  * session --run: _refuse_device_in_use for lfs_device and
+    lfs_home_device -- a device mounted anywhere but the tree is refused
+    before it is mounted, with the `lfs config` that fixes it; the dry
+    run warns.
+  * require_lfs_for_root (the single door): a tree whose filesystem is
+    the one on / (same major:minor in /proc/self/mountinfo: a second
+    mount, a bind) is refused.
+  * setup-system -h: fstab is `m` now (the backup's other mounts, the
+    data partition, into the live one), not "keep the live one".
+
+## 1.14.556 -- a data partition survives a reinstall (lfs-backup 1.3.16)
+
+The machine keeps Git and bin on nvme0n1p8: mounted on /mnt/data, its Data
+bound onto ~/Data, and ~/bin -> Data/bin/, ~/Git -> Data/Git/ in the home.
+lfs-backup took files only: a link was read through or left behind, and
+no mount point was made, so the fstab lines merge brought back failed at
+boot.
+  * `links [~/dir]` in [user]/[root]: every symbolic link there, kept as a
+    link (manifest: was_link_to "@target", no file).  Resolved after every
+    other line: a link a section reads through (~/.vim) is taken there, as
+    files.  restore makes a link where nothing is; the same link is
+    identical; anything else there is left alone and said (no .new).
+    backup.conf: [user:links] `links ~`.  uncovered shows links too (not
+    the application accounts': the tools make those).
+  * make_mountpoints: after merge, and after a restore --run, each mount
+    point /etc/fstab names that is missing is made -- one level, owned like
+    its parent (~/Data the user's); one whose parent is not there waits;
+    nothing under /proc, /sys, /dev.
+  * the launcher writers (packagemanager _write_launcher, the menu entry,
+    the icon; lfs-helper's app-user install) made ~/bin and ~/.local/share
+    with mkdir -p as root: the machine's ~/.local is root's.  Now each
+    level below the home is the user's, a root-made one is given back, and
+    nothing is written through a link to what is not there (~/bin ->
+    Data/bin/ in the chroot, the partition not mounted): a warning, the
+    menu entry still written, the launcher the next run with it mounted.
+
+## 1.14.555 -- lfs-backup takes what you made without naming it (lfs-backup 1.3.15)
+
+restored_light.vim was not on the new system: backup.conf named
+restored.vim, the file beside it was never in the archive.  The app data
+was named per program (wkview, browser-*, claws-mail), so the next one
+(Signal) would have stayed behind the same way.  No names now:
+  * `unclaimed <dir>...` in a [system] section: every file root owns
+    there that no package installed.  lfs-helper decides it (`lfs-helper
+    unclaimed`): both registries (manifests, pkg.lst), the never-claim
+    list, and what a tool regenerates (icon/font/mime caches, pyc,
+    modules, /usr/src, the tools' own /usr/bin and /usr/share/lfs).
+    backup.conf: [system:yours] `unclaimed /usr /opt`.
+  * [app] `~`: an application account's whole home, no link followed
+    (~/Shared, the skel .bash_profile).  One unit per program directory
+    (~/.config/X, ~/.local/share/X, top-level entries), so a program used
+    on the new system leaves only its own directory alone.  `!~/.cache/*`
+    for every home.  backup.conf: [app:homes] replaces [app:logins] and
+    [app:mail].
+  * a file two sections name is taken once, by the first.
+  * `lfs-backup uncovered`: what the config leaves behind -- every home,
+    and root's /etc files no package installed -- to read on the old
+    system before a reinstall.
+  * setup-system restores [yours] with [init], after a clean step 7
+    (`_SS_AFTER_BUILD`, one place): a root file in /usr before the build
+    is in the way of a package installing the same path.
+  * lfs-helper: never_claim_list double-prefixed nine entries under
+    LFS_SNAP_ROOT (the loader adds the root once).
+YouTube/Gemini: their cookies (~/.local/share/wkview) were in the 1.14.505
+archive.  A profile opened on the new system before the restore is "IN USE
+HERE, left alone" (restore says so); bard's go to gemini only with
+`--account bard=gemini`.
+
+## 1.14.554 -- the end of an update in plain words
+
+"nothing was left behind: every soname is provided, every module is for the
+python and perl installed" was the checks' own vocabulary.  The check runs
+after any update, over the whole system: libraries a program links that are
+gone (an old soname), and modules in an older python3.X / perl5 5.X
+directory.  It now says:
+    nothing left behind:
+      every program still finds the libraries it needs
+      no Python or Perl modules are left over from an older Python or Perl
+"results: packagemanager errors     logs: ..." (end of install and update)
+is now "what failed, if anything:  packagemanager errors     logs: ...".
+Also closed: WebKitWebDriver (installed, 2.54.4 regenerated since 1.14.498)
+and the one-off dhcpcd warning -- NEXT-TASK keeps only the agetty check.
 
 ## 1.14.553 -- a quiet chroot refresh is quiet
 

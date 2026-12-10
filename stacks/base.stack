@@ -1,7 +1,7 @@
 # base.stack -- the base of the system that is not a boot service: your own
 # tools (mytools), the shell, the filesystem tools, PAM and what the
 # application accounts share.
-# stack-version: 1.14.553
+# stack-version: 1.14.563
 # AI-modified: Claude Opus 5.5 (1.14.545)
 #
 #   packagemanager stack base --run

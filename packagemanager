@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.553)
+# AI-modified: Claude Opus 5.5 (1.14.563)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -189,7 +189,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.553"
+TOOL_VERSION = "1.14.563"
 
 
 def _build_id():
@@ -608,20 +608,64 @@ def _changed():
     _ACTIVITY["changed"] += 1
 
 
+# A TAG, NOT A WALL OF COLOUR (1.14.563) -- the rule lfs and lfs-helper
+# follow: on a terminal the first unindented line of a message starts with
+# ERROR or WARN in colour (in place of its own !! or !), its text is plain,
+# and an indented line that starts with a command is green.  Info lines were
+# all blue; now only their commands stand out.  Piped, nothing changes.
+_OUR_TOOLS = ("lfs", "lfs-helper", "packagemanager", "blfs", "lfs-backup",
+              "lfs-kernel", "lfs-sysvbook", "lfs-phases")
+
+
+def _is_command_text(text):
+    w = text.split()
+    if w and w[0] in ("$", "sudo"):
+        w = w[1:]
+    if not w or not re.match(r"^[a-z][a-z0-9._+-]*$", w[0]):
+        return False
+    import shutil as _sh
+    return w[0] in _OUR_TOOLS or _sh.which(w[0]) is not None
+
+
+def _styled(msg, tag=None, tag_colour=""):
+    if not _USE_COLOR:
+        return msg
+    out, tagged = [], False
+    for line in str(msg).split("\n"):
+        body = line.strip()
+        if not body:
+            out.append(line)
+        elif line[0] in " \t":
+            if _is_command_text(body):
+                ind = line[:len(line) - len(line.lstrip())]
+                out.append(ind + colors.green + line.lstrip() + colors.normal)
+            else:
+                out.append(line)
+        elif tag is None or tagged:
+            out.append(line)
+        elif re.fullmatch(r"[=\-#*~_ ]+", body):
+            out.append(tag_colour + line + colors.normal)
+        else:
+            out.append("%s\033[1m%s%s %s" % (tag_colour, tag, colors.normal,
+                                             re.sub(r"^(!!|!)\s*", "", line)))
+            tagged = True
+    return "\n".join(out)
+
+
 def printSuccess(msg): print(f"{colors.green}{msg}{colors.normal}")
-def printInfo(msg):    print(f"{colors.blue}{msg}{colors.normal}")
+def printInfo(msg):    print(_styled(msg))
 # Warnings go to STDERR, like lfs-helper's warn().  A note printed to stdout
 # lands inside whatever a caller is capturing -- the config-conflict note was
 # read back as part of `print(pm.BASE_DIR)` by anything scripting this module,
 # and the value it polluted was correct.
 def printWarning(msg):
     _ACTIVITY["noted"] += 1
-    print(f"{colors.yellow}{msg}{colors.normal}", file=sys.stderr)
+    print(_styled(msg, "WARN", colors.yellow), file=sys.stderr)
 
 
 def printError(msg):
     _ACTIVITY["noted"] += 1
-    print(f"{colors.red}{msg}{colors.normal}")
+    print(_styled(msg, "ERROR", colors.red))
 
 
 def ask_yes_no(question):
@@ -6535,8 +6579,10 @@ def cmd_install(args, _replanned=False):
     # component that every package home actually has.  Someone following it
     # found nothing, twice: the directory does not exist, and until 1.14.71
     # the logs were not there either.  _pkg_log_dir is the function that knows.
-    printInfo(f"  results: packagemanager errors     logs: "
-              f"{_pkg_log_dir('<name>')}")
+    # (1.14.554: "results: packagemanager errors" read as a heading, not as
+    #  the command that shows what failed)
+    printInfo(f"  what failed, if anything:  packagemanager errors"
+              f"     logs: {_pkg_log_dir('<name>')}")
 
 
 # =========================================================================== #
@@ -8643,8 +8689,14 @@ def _rebuild_needed_scan(root="/", dirs=None, quiet=False):
 
 def _rebuild_needed_report(found):
     if not found:
-        printSuccess("  nothing was left behind: every soname is provided, every "
-                     "module is for the python and perl installed")
+        # SAID IN PLAIN WORDS (1.14.554).  "every soname is provided, every
+        # module is for the python and perl installed" was the checks' own
+        # vocabulary: "what does python and perl have to do with webkitgtk?"
+        # Nothing -- the check looks at the whole system after any update.
+        printSuccess("  nothing left behind:")
+        printSuccess("    every program still finds the libraries it needs")
+        printSuccess("    no Python or Perl modules are left over from an older "
+                     "Python or Perl")
         return []
     printHeader("what an update left behind -- rebuild these")
     rows = []
@@ -10216,8 +10268,10 @@ def cmd_update(args):
     # component that every package home actually has.  Someone following it
     # found nothing, twice: the directory does not exist, and until 1.14.71
     # the logs were not there either.  _pkg_log_dir is the function that knows.
-    printInfo(f"  results: packagemanager errors     logs: "
-              f"{_pkg_log_dir('<name>')}")
+    # (1.14.554: "results: packagemanager errors" read as a heading, not as
+    #  the command that shows what failed)
+    printInfo(f"  what failed, if anything:  packagemanager errors"
+              f"     logs: {_pkg_log_dir('<name>')}")
 # =========================================================================== #
 # command: remove                                                 [IMPLEMENTED]
 # =========================================================================== #
@@ -10519,6 +10573,49 @@ _TOOL_DEPS = {"git", "cmake", "cython", "fcron", "meson", "ninja", "nasm",
 def _rebuild_cmd(name):
     return ["packagemanager", "update", name, "--reinstall", "--regenerate",
             "--run", "--yes"]
+
+
+# A FAILED expect= ON A BOOK PACKAGE IS REBUILT ONCE, BY THE STACK (1.14.562).
+#
+# The entry order is the fix the stack file already wrote down -- "brotli
+# BEFORE FreeType" -- but FreeType came in earlier, with another entry's
+# plan, and its entry could only say "MISSING A FEATURE" and name the
+# command.  The run went on to build webkitgtk against it.  Every entry
+# before this one has run by now, so the rebuild configures with what the
+# order meant it to have.  Once: a rebuild that still fails the check is
+# remembered with the build it made (pkg.lst's time), and the next run
+# names the command instead of building it again.
+def _expect_rebuild_once(stack_path, entry, target, expect):
+    """The check's exit status after at most one rebuild of `target`."""
+    def _stamp():
+        try:
+            return "%d" % os.stat(os.path.join(pkgusr_home(target), "pkg.lst")).st_mtime
+        except OSError:
+            return "-"
+    mark = _stack_state_file(stack_path)[:-len(".done")] + ".expect-rebuilt"
+    try:
+        tried = set(l.strip() for l in open(mark) if l.strip())
+    except OSError:
+        tried = set()
+    if "%s %s" % (entry["_key"], _stamp()) in tried:
+        printWarning("  rebuilt once already for this check, and it still failed"
+                     " -- not again")
+        return 1
+    printInfo("  rebuilding it once -- every entry before it is installed now:")
+    printInfo("      %s" % " ".join(_rebuild_cmd(target)))
+    subprocess.run(_rebuild_cmd(target))
+    erc = subprocess.run(["/bin/bash", "-c", expect], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL).returncode
+    if erc == 0:
+        printSuccess("  %s rebuilt: the check passes now" % target)
+        return 0
+    try:
+        os.makedirs(os.path.dirname(mark), exist_ok=True)
+        with open(mark, "a") as fh:
+            fh.write("%s %s\n" % (entry["_key"], _stamp()))
+    except OSError:
+        pass
+    return erc
 
 
 def _required_graph(installed, kinds=("required",)):
@@ -13808,6 +13905,46 @@ def _home_of(user):
         return None
 
 
+def _user_makedirs(main, path):
+    """THE MAIN USER'S DIRECTORIES ARE THE MAIN USER'S (1.14.556).
+
+    os.makedirs as root made ~/.local and ~/.local/share root's on the
+    machine (the launcher, the menu entry, the icon): no program of the
+    user's could make its own ~/.local/share/<dir> any more.  Each level
+    below the home is made as the user's, and one root made earlier is
+    given back.  A link (~/bin -> Data/bin/) is the user's own: left alone.
+    One to what is not there -- its partition not mounted, as in the chroot
+    of a reinstall -- is False: nothing is written through it."""
+    home = _home_of(main)
+    if not home or not path.startswith(home.rstrip("/") + "/"):
+        os.makedirs(path, exist_ok=True)
+        return True
+    try:
+        import pwd
+        pw = pwd.getpwnam(main)
+        uid, gid = pw.pw_uid, pw.pw_gid
+    except (KeyError, ImportError):
+        os.makedirs(path, exist_ok=True)
+        return True
+    p = home.rstrip("/")
+    for part in path[len(p) + 1:].split("/"):
+        if not part:
+            continue
+        p = os.path.join(p, part)
+        if os.path.islink(p):
+            if not os.path.isdir(p):
+                printWarning(f"  {p} points at {os.readlink(p)}, which is not there "
+                             f"(not mounted?) -- nothing written through it yet")
+                return False
+            continue
+        if not os.path.isdir(p):
+            os.mkdir(p, 0o755)
+            os.chown(p, uid, gid)
+        elif os.stat(p).st_uid == 0:
+            os.chown(p, uid, gid)
+    return True
+
+
 def _allow_su_via_pam(u, main):
     """Let <main> su to <u> without a password, if the PAM file is present.
 
@@ -14097,7 +14234,8 @@ def _fetch_icon(main, who, icon):
                 return path
         except OSError:
             pass
-    os.makedirs(d, exist_ok=True)
+    if not _user_makedirs(main, d):
+        return None
     tmp = path + ".part"
     r = subprocess.run(["curl", "-fsSL", "--max-time", "20", url, "-o", tmp],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -14130,7 +14268,8 @@ def _write_desktop_entry(main, u, app, name=None, icon=""):
         return
     who = os.path.basename(name or app.split()[0])
     appdir = os.path.join(home, ".local", "share", "applications")
-    os.makedirs(appdir, exist_ok=True)
+    if not _user_makedirs(main, appdir):
+        return
     path = os.path.join(appdir, f"{who}.desktop")
     launcher = os.path.join(home, "bin", who)
     words = _launcher_words(u, app, who)
@@ -14259,6 +14398,11 @@ _wl="${WAYLAND_DISPLAY:-wayland-1}"; case "$_wl" in /*) ;; *) _wl="$_rt/$_wl" ;;
 _env="WAYLAND_DISPLAY=$(printf %q "$_wl")"
 [ -S "$_rt/pipewire-0" ] && _env+=" PIPEWIRE_REMOTE=$(printf %q "$_rt/pipewire-0")"
 [ -S "$_rt/pulse/native" ] && _env+=" PULSE_SERVER=$(printf %q "unix:$_rt/pulse/native")"
+# THE CURSOR'S SIZE (1.14.562): sway sets it for what it starts, and `su -`
+# drops it -- a program that draws its own cursor came up at 24 whatever
+# `cursor 48` said.  (One that names the shape gets sway's anyway.)
+[ -n "${XCURSOR_SIZE:-}" ] && _env+=" XCURSOR_SIZE=$(printf %q "$XCURSOR_SIZE")"
+[ -n "${XCURSOR_THEME:-}" ] && _env+=" XCURSOR_THEME=$(printf %q "$XCURSOR_THEME")"
 RUN="export $_env; exec $(printf '%q ' "${cmd[@]}")"
 # NOTHING STAYS (private=yes).  Each run gets a home of its own in memory,
 # /dev/shm/private-<account>.XXXXXX: profile, cache, cookies, history all go
@@ -14380,7 +14524,8 @@ def _write_launcher(main, u, app, name=None, private=False):
     if not home:
         return
     bindir = os.path.join(home, "bin")
-    os.makedirs(bindir, exist_ok=True)
+    if not _user_makedirs(main, bindir):
+        return None     # said why; the menu entry still points at ~/bin
     who = os.path.basename(name or app.split()[0])
     path = os.path.join(bindir, who)
     import shlex as _shlex
@@ -19549,6 +19694,8 @@ def cmd_stack(args):
             _erc = subprocess.run(["/bin/bash", "-c", _expect],
                                   stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL).returncode
+            if _erc != 0 and e["kind"] == "book":
+                _erc = _expect_rebuild_once(path, e, target, _expect)
             if _erc != 0:
                 _expect_ok = False
                 printError("%s installed, but the feature check failed:" % target)

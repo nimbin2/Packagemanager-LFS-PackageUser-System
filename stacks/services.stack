@@ -1,6 +1,6 @@
 # services.stack -- the boot-time services a SysV desktop needs.
-# stack-version: 1.14.553
-# AI-modified: Claude Opus 5.5 (1.14.545)
+# stack-version: 1.14.563
+# AI-modified: Claude Opus 5.5 (1.14.559)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -52,8 +52,11 @@ cfg    power \
 book   fcron                    # the cron daemon; make-ca's weekly update needs one
 # ...and what its page sets up after the install, as root: /usr/bin/run-parts
 # and /etc/cron.{hourly,daily,weekly,monthly}, which the system table calls.
+# expect= (1.14.559): also the owners fcron checks, and a COMPILED system
+# table -- systab.orig alone ran nothing for two weeks on the machine.
 cfg    fcron-periodic \
-       expect="test -x /usr/bin/run-parts && test -d /etc/cron.weekly"
+       expect='test -x /usr/bin/run-parts && test -d /etc/cron.weekly && test "$(stat -c %U:%G /var/spool/fcron 2>/dev/null)" = fcron:fcron && test "$(stat -c %U:%G /etc/fcron.conf 2>/dev/null)" = root:fcron && { test -e /var/spool/fcron/systab || test -e /var/spool/fcron/new.systab; }'
+
 
 # BLUETOOTH: bluetoothd, bluetoothctl.  It arrived as something pipewire
 # recommends, and the bootscript below starts it -- named here so a machine

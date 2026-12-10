@@ -1,0 +1,146 @@
+#!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.562)
+# cursor -- the mouse cursor's size, on the fly, for every program at once.
+#
+#   cursor                 the size and theme now, and the sizes the theme has
+#   cursor <size>          that size (24, 32, 48, 64, ...)
+#   cursor + | -           one size bigger / smaller, from the theme's sizes
+#   cursor reset           back to 24
+#   cursor theme <name>    another cursor theme (cursor theme: the list)
+#
+# SWAY DRAWS THE CURSOR.  `seat * xcursor_theme <theme> <size>` changes it in
+# the compositor, which draws it for itself and for every program that only
+# names the shape it wants (the cursor-shape protocol): GTK 4, GTK 3 from
+# 3.24.49, Qt 6, foot, Chromium and Electron, Firefox.  That is the change
+# "on the fly", and it reaches the programs of every account alike -- the
+# application accounts too.  Sway also passes the size on to what it starts
+# (XCURSOR_SIZE), and the application launchers hand it to their account,
+# for the few programs that still draw their own cursor.
+#
+# Kept: the same line in your sway config, so the next session starts so.
+# A hotkey in the sway config, if you like:
+#     bindsym $mod+Shift+plus  exec cursor +
+#     bindsym $mod+Shift+minus exec cursor -
+set -u
+
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/sway/config"
+ladder="16 24 32 40 48 56 64 72 80 96 112 128 144 160 192 224 256"
+
+die()  { echo "cursor: $*" >&2; exit 1; }
+note() { echo "$*"; }
+
+# the size and theme now: the config's line, else sway's environment
+now_size=""; now_theme=""
+if [ -r "$conf" ]; then
+    read -r now_theme now_size < <(awk '$1 == "seat" && $3 == "xcursor_theme" { print $4, $5; exit }' "$conf")
+fi
+now_size="${now_size:-${XCURSOR_SIZE:-24}}"
+now_theme="${now_theme:-${XCURSOR_THEME:-default}}"
+
+# where a theme's cursors are (a theme without its own follows Inherits=)
+theme_dirs() {
+    printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/icons" "$HOME/.icons" /usr/share/icons /usr/share/pixmaps
+}
+cursor_file() {   # <theme> [depth] -> the file for the default arrow
+    local t="$1" d="${2:-0}" base f inh
+    [ "$d" -lt 5 ] || return 1
+    while IFS= read -r base; do
+        for f in default left_ptr arrow; do
+            [ -f "$base/$t/cursors/$f" ] && { printf '%s\n' "$base/$t/cursors/$f"; return 0; }
+        done
+    done < <(theme_dirs)
+    while IFS= read -r base; do
+        [ -r "$base/$t/index.theme" ] || continue
+        inh="$(sed -n 's/^Inherits[[:space:]]*=[[:space:]]*//p' "$base/$t/index.theme" | head -n1 | cut -d, -f1)"
+        [ -n "$inh" ] && cursor_file "$inh" $((d + 1)) && return 0
+    done < <(theme_dirs)
+    return 1
+}
+# the nominal sizes in an Xcursor file: its table of contents lists one
+# image chunk (type 0xfffd0002) per size
+theme_sizes() {   # <theme>
+    local f n
+    f="$(cursor_file "$1")" || return 1
+    [ "$(head -c4 "$f" 2>/dev/null)" = Xcur ] || return 1
+    n="$(od -An -tu4 -j12 -N4 "$f" | tr -d ' ')"
+    [ -n "$n" ] && [ "$n" -gt 0 ] && [ "$n" -lt 1000 ] || return 1
+    od -An -tu4 -j16 -N$((n * 12)) "$f" | tr -s ' ' '\n' | sed '/^$/d' \
+        | awk 'NR % 3 == 1 { t = $1 } NR % 3 == 2 && t == 4294770690 { print $1 }' \
+        | sort -nu | tr '\n' ' '
+}
+themes() {
+    local base d
+    while IFS= read -r base; do
+        for d in "$base"/*/cursors; do [ -d "$d" ] && basename "$(dirname "$d")"; done
+    done < <(theme_dirs) | sort -u
+}
+
+apply() {   # <theme> <size>
+    local t="$1" s="$2" live=0
+    if command -v swaymsg >/dev/null 2>&1 && swaymsg -q seat '*' xcursor_theme "$t" "$s" 2>/dev/null; then
+        live=1
+    fi
+    # kept: replace the config's line, or add one
+    if [ -f "$conf" ]; then
+        if grep -qE '^[[:space:]]*seat[[:space:]]+[^[:space:]]+[[:space:]]+xcursor_theme[[:space:]]' "$conf"; then
+            sed -i -E "0,/^[[:space:]]*seat[[:space:]]+[^[:space:]]+[[:space:]]+xcursor_theme[[:space:]].*/s//seat * xcursor_theme $t $s/" "$conf"
+        else
+            printf '\n# the cursor (`cursor <size>` changes it)\nseat * xcursor_theme %s %s\n' "$t" "$s" >> "$conf"
+        fi
+        kept="kept in $conf"
+    else
+        kept="not kept: no $conf -- put this line in your sway config: seat * xcursor_theme $t $s"
+    fi
+    if [ "$live" = 1 ]; then
+        note "cursor: $s ($t) -- now, and $kept"
+    else
+        note "cursor: $s ($t) -- no sway session here to change it in; $kept"
+    fi
+    local avail
+    avail="$(theme_sizes "$t" 2>/dev/null)"
+    if [ -n "$avail" ] && ! printf ' %s ' "$avail" | grep -q " $s "; then
+        note "  $t has $avail-- a size between them shows as the nearest one it has"
+    fi
+}
+
+step() {   # <+|-> -> the next size up or down
+    local dir="$1" list n
+    # the theme's own sizes: a size between two shows as the nearest one, so
+    # stepping through the ladder would change nothing every other press
+    list="$(theme_sizes "$now_theme" 2>/dev/null)"
+    [ -n "$list" ] || list="$ladder"
+    if [ "$dir" = + ]; then
+        for n in $list; do [ "$n" -gt "$now_size" ] && { echo "$n"; return; }; done
+        echo "$now_size"
+    else
+        for n in $(printf '%s\n' $list | sort -rn); do [ "$n" -lt "$now_size" ] && { echo "$n"; return; }; done
+        echo "$now_size"
+    fi
+}
+
+case "${1:-}" in
+    "")
+        sizes="$(theme_sizes "$now_theme" 2>/dev/null)"
+        note "cursor: $now_size ($now_theme)"
+        [ -n "$sizes" ] && note "  $now_theme has: $sizes"
+        ;;
+    +|-)
+        new="$(step "$1")"
+        [ "$new" = "$now_size" ] && { note "cursor: $now_size is already the $([ "$1" = + ] && echo largest || echo smallest)"; exit 0; }
+        apply "$now_theme" "$new" ;;
+    reset)
+        apply "$now_theme" 24 ;;
+    theme)
+        if [ -z "${2:-}" ]; then
+            themes | sed 's/^/  /'
+            exit 0
+        fi
+        cursor_file "$2" >/dev/null || die "no cursor theme '$2' (cursor theme: the list)"
+        apply "$2" "$now_size" ;;
+    -h|--help|help)
+        sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *)
+        case "$1" in *[!0-9]*) die "a size is a number: cursor 48 (cursor --help)" ;; esac
+        [ "$1" -ge 8 ] && [ "$1" -le 512 ] || die "$1: between 8 and 512"
+        apply "$now_theme" "$1" ;;
+esac

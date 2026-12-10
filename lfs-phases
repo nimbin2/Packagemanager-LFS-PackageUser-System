@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.553)
+# AI-modified: Claude Opus 5.5 (1.14.563)
 # lfs-phases -- the shared phase runner sourced by every generated install
 # script.  The script holds what is specific to the package: its variables at
 # the top and its commands in build_pkg / install_pkg / configure_pkg /
@@ -35,7 +35,7 @@
 # scripts are also SOURCED by lfs-helper to read their metadata, and this file
 # comes along -- it must not shadow anything in the sourcing shell.
 
-PKGUSR_LIB_VERSION="1.14.553"
+PKGUSR_LIB_VERSION="1.14.563"
 
 _pp_build_id() {
     local f="${BASH_SOURCE[0]}"
@@ -438,7 +438,7 @@ _pp_unpack() {
         # thrown away.  Untracked files (build output) are left alone.
         if [ -n "$(git -C "$pkg_dir" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
             _pp_patch="$HOME/${name:-$pkg_dir}-local-changes-$(date +%Y%m%d-%H%M%S).patch"
-            if git -C "$pkg_dir" diff HEAD > "$_pp_patch" 2>/dev/null && [ -s "$_pp_patch" ]; then
+            if git -C "$pkg_dir" diff HEAD 2>/dev/null > "$_pp_patch" && [ -s "$_pp_patch" ]; then
                 _pp_say "# the clone had uncommitted edits ($(git -C "$pkg_dir" diff HEAD --name-only | tr '\n' ' '))"
                 _pp_say "#   saved: $_pp_patch"
                 _pp_say "#   (keep them: cd <your checkout> && git apply $_pp_patch)"
@@ -551,7 +551,7 @@ _pp_unpack() {
         # them.  Remember where they left off -- Xorg Libraries does
         # `mkdir lib && cd lib` and its build loop reads ../lib-7.md5 from there.
         _pp_say "no single tarball -- this page builds a list of packages; its own commands fetch them"
-        printf '%s\n' "${_pp_prepared_in:-$PWD}" > "$_pp_cwd_marker" 2>/dev/null || true
+        printf '%s\n' "${_pp_prepared_in:-$PWD}" 2>/dev/null > "$_pp_cwd_marker" || true
         [ -n "${_pp_prepared_in:-}" ] && [ "$_pp_prepared_in" != "$PWD" ] \
             && _pp_say "# the build resumes in $_pp_prepared_in"
         return 0
@@ -589,7 +589,7 @@ _pp_unpack() {
     done
     if [ "${pkg_unpack:-yes}" = "no" ]; then
         _pp_say "fetched $pkg (the page's own commands unpack it)"
-        printf '%s\n' "${_pp_prepared_in:-$PWD}" > "$_pp_cwd_marker" 2>/dev/null || true
+        printf '%s\n' "${_pp_prepared_in:-$PWD}" 2>/dev/null > "$_pp_cwd_marker" || true
         return 0
     fi
 
@@ -638,7 +638,7 @@ _pp_enter_source() {
     # throws away a compile that succeeded.
     if [ -n "${name_version:-}" ] && [ -d "$name_version" ]; then
         _pp_say "# found $BUILD_ROOT/$name_version (no marker) -- using it"
-        echo "$name_version" > "$_pp_dir_marker" 2>/dev/null || true
+        echo "$name_version" 2>/dev/null > "$_pp_dir_marker" || true
         cd "$name_version" || return 1
         return 0
     fi
@@ -650,7 +650,7 @@ _pp_enter_source() {
         done
         if [ "$_n" = 1 ]; then
             _pp_say "# found $BUILD_ROOT/$_only (no marker) -- using it"
-            echo "$_only" > "$_pp_dir_marker" 2>/dev/null || true
+            echo "$_only" 2>/dev/null > "$_pp_dir_marker" || true
             cd "$_only" || return 1
             return 0
         fi
@@ -758,9 +758,9 @@ _pp_build_exit() {
     local rc=$?
     _pp_kill_bg
     if [ "$rc" = 0 ] || [ "$PWD" != "$_pp_here" ]; then
-        pwd > "$_pp_cwd_marker" 2>/dev/null || true
+        pwd 2>/dev/null > "$_pp_cwd_marker" || true
     fi
-    [ "$rc" = 0 ] && { : > "$_pp_built_marker" 2>/dev/null || true; }
+    [ "$rc" = 0 ] && { : 2>/dev/null > "$_pp_built_marker" || true; }
     return 0
 }
 

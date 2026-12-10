@@ -1,12 +1,27 @@
-1.14.553: a quiet chroot refresh no longer names the host's BLFS book
+1.14.563: snapshot restore, tagged messages, the guides as man pages
 
-- lfs: _copy_blfs_books printed "BLFS default book -> ... (the host's)"
-  even when called quietly, so every quiet chroot refresh printed it.
-  It now honours quiet, as the book-count line already did. These were the
-  last four stray lines in make check on the machine.
-- Tests: the output block checks that a quiet refresh, with the host's
-  book chosen, prints nothing and still sets the tree's default.
-- HANDOFF, NEXT-TASK: 1.14.553 note.
+- lfs snapshot restore --run: takes the chroot's own mounts off by
+  itself, then refuses any mount still inside the tree. It used to check
+  only dev, proc, sys and run, not boot/efi, where `chroot enter` binds
+  the machine's ESP; with the rest unmounted, the restore would have
+  emptied the EFI partition. The clear now uses rm --one-file-system and
+  keeps an active swap file, which the kernel refuses to unlink. The
+  confirmation prompt names the snapshot. `chroot unmount` and the
+  restore share _chroot_unmount.
+- lfs, lfs-helper, packagemanager: on a terminal, a message starts with a
+  coloured ERROR, WARN or NOTE tag in place of its own !!, ! or #. The
+  text is plain, and an indented line that starts with a command is
+  green. packagemanager's info lines are no longer all blue. Piped output
+  is unchanged.
+- Makefile: README.md becomes lfs-pkgusr(7), with the overview and the
+  quick build. BUILD.md becomes lfs-pkgusr-build(7), step by step. Both
+  are converted by an awk program in the Makefile, and every tool's page
+  points to them.
+- README: the guide pages.
+- Tests: one new block; the snapshot test follows the new guard.
+  make check: 907 PASS, 0 FAIL.
+- HANDOFF: 1.14.563 note, log entry 62. NEXT-TASK: the tree restarts
+  from at_llvm, and the archive goes into its /root again.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011fX6Wu4ytSyonAjwWr4mSA

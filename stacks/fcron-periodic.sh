@@ -1,4 +1,5 @@
 #!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.559)
 # fcron-periodic.sh -- run-parts and the /etc/cron.* folders fcron's page sets
 # up after the install.
 #
@@ -10,11 +11,57 @@
 #
 # Everything here is checked first and only written when missing or wrong:
 # an existing systab.orig is YOURS and is never overwritten.
+#
+# WRITTEN IS NOT LOADED (1.14.559).  The machine had systab.orig with the
+# four run-parts lines since Nov 27 -- and no compiled table beside it, so
+# fcron ran nothing, ever: /var/spool/fcron was p_blfs-bootscripts' (775),
+# and /etc/fcron.conf p_fcron's, which fcron ignores ("must be owned by
+# root:fcron").  A package-user install cannot give fcron the owners it
+# checks; this step, as root, does -- and loads the table whenever fcron
+# has none, not only the first time it is written.
 set -u
 
 fail=0
 warn() { echo "!! $*"; fail=1; }
 note() { echo "#  $*"; }
+
+# R: a tree, for the suite (fcrontab itself always uses its built-in spool).
+# The accounts are fcron's --with-username / --with-groupname.
+R="${FCRON_ROOT:-}"
+fu="${FCRON_USER:-fcron}"
+fg="${FCRON_GROUP:-fcron}"
+spool="$R/var/spool/fcron"
+
+# ---- 0. the owners fcron checks before it reads anything ----------------
+# fcron.conf, fcron.allow, fcron.deny: root:fcron, no more than 644 (fcron's
+# Makefile installs them 640).  The spool: fcron:fcron 770.
+if getent group "$fg" >/dev/null 2>&1 && getent passwd "$fu" >/dev/null 2>&1; then
+    for f in fcron.conf fcron.allow fcron.deny; do
+        p="$R/etc/$f"
+        [ -f "$p" ] || continue
+        m="$(stat -c %a "$p")"
+        if [ "$(stat -c %U:%G "$p")" = "root:$fg" ] && [ $((8#$m & 8#7133)) = 0 ]; then
+            continue
+        fi
+        _was="$(stat -c '%U:%G %a' "$p")"
+        if chown "root:$fg" "$p" && chmod 640 "$p"; then
+            note "$p: root:$fg 640 (was $_was -- fcron ignores it otherwise)"
+        else
+            warn "could not make $p root:$fg"
+        fi
+    done
+    [ -d "$spool" ] || install -d "$spool" || warn "could not create $spool"
+    if [ -d "$spool" ] && [ "$(stat -c '%U:%G %a' "$spool")" != "$fu:$fg 770" ]; then
+        _was="$(stat -c '%U:%G %a' "$spool")"
+        if chown "$fu:$fg" "$spool" && chmod 770 "$spool"; then
+            note "$spool: $fu:$fg 770 (was $_was -- fcrontab could not write the compiled table)"
+        else
+            warn "could not make $spool $fu:$fg 770"
+        fi
+    fi
+else
+    warn "no '$fu' account or '$fg' group -- fcron's install makes them; build fcron first"
+fi
 
 # ---- 1. /usr/bin/run-parts, as the book writes it ------------------------
 want="$(mktemp)"
@@ -68,11 +115,11 @@ done
 
 exit 0
 EOF
-if [ -f /usr/bin/run-parts ] && cmp -s "$want" /usr/bin/run-parts; then
+if [ -f "$R/usr/bin/run-parts" ] && cmp -s "$want" "$R/usr/bin/run-parts"; then
     note "/usr/bin/run-parts is there"
 else
-    [ -f /usr/bin/run-parts ] && note "/usr/bin/run-parts differs from the book's -- replacing it"
-    if install -m 755 "$want" /usr/bin/run-parts; then
+    [ -f "$R/usr/bin/run-parts" ] && note "/usr/bin/run-parts differs from the book's -- replacing it"
+    if install -m 755 "$want" "$R/usr/bin/run-parts"; then
         note "installed /usr/bin/run-parts"
     else
         warn "could not install /usr/bin/run-parts"
@@ -82,23 +129,22 @@ rm -f "$want"
 
 # ---- 2. the folders the system table runs -------------------------------
 for d in hourly daily weekly monthly; do
-    if [ -d "/etc/cron.$d" ]; then
+    if [ -d "$R/etc/cron.$d" ]; then
         continue
     fi
-    install -v -d -m 754 "/etc/cron.$d" || warn "could not create /etc/cron.$d"
+    install -v -d -m 754 "$R/etc/cron.$d" || warn "could not create /etc/cron.$d"
 done
 
 # ---- 3. the system table: only when there is none ----------------------
-systab=/var/spool/fcron/systab.orig
+systab="$spool/systab.orig"
 if [ -f "$systab" ]; then
     if grep -q "run-parts" "$systab" 2>/dev/null; then
-        note "$systab calls run-parts -- it works now"
+        note "$systab calls run-parts"
     else
         note "$systab is yours and does not call run-parts; left as it is"
         note "  the book's lines, if you want them:  fcrontab -u systab -e"
     fi
 else
-    install -d /var/spool/fcron 2>/dev/null
     cat > "$systab" << "EOF"
 &bootrun 01 * * * * root run-parts /etc/cron.hourly
 &bootrun 02 4 * * * root run-parts /etc/cron.daily
@@ -106,10 +152,22 @@ else
 &bootrun 42 4 1 * * root run-parts /etc/cron.monthly
 EOF
     note "wrote $systab (the book's four lines)"
-    if command -v fcrontab >/dev/null 2>&1; then
-        fcrontab -z -u systab >/dev/null 2>&1 \
-            && note "loaded it: fcrontab -z -u systab" \
-            || warn "fcrontab -z -u systab failed -- is fcron running?  /etc/rc.d/init.d/fcron start"
+fi
+
+# ---- 4. ...and LOADED: fcron runs the compiled table, not the .orig ----
+# fcrontab -z compiles systab.orig into new.systab; fcron takes it over as
+# `systab` when signalled, or when it starts (the chroot has no daemon).
+if [ -e "$spool/systab" ] || [ -e "$spool/new.systab" ]; then
+    note "fcron has the system table"
+elif ! command -v fcrontab >/dev/null 2>&1; then
+    warn "no fcrontab -- build fcron first"
+else
+    _out="$(fcrontab -z -u systab 2>&1)"
+    if [ -e "$spool/systab" ] || [ -e "$spool/new.systab" ]; then
+        note "loaded the system table: fcrontab -z -u systab"
+    else
+        warn "fcrontab -z -u systab left no compiled table in $spool:"
+        printf '%s\n' "$_out" | grep -iE "error|denied" | head -n3 | sed 's/^/     /'
     fi
 fi
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.553)
+# AI-modified: Claude Opus 5.5 (1.14.563)
 # -*- coding: utf-8 -*-
 #
 # lfs -- Linux From Scratch book tool (follow one cached book)
@@ -61,7 +61,7 @@ except ImportError:
         "      packagemanager pip install beautifulsoup4\n")
     sys.exit(2)
 
-LFS_VERSION = "1.14.553"
+LFS_VERSION = "1.14.563"
 
 
 def _build_id():
@@ -120,17 +120,72 @@ def _paint(msg, colour, stream):
         stream.write("%s\n" % msg)
 
 
+# A TAG, NOT A RED WALL (1.14.563).  "the red is to agressive for the
+# 'Unmount first:' log ... maybe use a colored tag at the start (like INFO
+# WARNING) and than just highlight special infos".  On a terminal a message
+# is now:
+#     ERROR / WARN / NOTE   coloured, in place of the line's own ! or !! or #
+#     the text              uncoloured
+#     a command to type     green, as in --help (an indented line that
+#                           starts with one; _C_CMD below)
+# Piped or logged, every byte is what it was.  The same rule, the same
+# colours, in lfs, lfs-helper and packagemanager.
+_C_TAG = {"ERROR": "\033[1;31m", "WARN": "\033[1;33m", "NOTE": "\033[1;33m"}
+_OUR_TOOLS = ("lfs", "lfs-helper", "packagemanager", "blfs", "lfs-backup",
+              "lfs-kernel", "lfs-sysvbook", "lfs-phases")
+
+
+def _is_command(text):
+    """Does this (stripped) line start with something to type?"""
+    import shutil
+    w = text.split()
+    if w and w[0] in ("$", "sudo"):
+        w = w[1:]
+    if not w or not re.match(r"^[a-z][a-z0-9._+-]*$", w[0]):
+        return False
+    return w[0] in _OUR_TOOLS or shutil.which(w[0]) is not None
+
+
+def _tagged(msg, tag):
+    out, tagged = [], False
+    for line in msg.split("\n"):
+        body = line.strip()
+        if not body:
+            out.append(line)
+        elif line[0] in " \t":
+            if _is_command(body):
+                ind = line[:len(line) - len(line.lstrip())]
+                out.append(ind + _C_CMD + line.lstrip() + _C_OFF)
+            else:
+                out.append(line)
+        elif re.fullmatch(r"[=\-#*~_ ]+", body):
+            out.append(_C_TAG[tag] + line + _C_OFF)        # a rule line
+        elif tagged:
+            out.append(line)
+        else:
+            out.append("%s%s%s %s" % (_C_TAG[tag], tag, _C_OFF,
+                                      re.sub(r"^(!!|!|#)\s*", "", line)))
+            tagged = True
+    return "\n".join(out)
+
+
+def _say_tagged(msg, tag, stream):
+    if (stream is sys.stderr and _tty()) or (stream is sys.stdout and _tty_out()):
+        stream.write(_tagged(msg, tag) + "\n")
+    else:
+        stream.write("%s\n" % msg)
+
+
 def warn(msg):
-    """Yellow, on stderr.  A dry run, a skip, a refusal -- anything the reader
-    might otherwise take for 'done'.  Coloured because the point is that
-    nothing happened."""
-    _paint(msg, _C_WARN, sys.stderr)
+    """WARN, on stderr.  A dry run, a skip, a refusal -- anything the reader
+    might otherwise take for 'done'."""
+    _say_tagged(msg, "WARN", sys.stderr)
 
 
 def note(msg):
-    """Yellow, on stdout.  Needs attention, but belongs in sequence with the
+    """NOTE, on stdout.  Needs attention, but belongs in sequence with the
     build output rather than beside it."""
-    _paint(msg, _C_WARN, sys.stdout)
+    _say_tagged(msg, "NOTE", sys.stdout)
 
 
 def ok(msg):
@@ -139,8 +194,8 @@ def ok(msg):
 
 
 def fail(msg):
-    """Red, on stderr.  Something failed."""
-    _paint(msg, _C_ERR, sys.stderr)
+    """ERROR, on stderr.  Something failed."""
+    _say_tagged(msg, "ERROR", sys.stderr)
 
 
 def hint(msg):
@@ -149,7 +204,9 @@ def hint(msg):
 
 
 def dry_run_note(what="apply"):
-    warn("\n(dry run -- nothing was changed.  Re-run with --run to %s.)" % what)
+    # a parenthesis, not a finding: no tag (1.14.563)
+    _paint("\n(dry run -- nothing was changed.  Re-run with --run to %s.)" % what,
+           _C_WARN, sys.stderr)
 
 
 def next_step(*cmds, label="next run:"):
@@ -1024,22 +1081,29 @@ def cmd_snapshot(args):
             dry_run_note("restore it")
             return
 
-        # Restoring into a tree with the virtual filesystems mounted would
-        # write through them onto the HOST.  Refuse rather than risk it.
-        mounted = [d for d in ("dev", "proc", "sys", "run")
-                   if _is_mounted(os.path.join(lfs, d))]
+        # NOTHING MOUNTED INSIDE THE TREE (1.14.563).  The clear below is an
+        # rm -rf of every top-level entry.  It checked dev, proc, sys and run
+        # -- not boot/efi, where `chroot enter` binds THE MACHINE'S ESP: with
+        # the rest unmounted, the restore would have emptied the EFI
+        # partition, the running system's kernel with it.  The chroot's own
+        # mounts are taken off here (--run is the confirmation; the user had
+        # to run `chroot unmount` by hand); anything else still mounted
+        # inside -- a separate /home, a bind of your own -- is refused.
+        if _chroot_mounts(lfs) or _esp_bind(lfs, run=False):
+            print("\ntaking the chroot's mounts off the tree first:")
+            _chroot_unmount(lfs, True)
+        mounted = _mounts_below(lfs)
         if mounted:
             fail(
-                "\n! these are still mounted in the tree: %s"
-                "  Restoring now could write through them onto this system.\n"
-                "  Unmount first:\n"
-                "      %slfs build-system chroot unmount --run\n"
-                % (", ".join(mounted), sudo_prefix()))
+                "\n!! still mounted inside the tree -- a restore would empty them:\n"
+                + "".join("      %s\n" % m for m in mounted)
+                + "  Unmount them, then run this again:\n"
+                + "".join("      %sumount %s\n" % (sudo_prefix(), m) for m in mounted))
             sys.exit(2)
 
         if not args.yes:
             try:
-                ans = input("Type the snapshot name to confirm: ").strip()
+                ans = input("Type the snapshot name (%s) to confirm: " % name).strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 return
@@ -1052,11 +1116,7 @@ def cmd_snapshot(args):
         # contain, giving a tree that is neither the old state nor the new one.
         keep = "sources"
         print("\nclearing the tree (keeping /%s) ..." % keep)
-        rc = _run_bash(
-            "shopt -s dotglob; for e in '%s'/*; do "
-            "  b=\"$(basename \"$e\")\"; "
-            "  case \"$b\" in %s|dev|proc|sys|run) continue ;; esac; "
-            "  rm -rf \"$e\"; done" % (lfs, keep))
+        _clear_tree(lfs, keep)
         print("unpacking %s ..." % name)
         rc = _run_bash("tar -C '%s' --numeric-owner --acls --xattrs "
                        "-xf '%s'" % (lfs, path))
@@ -1515,6 +1575,69 @@ def _refuse_host_tree(lfs):
     sys.exit(2)
 
 
+# THE OTHER HALF OF THE SAME DANGER: THE DEVICE (1.14.557).  The path check
+# above passes /mnt/lfs -- and session --run mounts lfs_device there.  A
+# config carried over from the machine that built this one names THIS
+# system's root partition: mounted a second time on /mnt/lfs it IS the
+# running system, and `restart --run` deletes its /usr.  Nothing compared
+# the device with what is mounted.  Now: a device mounted anywhere but the
+# tree is refused before it is mounted, and a tree that is the root
+# filesystem again (a second mount, a bind) is refused at the single door.
+def _mountinfo():
+    """(mount point, major:minor, source) for each mount this process sees."""
+    out = []
+    try:
+        with open("/proc/self/mountinfo") as f:
+            for ln in f:
+                a, _sep, b = ln.partition(" - ")
+                fa, fb = a.split(), b.split()
+                if len(fa) >= 5 and len(fb) >= 2:
+                    out.append((fa[4].replace("\\040", " "), fa[2], fb[1]))
+    except OSError:
+        pass
+    return out
+
+
+def _mounted_elsewhere(device, tree):
+    """Where `device` is mounted outside `tree` (and its subtree): [] if nowhere."""
+    if not device or not device.startswith("/"):
+        return []
+    real = os.path.realpath(device)
+    top = os.path.realpath(tree).rstrip("/") if tree else ""
+    where = []
+    for mp, _mm, src in _mountinfo():
+        if not src.startswith("/") or os.path.realpath(src) != real:
+            continue
+        if top and (mp == top or mp.startswith(top + "/")):
+            continue
+        where.append(mp)
+    return where
+
+
+def _is_root_fs_again(path):
+    """Is the filesystem mounted at `path` the one mounted at / ?"""
+    real = os.path.realpath(path)
+    if real == "/":
+        return False
+    mm = {}
+    for mp, m, _src in _mountinfo():
+        mm[mp] = m          # the last mount on a point is the one seen
+    return real in mm and mm.get("/") == mm[real]
+
+
+def _refuse_device_in_use(key, device, tree):
+    where = _mounted_elsewhere(device, tree)
+    if not where:
+        return
+    fail("\n!! REFUSING: %s = %s is mounted at %s -- it is in use by this\n"
+         "   system, not a partition to build on.  Mounted on %s as well, every\n"
+         "   file the build writes would land in it.\n"
+         "\n   Name the partition to build on:\n"
+         "       lfs config %s /dev/<partition>\n"
+         % (key, device, ", ".join(where), tree, key))
+    sys.exit(2)
+
+
 def require_lfs_for_root():
     """Ensure an LFS mount is known (book rule: root needs $LFS after 2.4).  Falls
     back to the saved session config and exports it so child shells inherit it."""
@@ -1523,6 +1646,13 @@ def require_lfs_for_root():
         fail('! no LFS mount set (neither $LFS nor a saved session).\n  Configure it once:  lfs build-system session\n  or for this shell:   export LFS=/mnt/lfs')
         sys.exit(2)
     _refuse_host_tree(d)
+    if _is_root_fs_again(d):
+        fail("\n!! REFUSING: %s is the running system's root filesystem, mounted a\n"
+             "   second time.  Every path this tool writes is $LFS/something.\n"
+             "\n   Unmount it, and name the partition to build on:\n"
+             "       umount %s\n"
+             "       lfs config lfs_device /dev/<partition>\n" % (d, d))
+        sys.exit(2)
     os.environ["LFS"] = d
     return d
 
@@ -2154,6 +2284,10 @@ def cmd_bs_session(args):
         if cfg.get("lfs_device") and not active:
             print(f"  mount -v -t {cfg.get('lfs_fstype', 'ext4')} "
                   f"{cfg['lfs_device']} {mount}")
+            _busy = _mounted_elsewhere(cfg["lfs_device"], mount)
+            if _busy:
+                warn(f"  !! {cfg['lfs_device']} is mounted at {', '.join(_busy)}: "
+                     f"--run refuses it")
         if cfg.get("lfs_swap"):
             print(f"  /sbin/swapon -v {cfg['lfs_swap']}")
         if cfg.get("lfs_swapfile"):
@@ -2173,6 +2307,8 @@ def cmd_bs_session(args):
         fail('! session --run must be run as root (it mounts partitions and chowns the build tree).')
         sys.exit(2)
     import subprocess
+    _refuse_device_in_use("lfs_device", cfg.get("lfs_device"), mount)
+    _refuse_device_in_use("lfs_home_device", cfg.get("lfs_home_device"), mount)
     subprocess.run(["mkdir", "-pv", mount], cwd="/")
     if cfg.get("lfs_device") and not _is_mounted(mount):
         rc = subprocess.run(["mount", "-v", "-t",
@@ -2824,7 +2960,7 @@ def _crosschain_script_body(name, sid, pkgver, glob, cmds):
             "for _m in meson.build ../meson.build; do\n"
             "    if [ -f \"$_m\" ]; then sed -i 's/-Werror=override-init/-Wno-override-init/' \"$_m\"; fi\n"
             "done\n\n" + build_cmds)
-    book = "LFS %s" % (load_config().get("default") or "?")
+    book = _build_book_label()
     L = []
     w = L.append
     w("#!/bin/bash")
@@ -3908,6 +4044,73 @@ CHROOT_CONFIG_STEPS_8 = [
     ("cfg_ld", "conf-ld"),
 ]
 
+# EVERY OTHER "CONFIGURING <PACKAGE>" OF CHAPTER 8 (1.14.560).
+#
+# The table above names glibc's three.  The rest were dropped, silently: a
+# heading with its own anchor starts a new section, so 8.81.2 "Configuring
+# Sysklogd" (id conf-sysklogd) was never part of sysklogd's script and no
+# step named it -- the machine had a running syslogd, no /etc/syslog.conf,
+# and no log of anything.  The same for conf-shadow (pwconv: no
+# /etc/shadow until shadow-pam found it missing), conf-udev (no hwdb.bin),
+# conf-e2fsprogs and conf-vim.  The book marks these sections itself: a
+# `conf-` id under a chapter-8 package page.  Each becomes a root step,
+# cfg_<that id>, after the table's; nothing to list by hand, nothing left
+# behind when the next book adds one.
+#
+# INTERACTIVE BLOCKS ARE NOT RUN.  conf-shadow ends with `passwd root`
+# (init-accounts asks for it) and conf-vim with `vim -c ':options'` (the
+# documentation, in an editor): either would wait for a terminal at the end
+# of a six-hour build.
+_INTERACTIVE_CMDS = ("passwd", "vim", "vi", "tzselect", "less", "more", "man")
+
+
+def _drop_interactive(cmds):
+    """(kept, dropped): a block whose only command starts an interactive
+    program (passwd root, vim -c ':options') is dropped."""
+    kept, dropped = [], []
+    for b in cmds:
+        lines = [ln for ln in b.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+        if len(lines) == 1 and lines[0].split()[0] in _INTERACTIVE_CMDS:
+            dropped.append(lines[0].strip())
+        else:
+            kept.append(b)
+    return kept, dropped
+
+
+# A FILE THAT IS THERE IS KEPT.  `cat > /etc/vimrc << "EOF"` creates the
+# book's file on a new system; run again -- a rebuilt step, or a tree whose
+# backup was restored before this step existed -- it would overwrite yours.
+_CREATE_FILE_RE = re.compile(r'\Acat > (/[^\s<>]+) << ?"?EOF"?\n')
+
+
+def _keep_existing(block):
+    m = _CREATE_FILE_RE.match(block)
+    if not m:
+        return block
+    f = m.group(1)
+    return ('if [ -e %s ]; then\n    echo "# %s is there -- kept"\nelse\n%s\nfi'
+            % (f, f, block.rstrip("\n")))
+
+
+def ch8_conf_steps(ordered, named=()):
+    """[(cfg_<id>, id)] for every `conf-*` section with commands under a
+    chapter-8 package page (ch-system-*), in book order -- except the ones a
+    table step already names (conf-ld)."""
+    steps, pkg = [], None
+    for sid, _title, sec in ordered:
+        if sid.startswith("ch-system-"):
+            pkg = sid
+            continue
+        if not sid.startswith("conf-"):
+            # another chapter, or a page that is not a package's
+            if sid.startswith(("chapter", "ch-config", "ch-scripts", "ch-finish")):
+                pkg = None
+            continue
+        if pkg and sec["commands"] and sid not in named:
+            steps.append(("cfg_" + sid, sid))
+    return steps
+
+
 # Chapter 9: configuring the system.  These are root housekeeping steps that
 # write config files -- no package is built -- so they are generated as plain
 # root scripts, like 7.5 and 7.6.  Several ask for a decision (hostname, network,
@@ -4162,6 +4365,11 @@ def install_helper(lfs, quiet=False):
     # by which time it will exist.  Failing to chown is not worth stopping a
     # build over, but silence is: that is how a whole tree came out root-owned.
     _chown_tools(lfs, dest_dir, copied, quiet=quiet)
+    # ...and say what is in there now, as every other copy does
+    try:
+        _write_tool_stamps(lfs, [(n, _find_helper_source(n)) for n in copied])
+    except OSError:
+        pass
 
     if not quiet:
         if copied:
@@ -4225,6 +4433,14 @@ def _chrootify(text):
     return text.replace('pkgusr_stage="cross"', 'pkgusr_stage="chroot"', 1)
 
 
+def _build_book_label():
+    """The book the scripts were generated from: the BUILD book (1.14.561).
+    The header said `lfs config default` -- the book packages are installed
+    from, "LFS development" on the machine -- over steps generated from
+    13.1-sysv; cfg_fstab's said "LFS 12.4", typed in once."""
+    return "LFS %s" % (build_version() or default_version() or "?")
+
+
 def _plain_root_script(name, sid, title, cmds):
     """A straight root command block (book 7.5 / 7.6) -- no unpack/build/install
     phases, because nothing is being compiled."""
@@ -4258,7 +4474,7 @@ def _plain_root_script(name, sid, title, cmds):
             '    lfs-helper build %s --force\n'
             '__PH__\nexit 3\n' % (names, name))
 
-    book = "LFS %s" % (load_config().get("default") or "?")
+    book = _build_book_label()
     return f"""#!/bin/bash
 ############################################
 ### {name}  --  {title}
@@ -4727,16 +4943,33 @@ def _write_tool_stamps(lfs, tools):
 
     The chroot keeps running whatever was copied last; without a record, a fix
     made on the host silently does not apply in there and the same bug appears
-    to come back."""
+    to come back.
+
+    EVERY COPY RECORDS ITSELF (1.14.561).  Three paths copy the tools in --
+    install_helper (every `lfs run`, gen-chroot-scripts), the chroot-enter
+    refresh, install-tools -- and the first recorded nothing.  After
+    gen-chroot-scripts had copied all five, `chroot enter` found nothing to
+    copy, so nothing rewrote the stamps either, and packagemanager said "These
+    tools differ from the copies on the host" about the copies it was running.
+    Merged: a path that copies some tools keeps the others' records."""
     import hashlib
-    stamps = {}
+    path = os.path.join(lfs, "usr", "share", "lfs", "tool-stamps.json")
+    try:
+        with open(path) as f:
+            old = json.load(f)
+        if not isinstance(old, dict):
+            old = {}
+    except (OSError, ValueError):
+        old = {}
+    stamps = dict(old)
     for name, src in tools:
         try:
             with open(src, "rb") as f:
                 stamps[name] = hashlib.md5(f.read()).hexdigest()
         except OSError:
             continue
-    path = os.path.join(lfs, "usr", "share", "lfs", "tool-stamps.json")
+    if stamps == old and os.path.isfile(path):
+        return
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
         json.dump(stamps, f, indent=2)
@@ -5473,7 +5706,8 @@ def _refresh_chroot_tools(lfs, quiet=False):
     # alone made it announce "these tools differ from the copies on the host"
     # about tools it had just been given, and tell the user to sync -- on the
     # path that had synced them.
-    if pairs and (updated or failed):
+    # Always: it writes only when a record is wrong -- whoever copied last
+    if pairs:
         try:
             _write_tool_stamps(lfs, pairs)
         except OSError:
@@ -6186,7 +6420,7 @@ def _fstab_script(cfg):
     swap = cfg.get("lfs_swap") or ""
     home = cfg.get("lfs_home_device") or ""
 
-    out = ["#!/bin/bash", "set -e", "### book : LFS 12.4", "",
+    out = ["#!/bin/bash", "set -e", "### book : %s" % _build_book_label(), "",
            "# 10.2 -- /etc/fstab, from the settings given to "
            "`lfs build-system session`"]
     if not dev:
@@ -6368,7 +6602,10 @@ def cmd_bs_gen_chroot_scripts(args):
         written += 1
     # chapter 9 configuration, after all the packages
     pkg_like_cfg = []
-    cfg_steps_9 = list(CHROOT_CONFIG_STEPS_8) + list(CHROOT_CONFIG_STEPS_9)
+    cfg_steps_9 = (list(CHROOT_CONFIG_STEPS_8)
+                   + ch8_conf_steps(iter_sections(soup),
+                                    {sid for _n, sid in CHROOT_CONFIG_STEPS_8})
+                   + list(CHROOT_CONFIG_STEPS_9))
     if network_mode() == "dhcp":
         # The book's network section writes a static interface config and a
         # hand-made resolv.conf.  With DHCP both are wrong -- the client
@@ -6391,6 +6628,14 @@ def cmd_bs_gen_chroot_scripts(args):
                 continue
             ctitle, csec = entry
             ccmds = csec["commands"]
+            # what the script runs: the section's blocks, as before --
+            # a conf- step without its interactive ones
+            run_cmds = csec["commands"]
+            if cname.startswith("cfg_conf-"):
+                run_cmds, _dropped = _drop_interactive(run_cmds)
+                run_cmds = [_keep_existing(b) for b in run_cmds]
+                for _d in _dropped:
+                    note(f"  {cname}: not run, interactive: {_d}")
             if not ccmds and cname in CONFIG_FILE_SECTIONS:
                 # no commands, but the section prints a file -- write that
                 _fsid, _fpath = CONFIG_FILE_SECTIONS[cname]
@@ -6416,11 +6661,11 @@ def cmd_bs_gen_chroot_scripts(args):
             if cpkgver and any(ch.isdigit() for ch in cpkgver):
                 cglob = _pkg_glob_for(cpkgver, cname)
                 ctext = _crosschain_script_body(cname, csid, cpkgver, cglob,
-                                                csec["commands"])
+                                                run_cmds)
                 ctext = _chrootify(ctext)
                 pkg_like_cfg.append(cname)
             else:
-                ctext = _plain_root_script(cname, csid, ctitle, csec["commands"])
+                ctext = _plain_root_script(cname, csid, ctitle, run_cmds)
             ctext, cleft = _fill_placeholders(ctext, cname)
             if cleft:
                 unresolved.append((cname, cleft))
@@ -6648,6 +6893,96 @@ def _copy_resolv_conf(lfs):
                          "%s" % e)
 
 
+def _chroot_unmount(lfs, run):
+    """Take the chroot's own mounts off the tree: the bound ESP, then dev,
+    proc, sys, run deepest-first.  Returns what is still mounted of them."""
+    live = _chroot_mounts(lfs)
+    _espin = _esp_bind(lfs, run=False)
+    if _espin:
+        print(f"# umount {_espin[len(lfs.rstrip('/')) + 1:]}  (the bound EFI partition)")
+        if run:
+            _run_bash(f'umount -v "{_espin}" || umount -lv "{_espin}"')
+    if not live:
+        if not _espin:
+            print("# nothing of ours is mounted.")
+        return []
+    # unmount deepest-first so nested mounts (dev/pts inside dev) come off
+    order = sorted(live, key=lambda p: p.count("/"), reverse=True)
+    for sub in order:
+        print(f"# umount {sub}")
+        if run:
+            _run_bash(f'umount -v "{lfs}/{sub}" || umount -lv "{lfs}/{sub}"')
+    if not run:
+        return live
+    left = _chroot_mounts(lfs)
+    print("# unmounted." if not left else f"# still mounted: {', '.join(left)}")
+    return left
+
+
+def _mounts_below(tree):
+    """Every mount point strictly inside `tree`, from /proc/self/mountinfo."""
+    top = os.path.realpath(tree).rstrip("/")
+    return sorted({mp for mp, _mm, _src in _mountinfo()
+                   if mp.startswith(top + "/")})
+
+
+def _active_swaps_below(tree, swaps="/proc/swaps"):
+    """Swap files in use (/proc/swaps) that lie inside `tree`."""
+    top = os.path.realpath(tree).rstrip("/")
+    out = []
+    try:
+        with open(swaps) as f:
+            next(f, None)
+            for ln in f:
+                p = ln.split()[0].replace("\\040", " ") if ln.split() else ""
+                if p.startswith(top + "/"):
+                    out.append(p)
+    except OSError:
+        pass
+    return out
+
+
+def _clear_tree(lfs, keep):
+    """Empty the tree for a restore: everything but /<keep>, never into
+    another filesystem, and never an active swap file -- the kernel refuses
+    to unlink one ("rm: cannot remove '/mnt/lfs/swap/swapfile': Operation
+    not permitted"), and the session would only make it again."""
+    swaps = _active_swaps_below(lfs)
+    held = set()
+    for sw in swaps:
+        p = sw
+        while p.rstrip("/") != os.path.realpath(lfs).rstrip("/") and p != "/":
+            held.add(p)
+            p = os.path.dirname(p)
+    for e in sorted(os.listdir(lfs)):
+        # the mount points stay, as they always did: empty, unmounted above
+        if e in (keep, "dev", "proc", "sys", "run"):
+            continue
+        p = os.path.join(os.path.realpath(lfs), e)
+        if p not in held:
+            _run_bash("rm -rf --one-file-system '%s'" % p)
+            continue
+        # a directory holding a swap file: everything in it but that
+        for root, dirs, files in os.walk(p, topdown=False):
+            for n in files + [d for d in dirs if os.path.islink(os.path.join(root, d))]:
+                fp = os.path.join(root, n)
+                if fp not in held:
+                    try:
+                        os.unlink(fp)
+                    except OSError as ex:
+                        warn("  could not remove %s: %s" % (fp, ex))
+            for d in dirs:
+                dp = os.path.join(root, d)
+                if dp not in held and not os.path.islink(dp):
+                    try:
+                        os.rmdir(dp)
+                    except OSError:
+                        pass
+    for sw in swaps:
+        print("  kept %s -- it is the build's swap, in use (swapoff to remove it)"
+              % sw[len(os.path.realpath(lfs).rstrip("/")):])
+
+
 def cmd_bs_chroot(args):
     require_complete_config()
     """7.2-7.4 -- hand the tree to root, mount the virtual kernel filesystems,
@@ -6833,27 +7168,9 @@ def cmd_bs_chroot(args):
         return
 
     if action == "unmount":
-        live = _chroot_mounts(lfs)
-        _espin = _esp_bind(lfs, run=False)
-        if _espin:
-            print(f"# umount {_espin[len(lfs.rstrip('/')) + 1:]}  (the bound EFI partition)")
-            if args.run:
-                _run_bash(f'umount -v "{_espin}" || umount -lv "{_espin}"')
-        if not live:
-            print("# nothing of ours is mounted.")
-            return
-        # unmount deepest-first so nested mounts (dev/pts inside dev) come off
-        order = sorted(live, key=lambda p: p.count("/"), reverse=True)
-        for sub in order:
-            print(f"# umount {sub}")
-            if args.run:
-                _run_bash(f'umount -v "{lfs}/{sub}" || umount -lv "{lfs}/{sub}"')
-        if not args.run:
+        _chroot_unmount(lfs, args.run)
+        if not args.run and (_chroot_mounts(lfs) or _esp_bind(lfs, run=False)):
             dry_run_note("unmount")
-        else:
-            left = _chroot_mounts(lfs)
-            print("# unmounted." if not left
-                  else f"# still mounted: {', '.join(left)}")
         return
 
     if action == "enter":

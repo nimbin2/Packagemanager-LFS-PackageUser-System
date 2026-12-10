@@ -36,6 +36,7 @@ Works **offline** from a downloaded copy of the books.
 | `lfs-sysvbook` | host | Grafts SysV init onto a systemd-only LFS book |
 | `lfs-phases` | everywhere | The runner every generated install script sources |
 | `lfs-kernel` | booted system or chroot | Build, install and verify a kernel, its firmware and its headers |
+| `lfs-backup` | old and new system | Carries your configuration and data across a reinstall |
 
 ---
 
@@ -51,8 +52,10 @@ make uninstall
 `/usr` is the default: the chroot invokes these by name, and
 `packagemanager` runs `lfs-helper pm-install` for installs.
 
-Installs the tools, the stack files, `kernel.conf` and the completion
-script. An edited `kernel.conf` is merged: your values stay, new keys and
+Installs the tools, their man pages (`man lfs-helper`, made from each
+tool's `--help`), the guides as pages (`man lfs-pkgusr`: this README, the
+quick build; `man lfs-pkgusr-build`: BUILD.md, step by step), the stack
+files, `kernel.conf` and the completion script. An edited `kernel.conf` is merged: your values stay, new keys and
 comments arrive, the old file is kept as `.bak`.
 
 **Requires:** Python 3.9+, bash, coreutils, tar. Book parsing needs
@@ -120,6 +123,7 @@ lfs build-system run
 Your own machine again, from a backup of the old one:
 
 ```sh
+lfs-backup uncovered                 # old system: what the backup would leave behind
 lfs-backup create --run              # old system: configs + collector-group export
 # copy the archive to /mnt/lfs/root, then in the chroot:
 lfs-helper setup-system --run        # accounts, restore, merge, tools, kernel, every stack
@@ -128,9 +132,13 @@ lfs-helper setup-system --run        # accounts, restore, merge, tools, kernel, 
 It stops at a failure; run the same command again after fixing it. Done steps
 are skipped. `lfs-helper setup-system -h` lists the steps and the bootloader.
 
-The archive also carries the application accounts' logins (`[app:logins]`:
-Browser profiles; `[app:mail]`: Claws Mail). Each comes back into the account
-of the same name once the stacks made it; one already used here is left alone.
+The archive also carries each application account's whole home (`[app:homes]`:
+logins, mail, settings; not caches). Each comes back into the account of the
+same name once the stacks made it; a program already used here is left alone.
+
+A data partition survives the reinstall. Its fstab lines come back with
+`merge` (`m`), which also makes their mount points; links in your home
+(`~/bin -> Data/bin/`) come back as links (`[user:links]`).
 Close the browsers before `create`.
 
 Your boot scripts come back once the whole system has built: your own are
@@ -582,6 +590,7 @@ Everything is dry-run by default. `--run` applies.
 | `lfs-helper sort-users --run` | Sort passwd and group by id |
 | `lfs-helper setid [--run]` | Setuid/setgid bits the build refused (`su`, `passwd`, ...) |
 | `lfs-backup create --run` | Back up the files in `/etc/pkgusr/backup.conf` (modes, owners) |
+| `lfs-backup uncovered` | What the config leaves behind (homes, `/etc`): check before a reinstall |
 | `lfs-backup restore <archive> [--skip accounts,ssh] [--run]` | Put them on a new system: creates missing files, writes `.new` for the rest |
 | `lfs-backup plan <archive> [file]` | A restore plan to edit: skip files, or send them elsewhere |
 | `lfs-backup restore <archive> --plan <file> [--run]` | Restore by that plan |

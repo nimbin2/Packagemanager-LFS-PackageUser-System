@@ -1,5 +1,5 @@
 # lfs-pkgusr -- install the package-user toolchain.
-# AI-modified: Claude Opus 5.5 (1.14.511)
+# AI-modified: Claude Opus 5.5 (1.14.563)
 #
 #   make install                    -> /usr
 #   make install PREFIX=/usr/local  -> /usr/local
@@ -19,6 +19,8 @@ DESTDIR     ?=
 BINDIR      := $(DESTDIR)$(PREFIX)/bin
 SHAREDIR    := $(DESTDIR)$(PREFIX)/share/lfs-pkgusr
 COMPDIR     := $(DESTDIR)$(PREFIX)/share/bash-completion/completions
+MANDIR      := $(DESTDIR)$(PREFIX)/share/man/man1
+MAN7DIR     := $(DESTDIR)$(PREFIX)/share/man/man7
 SYSCONFDIR  ?= $(DESTDIR)/etc
 
 # The four tools, the book merger, and the phase runner every generated
@@ -40,7 +42,85 @@ INSTALL     ?= install
 # mkdir -p leaves an existing directory exactly as it is.
 MKDIR       ?= mkdir -p
 
-.PHONY: all install uninstall check stamp clean help
+.PHONY: all install uninstall check stamp clean help man
+
+# MAN PAGES FROM THE HELP (1.14.562): `<tool> --help` is the one place the
+# usage is written, so the page is made from it at install time and can
+# never say something the tool does not.  NAME is the help's own one-liner:
+# what follows " -- " on its first such line, or argparse's description.
+# A help that writes to stderr fails the install -- 1.14.561's ran two
+# commands out of backticks in its text.  (`info <tool>` shows the same
+# page: info falls back to man.)
+define MKMAN
+t="$$1"; v="$$2"; out="$$3"; \
+err="$$(NO_COLOR=1 ./$$t --help 2>&1 >/dev/null </dev/null)"; \
+[ -z "$$err" ] || { echo "    !! $$t --help wrote to stderr: $$err" >&2; exit 1; }; \
+help="$$(NO_COLOR=1 ./$$t --help 2>/dev/null </dev/null | sed 's/\x1b\[[0-9;]*m//g')"; \
+desc="$$(printf '%s\n' "$$help" | awk '!f && /^[^ ].* -- / {sub(/^[^ ].* -- /, ""); f=1; d=$$0; next} f && NF {d=d " " $$0; next} f {exit} END {sub(/\. .*/, ".", d); print d}')"; \
+[ -n "$$desc" ] || desc="$$(printf '%s\n' "$$help" | awk 'NR>1 && prev=="" && NF && $$0 !~ /^ / {print; exit} {prev=$$0}')"; \
+{ printf '.TH %s 1 "%s" "lfs-pkgusr %s" "lfs-pkgusr"\n' "$$(printf %s "$$t" | tr a-z A-Z)" "$$(date +%Y-%m-%d)" "$$v"; \
+  printf '.SH NAME\n%s \\- %s\n' "$$t" "$$(printf %s "$$desc" | sed 's/\\/\\e/g')"; \
+  printf '.SH DESCRIPTION\n.nf\n'; \
+  printf '%s\n' "$$help" | sed -e 's/\\/\\e/g' -e "s/^\([.']\)/\\\\\&\1/"; \
+  printf '.fi\n.SH SEE ALSO\n'; \
+  { for o in $(TOOLS); do [ "$$o" = "$$t" ] || printf '%s(1)\n' "$$o"; done; \
+    printf 'lfs-pkgusr(7)\nlfs-pkgusr-build(7)\n'; } | paste -sd, - | sed 's/,/, /g'; \
+  printf '.PP\nHow to build a system: lfs-pkgusr(7) for the overview and the quick way,\nlfs-pkgusr-build(7) step by step.\n'; \
+} > "$$out"
+endef
+
+# THE GUIDES AS PAGES (1.14.563): "a clear info about how to create a
+# system, quick one and detailed one -- maybe make that from the readme".
+# README.md becomes lfs-pkgusr(7) (what it is, the quick build, the
+# reference) and BUILD.md lfs-pkgusr-build(7) (the build, step by step) --
+# made at install time, so they say what the files say.  MD2MAN turns the
+# Markdown they use into man: headings, lists, tables and code blocks.
+define MD2MAN
+function out(l) { if (l == ".PP" && (last == ".PP" || last ~ /^\.S[HS] / || last == "")) return; print l; last = l }
+function esc(s) { gsub(/\\/, "\\e", s); return s }
+function inl(s,    t, i, r) {
+    s = esc(s)
+    while (match(s, /\[[^]]*\]\([^)]*\)/)) {
+        t = substr(s, RSTART, RLENGTH); i = index(t, "](")
+        s = substr(s, 1, RSTART - 1) substr(t, 2, i - 2) " <" substr(t, i + 2, length(t) - i - 2) ">" substr(s, RSTART + RLENGTH)
+    }
+    r = ""
+    while ((i = index(s, "**")) > 0) { r = r substr(s, 1, i - 1) (bold ? "\\fR" : "\\fB"); bold = !bold; s = substr(s, i + 2) }
+    s = r s
+    while (match(s, /`[^`]+`/))
+        s = substr(s, 1, RSTART - 1) "\\fB" substr(s, RSTART + 1, RLENGTH - 2) "\\fR" substr(s, RSTART + RLENGTH)
+    if (s ~ /^[.']/) s = "\\&" s
+    return s
+}
+/^```/ { if (incode) { out(".fi"); out(".RE"); incode = 0 } else { out(".RS 2"); out(".nf"); incode = 1 }; next }
+incode { l = esc($$0); if (l ~ /^[.']/) l = "\\&" l; print l; last = l; next }
+intable && !/^\|/ { out(".fi"); out(".RE"); intable = 0 }
+/^\|/ {
+    if ($$0 ~ /^\|[-: |]+\|[ ]*$$/) next
+    row = $$0; gsub(/^\| *| *\| *$$/, "", row); gsub(/ *\| */, "   ", row)
+    if (!intable) { out(".RS 2"); out(".nf"); intable = 1 }
+    out(inl(row)); next
+}
+/^# / { next }
+/^## / { out(".SH " toupper(substr($$0, 4))); next }
+/^### / { out(".SS " inl(substr($$0, 5))); next }
+/^-+[ ]*$$/ { next }
+/^> ?/ { sub(/^> ?/, ""); out(inl($$0)); next }
+/^[-*] / { out(".IP \\(bu 2"); out(inl(substr($$0, 3))); next }
+/^[0-9]+\. / { n = $$0; sub(/\. .*/, ".", n); out(".IP " n " 4"); sub(/^[0-9]+\. /, ""); out(inl($$0)); next }
+/^[ \t]*$$/ { out(".PP"); next }
+{ sub(/^[ \t]+/, ""); out(inl($$0)) }
+END { if (incode || intable) { out(".fi"); out(".RE") } }
+endef
+export MD2MAN
+define MKGUIDE
+src="$$1"; name="$$2"; what="$$3"; v="$$4"; out="$$5"; \
+{ printf '.TH %s 7 "%s" "lfs-pkgusr %s" "lfs-pkgusr"\n' "$$(printf %s "$$name" | tr a-z A-Z)" "$$(date +%Y-%m-%d)" "$$v"; \
+  printf '.SH NAME\n%s \\- %s\n.SH DESCRIPTION\n' "$$name" "$$what"; \
+  awk "$$MD2MAN" "$$src"; \
+  printf '.SH SEE ALSO\n'; printf '%s(1)\n' $(TOOLS) | paste -sd, - | sed 's/,/, /g'; \
+} > "$$out"
+endef
 
 all: help
 
@@ -50,6 +130,7 @@ help:
 	@echo "make check                                 run the tests"
 	@echo "make stamp                                 stamp the stack files with the tools' version"
 	@echo "make clean                                 remove scratch files"
+	@echo "make man [MANOUT=dir]                       the man pages only (default: ./man-preview)"
 	@echo ""
 	@echo "installs into: $(PREFIX)/bin"
 
@@ -237,6 +318,19 @@ install:
 	fi
 	@echo "==> tests -> $(SHAREDIR)"
 	$(MKDIR) $(SHAREDIR)
+	@echo "==> man pages -> $(MANDIR)"
+	@$(MKDIR) $(MANDIR)
+	@v=$$(./lfs --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1); \
+	for t in $(TOOLS); do \
+	    set -- "$$t" "$$v" "$(MANDIR)/$$t.1"; \
+	    $(MKMAN) && echo "    $$t.1"; \
+	done
+	@$(MKDIR) $(MAN7DIR)
+	@v=$$(./lfs --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1); \
+	set -- README.md lfs-pkgusr "build and keep an LFS/BLFS system with one user per package" "$$v" "$(MAN7DIR)/lfs-pkgusr.7"; \
+	$(MKGUIDE) && echo "    lfs-pkgusr.7  (README.md)"; \
+	set -- BUILD.md lfs-pkgusr-build "building a system, step by step" "$$v" "$(MAN7DIR)/lfs-pkgusr-build.7"; \
+	$(MKGUIDE) && echo "    lfs-pkgusr-build.7  (BUILD.md)"
 	@# the tool list, for an installed `lfs` (no Makefile beside it) to
 	@# know what to refresh into the chroot
 	@printf '%s\n' $(TOOLS) > $(SHAREDIR)/tools && echo "    tools (the list lfs refreshes into the chroot)"
@@ -253,7 +347,8 @@ install:
 	@echo "    $(PREFIX)/bin/lfs --help"
 
 uninstall:
-	@for t in $(TOOLS); do rm -fv "$(BINDIR)/$$t"; done
+	@for t in $(TOOLS); do rm -fv "$(BINDIR)/$$t" "$(MANDIR)/$$t.1"; done
+	@rm -fv "$(MAN7DIR)/lfs-pkgusr.7" "$(MAN7DIR)/lfs-pkgusr-build.7"
 	@for t in lfs blfs packagemanager lfs-helper; do \
 	    rm -fv "$(COMPDIR)/$$t"; \
 	done
@@ -285,7 +380,21 @@ stamp:
 # Nothing here is compiled, so clean removes only what running the tools here
 # leaves behind: Python bytecode and the test suite's scratch directories.
 # It never touches an installed tree -- that is what uninstall is for.
+# The pages alone, to look at before installing: man ./man-preview/lfs.1
+MANOUT ?= man-preview
+man:
+	@$(MKDIR) $(MANOUT)
+	@v=$$(./lfs --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1); \
+	for t in $(TOOLS); do \
+	    set -- "$$t" "$$v" "$(MANOUT)/$$t.1"; \
+	    $(MKMAN) && echo "    $(MANOUT)/$$t.1"; \
+	done; \
+	set -- README.md lfs-pkgusr "build and keep an LFS/BLFS system with one user per package" "$$v" "$(MANOUT)/lfs-pkgusr.7"; \
+	$(MKGUIDE) && echo "    $(MANOUT)/lfs-pkgusr.7"; \
+	set -- BUILD.md lfs-pkgusr-build "building a system, step by step" "$$v" "$(MANOUT)/lfs-pkgusr-build.7"; \
+	$(MKGUIDE) && echo "    $(MANOUT)/lfs-pkgusr-build.7"
+
 clean:
-	rm -rf __pycache__ *.pyc
+	rm -rf __pycache__ *.pyc man-preview
 	rm -rf /tmp/lfstest.* /tmp/lfstest-count.*
 	@echo "clean.  (installed files are untouched -- use 'make uninstall')"
