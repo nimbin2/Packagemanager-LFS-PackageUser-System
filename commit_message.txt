@@ -1,27 +1,12 @@
-1.14.563: snapshot restore, tagged messages, the guides as man pages
+lfs-pkgusr 1.14.591: one /etc/bashrc, one writer
 
-- lfs snapshot restore --run: takes the chroot's own mounts off by
-  itself, then refuses any mount still inside the tree. It used to check
-  only dev, proc, sys and run, not boot/efi, where `chroot enter` binds
-  the machine's ESP; with the rest unmounted, the restore would have
-  emptied the EFI partition. The clear now uses rm --one-file-system and
-  keeps an active swap file, which the kernel refuses to unlink. The
-  confirmation prompt names the snapshot. `chroot unmount` and the
-  restore share _chroot_unmount.
-- lfs, lfs-helper, packagemanager: on a terminal, a message starts with a
-  coloured ERROR, WARN or NOTE tag in place of its own !!, ! or #. The
-  text is plain, and an indented line that starts with a command is
-  green. packagemanager's info lines are no longer all blue. Piped output
-  is unchanged.
-- Makefile: README.md becomes lfs-pkgusr(7), with the overview and the
-  quick build. BUILD.md becomes lfs-pkgusr-build(7), step by step. Both
-  are converted by an awk program in the Makefile, and every tool's page
-  points to them.
-- README: the guide pages.
-- Tests: one new block; the snapshot test follows the new guard.
-  make check: 907 PASS, 0 FAIL.
-- HANDOFF: 1.14.563 note, log entry 62. NEXT-TASK: the tree restarts
-  from at_llvm, and the archive goes into its /root again.
+- lfs-helper install-profile writes the full /etc/bashrc (BLFS's page:
+  colours, prompt, bash-completion, user names after su), and replaces the
+  short one it wrote before when it is unedited.  The shell-env step runs
+  it instead of writing its own -- the full run left /etc/bashrc.new
+  beside the short one.
+- lfs-kernel boot-entry: the config's name printed once.
+- Tests: one new block; one older block follows.  937 / 0.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011fX6Wu4ytSyonAjwWr4mSA

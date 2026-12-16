@@ -1,4 +1,5 @@
 #!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.591)
 # shell-env.sh -- interactive shell environment: the system locale, coloured
 # ls, bash completion, and username completion for su (root step, idempotent).
 #
@@ -35,55 +36,16 @@ else
 fi
 
 # 2. /etc/bashrc -- colours, prompt, and the completion loader.
-#    Written only if absent: this is a file people edit.
-if [ -f /etc/bashrc ]; then
-    echo "# /etc/bashrc exists -- left alone (see /etc/bashrc.new)"
-    _dest=/etc/bashrc.new
+#    ONE WRITER (1.14.591): lfs-helper install-profile writes it, when there
+#    is none or it is the short one an earlier version wrote there.  This
+#    step wrote its own beside that one as /etc/bashrc.new -- "which bashrc
+#    shall i take?"  A /etc/bashrc that is neither is yours: left alone.
+if command -v lfs-helper >/dev/null 2>&1; then
+    lfs-helper install-profile
+    own_root /etc/bashrc
 else
-    _dest=/etc/bashrc
+    echo "# lfs-helper is not on PATH -- /etc/bashrc left as it is"
 fi
-cat > "$_dest" <<'BASHRC'
-# Begin /etc/bashrc
-# Based on the BLFS "Bash Shell Startup Files" page.
-
-# Coloured ls and grep.
-if [ -f /etc/dircolors ] ; then
-    eval "$(dircolors -b /etc/dircolors)"
-fi
-if [ -f "$HOME/.dircolors" ] ; then
-    eval "$(dircolors -b "$HOME/.dircolors")"
-fi
-alias ls='ls --color=auto'
-alias grep='grep --color=auto'
-
-# Prompt: red for root, green for everyone else.
-NORMAL="\[\e[0m\]"
-RED="\[\e[1;31m\]"
-GREEN="\[\e[1;32m\]"
-if [[ $EUID == 0 ]] ; then
-    PS1="$RED\u [ $NORMAL\w$RED ]# $NORMAL"
-else
-    PS1="$GREEN\u [ $NORMAL\w$GREEN ]\$ $NORMAL"
-fi
-unset RED GREEN NORMAL
-
-# bash-completion, if it is installed.  Loads every completion in
-# /usr/share/bash-completion/completions, including the package-user
-# accounts for `su`.
-if [ -r /usr/share/bash-completion/bash_completion ] ; then
-    . /usr/share/bash-completion/bash_completion
-fi
-
-# Complete USER NAMES after su and friends.  bash-completion supplies this
-# too, but these three cost nothing and work without it -- which matters on
-# a package-user system, where `su - p_<tab>` is a daily action.
-complete -A user su sudo passwd chage groups id
-
-# End /etc/bashrc
-BASHRC
-chmod 644 "$_dest"
-own_root "$_dest"
-echo "# wrote $_dest"
 
 # 3. make sure /etc/profile actually sources it, and profile.d
 if [ -f /etc/profile ] && ! grep -q '/etc/bashrc' /etc/profile 2>/dev/null; then

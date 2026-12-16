@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.547)
+# AI-modified: Claude Opus 5.5 (1.14.577)
 # app-users.sh -- create the application accounts the stacks declare.
 #
 # THE STACKS ARE THE ONE PLACE (1.14.501).  Every account is an `app` line
@@ -62,11 +62,12 @@ if [ "${1:-}" = --check ]; then
     [ -n "$_m" ] || _m="$($PM config --show main-user 2>/dev/null | tr -d ' ')"
     _mh="$(getent passwd "$_m" 2>/dev/null | cut -d: -f6)"
     [ -z "$_mh" ] || [ ! -d "$_mh/Shared" ] || [ -L "$_mh/Shared" ] || exit 1
-    # the one umpv socket (1.14.543): the session makes its directory, the
-    # login shells name it, mpv opens the socket to the group
-    grep -q 'UMPV_SOCKET_DIR' "$PROFILE_D/xdg-runtime-share.sh" 2>/dev/null || exit 1
-    grep -q '/umpv' "${APP_USERS_XRS:-/usr/bin/xdg-runtime-share}" || exit 1
-    [ -f "${APP_USERS_MPV_SCRIPT:-/etc/mpv/scripts/umpv-shared.lua}" ] || exit 1
+    # the one player (1.14.574, mpv-extended): the login shells say whose
+    # and who may push; umpv's script and socket directory are gone
+    grep -q 'MPVX_GROUP=' "$PROFILE_D/xdg-runtime-share.sh" 2>/dev/null || exit 1
+    ! grep -q 'UMPV_SOCKET_DIR' "$PROFILE_D/xdg-runtime-share.sh" 2>/dev/null || exit 1
+    _ms="${APP_USERS_MPV_SCRIPT:-/etc/mpv/scripts/umpv-shared.lua}"
+    [ ! -f "$_ms" ] || ! grep -qF "$MARKER" "$_ms" || exit 1
     exit 0
 fi
 
@@ -184,8 +185,9 @@ while IFS= read -r raw || [ -n "$raw" ]; do
     case "$lname" in *[!a-zA-Z0-9_.-]*) warn "$acct: launcher name '$lname' is not a plain name -- skipped"; continue ;; esac
     share="${share:-slim}"; dir="${dir:-yes}"; desktop="${desktop:-yes}"; launcher="${launcher:-yes}"
     # SHARE IS WHAT THE ACCOUNT MAY REACH OF YOUR SESSION (1.14.463):
-    #   display, audio, camera, umpv -- any of them, comma-separated
-    #   (umpv: may hand videos to the one shared player, 1.14.544)
+    #   display, audio, camera, player -- any of them, comma-separated
+    #   (player: may push links into your mpv-extended, 1.14.574; the
+    #    older name umpv means the same)
     #   slim = display        full = display,audio,camera       no = nothing
     # It used to be a level, and every shared account reached pipewire --
     # the microphone too -- whatever it said.
@@ -194,12 +196,15 @@ while IFS= read -r raw || [ -n "$raw" ]; do
         full) share=display,audio,camera ;;
         no|-|none) share="" ;;
     esac
-    _bad=""
+    _bad=""; _s=""
     for _w in ${share//,/ }; do
-        case "$_w" in display|audio|camera|umpv) ;; *) _bad="$_w" ;; esac
+        [ "$_w" = umpv ] && _w=player
+        _s="${_s:+$_s,}$_w"
+        case "$_w" in display|audio|camera|player) ;; *) _bad="$_w" ;; esac
     done
+    share="$_s"
     if [ -n "$_bad" ]; then
-        warn "$lname: share='$share' -- '$_bad' is not display, audio, camera or umpv (or slim, full, no) -- skipped"
+        warn "$lname: share='$share' -- '$_bad' is not display, audio, camera or player (or slim, full, no) -- skipped"
         continue
     fi
     # the account's settings: the union of its lines, any dir, all groups
@@ -647,10 +652,9 @@ if [ -z "$pfx" ]; then
     warn "no collector prefix -- the session group cannot be named"
 else
     XDG_GROUP="${pfx%_}_xdg-runtime"
-    MAIN_UID="$(id -u "$MAIN" 2>/dev/null)"
     SHARE_DISPLAY="${pfx%_}_share-display"
     SHARE_AUDIO="${pfx%_}_share-audio"
-    SHARE_UMPV="${pfx%_}_share-umpv"
+    SHARE_PLAYER="${pfx%_}_share-player"
     cat > /usr/bin/xdg-runtime-share <<SHARE
 #!/bin/bash
 $MARKER
@@ -663,23 +667,20 @@ $MARKER
 #   wayland-N              group $SHARE_DISPLAY, g+rw   (access: display)
 #   pipewire-0             group $SHARE_AUDIO,   g+rw   (access: audio)
 #   pulse/ + pulse/native  group $SHARE_AUDIO           (access: audio)
-#   umpv/                  group $SHARE_UMPV, 2770   (access: umpv)
-#                          the ONE player of you and those accounts
 # pipewire-0-manager (the control socket), the sway IPC socket and the
 # session bus are NOT shared.  An account gets what its line in
 # app-users.conf names (share = display,audio,camera).
-gx=$XDG_GROUP; gd=$SHARE_DISPLAY; ga=$SHARE_AUDIO; gu=$SHARE_UMPV
+gx=$XDG_GROUP; gd=$SHARE_DISPLAY; ga=$SHARE_AUDIO; gp=$SHARE_PLAYER
 d="\${XDG_RUNTIME_DIR:-}"
 if [ -z "\$d" ] || [ ! -d "\$d" ] || [ ! -O "\$d" ]; then
     echo "xdg-runtime-share: XDG_RUNTIME_DIR is not a directory of yours" >&2; exit 1
 fi
-for g in "\$gx" "\$gd" "\$ga" "\$gu"; do
+for g in "\$gx" "\$gd" "\$ga" "\$gp"; do
     if ! id -Gn | tr ' ' '\n' | grep -qx "\$g"; then
         echo "xdg-runtime-share: you are not in \$g yet -- log out and in again" >&2; exit 1
     fi
 done
 chgrp "\$gx" "\$d" && chmod 0710 "\$d" || exit 1
-mkdir -p "\$d/umpv" && [ -O "\$d/umpv" ] && chgrp "\$gu" "\$d/umpv" && chmod 2770 "\$d/umpv"
 # the sockets appear as the compositor and pipewire start: look for a while
 for _i in \$(seq 1 "\${1:-30}"); do
     for s in "\$d"/wayland-[0-9]*; do
@@ -707,67 +708,32 @@ $MARKER
 if [ "\$(id -un)" = "$MAIN" ] && [ -n "\${XDG_RUNTIME_DIR:-}" ] && [ -O "\$XDG_RUNTIME_DIR" ]; then
     chgrp $XDG_GROUP "\$XDG_RUNTIME_DIR" 2>/dev/null && chmod 0710 "\$XDG_RUNTIME_DIR" 2>/dev/null
 fi
-# ONE umpv FOR YOU AND THE ACCOUNTS THAT HAND VIDEOS TO IT (1.14.543/544):
-# umpv looks for its player in \$UMPV_SOCKET_DIR/.umpv first.  The directory
-# is $MAIN's, group $SHARE_UMPV, 2770 -- an account with share=umpv may make
-# the socket there, /etc/mpv/scripts/umpv-shared.lua opens it to the group
-# (mpv makes it 0600).  Whoever reaches it can command the player, so only
-# the accounts that name umpv are in the group; the others keep their own.
-if [ "\$(id -un)" = "$MAIN" ]; then
-    if [ -n "\${XDG_RUNTIME_DIR:-}" ] && [ -O "\$XDG_RUNTIME_DIR" ]; then
-        mkdir -p "\$XDG_RUNTIME_DIR/umpv" 2>/dev/null
-        [ -O "\$XDG_RUNTIME_DIR/umpv" ] && chgrp $SHARE_UMPV "\$XDG_RUNTIME_DIR/umpv" 2>/dev/null \
-            && chmod 2770 "\$XDG_RUNTIME_DIR/umpv" 2>/dev/null
-        export UMPV_SOCKET_DIR="\$XDG_RUNTIME_DIR/umpv"
-    fi
-elif [ -z "\${UMPV_SOCKET_DIR:-}" ] && id -Gn 2>/dev/null | tr ' ' '\n' | grep -qx $SHARE_UMPV; then
-    for _r in /run/user/$MAIN_UID /tmp/xdg-$MAIN /tmp/xdg-$MAIN_UID; do
-        [ -d "\$_r/umpv" ] && { export UMPV_SOCKET_DIR="\$_r/umpv"; break; }
-    done
-    unset _r
-fi
+# THE ONE PLAYER (1.14.574): mpv-extended, $MAIN's -- the session starts it
+# (exec mpv-extended -b).  An account with share=player is in $SHARE_PLAYER
+# and may push http(s) links into it; it cannot quit or show it.  Whose and
+# who, for the player and for every account that pushes:
+export MPVX_USER=$MAIN MPVX_SHARE=group MPVX_GROUP=$SHARE_PLAYER
 PROF
     chmod 644 "$PROFILE_D/xdg-runtime-share.sh"
     chown root:root "$PROFILE_D/xdg-runtime-share.sh" 2>/dev/null
-    # mpv makes its IPC socket 0600 -- only its maker could connect.  For
-    # the shared one, the player opens it to the directory's group itself.
+    # umpv's socket script (1.14.543-573) has no player to open any more
     MPV_SCRIPT="${APP_USERS_MPV_SCRIPT:-/etc/mpv/scripts/umpv-shared.lua}"
-    mkdir -p "$(dirname "$MPV_SCRIPT")"
-    cat > "$MPV_SCRIPT" <<'LUA'
--- written by stacks/app-users.sh -- safe to delete, regenerated
--- umpv-shared.lua -- THE ONE umpv SOCKET (1.14.543): you and the accounts
--- with share=umpv.
--- umpv starts mpv with --input-ipc-server=$UMPV_SOCKET_DIR/.umpv; mpv makes
--- that socket 0600, so only the account that started the player could add
--- to it.  This opens it to the directory's group (2770, <prefix>share-umpv:
--- the main user and the accounts that name umpv).  Any other IPC socket is
--- left as mpv made it.
-local utils = require 'mp.utils'
-local dir = os.getenv("UMPV_SOCKET_DIR") or ""
-local path = mp.get_property("input-ipc-server") or ""
-dir = dir:gsub("/+$", "")
-if dir == "" or path ~= dir .. "/.umpv" then return end
-local tries = 0
-local function open_up()
-    tries = tries + 1
-    if utils.file_info(path) then
-        mp.command_native({ name = "subprocess", args = { "chmod", "g+rw", path },
-                            playback_only = false, capture_stdout = true, capture_stderr = true })
-    elseif tries < 50 then
-        mp.add_timeout(0.1, open_up)        -- the socket is made as mpv starts
-    end
-end
-open_up()
-LUA
-    chmod 644 "$MPV_SCRIPT"
+    if [ -f "$MPV_SCRIPT" ] && grep -qF "$MARKER" "$MPV_SCRIPT"; then
+        rm -f "$MPV_SCRIPT" && note "removed $MPV_SCRIPT (umpv's; mpv-extended needs none)"
+    fi
     note "session group: $XDG_GROUP"
     note "   wrote /usr/bin/xdg-runtime-share and $PROFILE_D/xdg-runtime-share.sh"
-    note "   umpv: one player for the accounts with share=umpv ($SHARE_UMPV); $MPV_SCRIPT opens its socket to them"
+    note "   player: mpv-extended is $MAIN's; the accounts with share=player push links into it ($SHARE_PLAYER)"
     _mh="$(getent passwd "$MAIN" | cut -d: -f6)"
     if [ -f "$_mh/.config/sway/config" ] \
        && ! sway_runs_share "$_mh/.config/sway/config" "$_mh"; then
         note "   add to $_mh/.config/sway/config (not edited -- it is yours):"
         note "     exec xdg-runtime-share"
+    fi
+    if [ -f "$_mh/.config/sway/config" ] \
+       && ! grep -qE '^[^#]*exec[^#]*mpv-extended' "$_mh/.config/sway/config"; then
+        note "   and, so that pushes find your player (mpv-extended):"
+        note "     exec mpv-extended -b"
     fi
     note "   $MAIN must log in again once to be in $XDG_GROUP"
 fi
@@ -797,6 +763,15 @@ if [ ! -d "$(dirname "$PAM_SU")" ]; then
     note "        /etc/pam.d at all -- and read the book's Shadow page first:"
     note "        a wrong pam setup can lock you out of su and login.)"
     note "   $PAM_FILE is written and ready for when pam is there."
+elif [ ! -f "$PAM_SU" ] && [ -n "$ONLY" ]; then
+    # ONE ACCOUNT, BEFORE base.stack (1.14.577).  sway.stack's app lines
+    # run before cfg shadow-pam writes the book's $PAM_SU, so every one of
+    # them failed here -- 23 entries on one missing file that was not
+    # theirs to make.  The account is set up; the su line waits for
+    # `cfg app-users` (base.stack), which runs after shadow-pam and says so
+    # if the file is still missing.
+    note "$PAM_SU is not there yet (cfg shadow-pam writes it, base.stack);"
+    note "   cfg app-users adds the su line after it"
 elif [ ! -f "$PAM_SU" ]; then
     warn "$PAM_SU does not exist -- not creating it"
     note "   /etc/pam.d exists, so pam is here, but su has no pam file: that"

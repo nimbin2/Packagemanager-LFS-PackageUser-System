@@ -1,5 +1,5 @@
 # lfs-pkgusr -- install the package-user toolchain.
-# AI-modified: Claude Opus 5.5 (1.14.563)
+# AI-modified: Claude Opus 5.5 (1.14.566)
 #
 #   make install                    -> /usr
 #   make install PREFIX=/usr/local  -> /usr/local
@@ -51,6 +51,12 @@ MKDIR       ?= mkdir -p
 # A help that writes to stderr fails the install -- 1.14.561's ran two
 # commands out of backticks in its text.  (`info <tool>` shows the same
 # page: info falls back to man.)
+# EVERY "-" IS "\-" (1.14.564): groff prints a bare "-" as a typographic
+# hyphen (U+2010), so `man lfs-pkgusr` copied from SEE ALSO, or an option
+# copied from a page, did not work.  One filter for every page made here;
+# the "\-" already written (NAME's separator) stays one.
+MANESC = sed -e 's/-/\\-/g' -e 's/\\\\-/\\-/g'
+
 define MKMAN
 t="$$1"; v="$$2"; out="$$3"; \
 err="$$(NO_COLOR=1 ./$$t --help 2>&1 >/dev/null </dev/null)"; \
@@ -66,7 +72,7 @@ desc="$$(printf '%s\n' "$$help" | awk '!f && /^[^ ].* -- / {sub(/^[^ ].* -- /, "
   { for o in $(TOOLS); do [ "$$o" = "$$t" ] || printf '%s(1)\n' "$$o"; done; \
     printf 'lfs-pkgusr(7)\nlfs-pkgusr-build(7)\n'; } | paste -sd, - | sed 's/,/, /g'; \
   printf '.PP\nHow to build a system: lfs-pkgusr(7) for the overview and the quick way,\nlfs-pkgusr-build(7) step by step.\n'; \
-} > "$$out"
+} | $(MANESC) > "$$out"
 endef
 
 # THE GUIDES AS PAGES (1.14.563): "a clear info about how to create a
@@ -119,7 +125,7 @@ src="$$1"; name="$$2"; what="$$3"; v="$$4"; out="$$5"; \
   printf '.SH NAME\n%s \\- %s\n.SH DESCRIPTION\n' "$$name" "$$what"; \
   awk "$$MD2MAN" "$$src"; \
   printf '.SH SEE ALSO\n'; printf '%s(1)\n' $(TOOLS) | paste -sd, - | sed 's/,/, /g'; \
-} > "$$out"
+} | $(MANESC) > "$$out"
 endef
 
 all: help
@@ -249,11 +255,16 @@ install:
 	@# nobody merged.  The shipped file with your values put back (lists
 	@# included, your extra keys appended) replaces it; the old one is .bak.
 	@# Only a file holding more than assignments still gets a .new.
+	@# The shipped copy is recorded in .shipped/ (1.14.565): a value still
+	@# exactly as we shipped it is our default, not yours, and follows the
+	@# next release -- JOBS=-j14 had stayed "yours" for good.
 	@if [ -f kernel.conf ]; then \
+	    $(MKDIR) "$(DESTDIR)/etc/pkgusr/.shipped"; \
 	    d="$(DESTDIR)/etc/pkgusr/kernel.conf"; t="$$d.merge.$$$$"; \
+	    r="$(DESTDIR)/etc/pkgusr/.shipped/kernel.conf"; p=""; [ -f "$$r" ] && p="$$r"; \
 	    if [ ! -e "$$d" ] || cmp -s kernel.conf "$$d"; then \
-	        $(INSTALL) -m 644 kernel.conf "$$d" && echo "    kernel.conf"; \
-	    elif bash ./lfs-kernel merge-conf kernel.conf "$$d" > "$$t" 2>/dev/null \
+	        $(INSTALL) -m 644 kernel.conf "$$d" && cp -f kernel.conf "$$r" && echo "    kernel.conf"; \
+	    elif bash ./lfs-kernel merge-conf kernel.conf "$$d" $${p:+"$$p"} > "$$t" 2>/dev/null \
 	         && bash -n "$$t"; then \
 	        if cmp -s "$$t" "$$d"; then \
 	            echo "    kernel.conf (yours; nothing new shipped)"; \
@@ -261,7 +272,7 @@ install:
 	            cp -f "$$d" "$$d.bak" && $(INSTALL) -m 644 "$$t" "$$d" \
 	            && echo "    kernel.conf (merged: your values kept, the rest updated; old one is kernel.conf.bak)"; \
 	        fi; \
-	        rm -f "$$t" "$$d.new"; \
+	        cp -f kernel.conf "$$r"; rm -f "$$t" "$$d.new"; \
 	    else \
 	        rm -f "$$t"; \
 	        $(INSTALL) -m 644 kernel.conf "$$d.new" \

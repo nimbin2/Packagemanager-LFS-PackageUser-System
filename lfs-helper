@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.563)
+# AI-modified: Claude Opus 5.5 (1.14.591)
 
 # --------------------------------------------------------------------------- #
 # Read ourselves ONCE, before doing anything.
@@ -50,7 +50,7 @@ set -u
 # Bump on every change that alters behaviour.  `lfs-helper --version` makes it
 # possible to tell at a glance whether the copy inside the chroot is the one
 # that was just fixed -- guessing at that has wasted a lot of time.
-LFS_HELPER_VERSION="1.14.563"
+LFS_HELPER_VERSION="1.14.591"
 
 # A fingerprint of this file's own contents.  A hand-maintained version number
 # goes stale the moment someone forgets to bump it -- and the reason for
@@ -2246,6 +2246,111 @@ user_in_group() {
     return 1
 }
 
+# ONE SPELLING OF A DIRECTORY (1.14.569).  An export held
+#     //usr/share/icons/hicolor/128x128/mimetypes
+#     /usr/share/gdb/auto-load/.//usr/lib
+#     /lib/services   beside   /usr/lib/services
+# -- written as a build passed them ("$(DESTDIR)/usr" with DESTDIR=/), and
+# compared as text, so none of them ever matched the directory they named.
+# The tree's own answer decides: realpath -m inside it (/lib is a link to
+# usr/lib, /etc/init.d to rc.d/init.d, /opt/rustc to rustc-<version>).
+_canon_dirs() {   # paths on stdin -> canonical paths, one per line, same order
+    local r="${SNAP_ROOT%/}" in out
+    in="$(cat)"
+    [ -n "$in" ] || return 0
+    # one realpath for all of them; a count that does not match (an empty
+    # line, a failure) falls back to tidying the text
+    out="$(printf '%s\n' "$in" | sed "s|^|$r|" | xargs -r -d '\n' realpath -m -- 2>/dev/null)"
+    if [ -n "$out" ] && [ "$(printf '%s\n' "$out" | wc -l)" = "$(printf '%s\n' "$in" | wc -l)" ]; then
+        if [ -n "$r" ]; then
+            printf '%s\n' "$out" | awk -v r="$r" 'index($0, r) == 1 { $0 = substr($0, length(r) + 1); if ($0 == "") $0 = "/" } { print }'
+        else
+            printf '%s\n' "$out"
+        fi
+    else
+        printf '%s\n' "$in" | sed -E 's#/+#/#g; :a; s#/\./#/#g; ta; s#/\.$##; s#(.)/$#\1#'
+    fi
+}
+
+# A DECISION ALREADY MADE, FOR THIS DIRECTORY OR ONE ABOVE IT (1.14.569).
+#
+# A directory takes the collector group its parent was given -- but only
+# once the parent had been shared on disk.  In a fresh build a package
+# reached /usr/share/lua/5.1 or /usr/share/fonts/dejavu first, the parent's
+# decision sat unused in the imported file, and the build asked again.  The
+# nearest decided directory answers, exactly as a shared parent on disk does.
+# <file> is the copied-in export (dir|<path>|<group>) or the map (<path>|<group>).
+_collector_decided() {   # <dir> <file> -> group
+    local dir="$1" f="$2" want lines canon a g
+    [ -f "$f" ] || return 1
+    lines="$(awk -F'|' '$1 == "dir" && NF >= 3 { print $2 "|" $3; next }
+                        $1 ~ /^\// && NF == 2  { print $1 "|" $2 }' "$f" 2>/dev/null)"
+    [ -n "$lines" ] || return 1
+    want="$(printf '%s\n' "$dir" | _canon_dirs)"
+    canon="$(printf '%s\n' "$lines" | cut -d'|' -f1 | _canon_dirs)"
+    lines="$(paste -d'|' <(printf '%s\n' "$canon") <(printf '%s\n' "$lines" | cut -d'|' -f2-))"
+    a="$want"
+    while [ -n "$a" ]; do
+        g="$(printf '%s\n' "$lines" | awk -F'|' -v d="$a" '$1 == d && $2 != "" { print $2; exit }')"
+        if [ -n "$g" ]; then
+            [ "$a" = "$want" ] || say "# $dir is inside $a, decided as $g -- using that group" >&2
+            echo "$g"; return 0
+        fi
+        [ "$a" = / ] && break
+        a="$(dirname "$a")"
+        [ "$a" = / ] && break
+    done
+    _collector_decided_newer "$want" "$lines"
+}
+
+# A NEWER VERSION OF A DECIDED DIRECTORY (1.14.586).  "paths with a version
+# in them (perl5/5.44, python3.14, xsl-stylesheets-nons-1.79.2) only match
+# while those versions are installed ... can we somehow properly handle it,
+# so we also apply it if its a newer version and the package requests it."
+# A path component with a version (5.44, python3.14, rustc-1.93.1) matches
+# the same component with a NEWER version: /usr/lib/perl5/5.46/site_perl
+# takes /usr/lib/perl5/5.44/site_perl's group.  Not when both versioned
+# directories are on disk and belong to different accounts -- gtk-3.0 is
+# p_gtk3's and gtk-4.0 p_gtk4's: two trees, not one tree updated.
+_collector_decided_newer() {   # <canonical dir> <path|group lines>
+    local want="$1" lines="$2" a old g oc nc oo no
+    a="$want"
+    while [ -n "$a" ] && [ "$a" != / ]; do
+        while IFS='|' read -r old g oc nc; do
+            [ -n "$g" ] || continue
+            # newer only: the old version sorts first
+            [ "$(printf '%s\n%s\n' "$oc" "$nc" | sort -V | head -n1)" = "$oc" ] || continue
+            oo="$(stat -c %U "${SNAP_ROOT%/}$oc" 2>/dev/null)"
+            no="$(stat -c %U "${SNAP_ROOT%/}$nc" 2>/dev/null)"
+            [ -n "$oo" ] && [ -n "$no" ] && [ "$oo" != "$no" ] && continue
+            say "# $1: $old was decided as $g -- a newer version of it, using that group" >&2
+            echo "$g"
+            return 0
+        done < <(printf '%s\n' "$lines" | awk -F'|' -v w="$a" '
+            function norm(p,   n, i, c, x, out) {
+                n = split(p, c, "/"); out = ""
+                for (i = 2; i <= n; i++) {
+                    x = c[i]
+                    if (match(x, /[0-9]+\.[0-9]+/)) x = substr(x, 1, RSTART - 1) "*"
+                    out = out "/" x
+                }
+                return out == "" ? "/" : out
+            }
+            BEGIN { nw = norm(w); m = split(w, wc, "/") }
+            $1 != w && $2 != "" && norm($1) == nw {
+                # the first component where they differ: the versioned one
+                split($1, oc, "/"); po = ""; pn = ""
+                for (i = 2; i <= m; i++) {
+                    po = po "/" oc[i]; pn = pn "/" wc[i]
+                    if (oc[i] != wc[i]) break
+                }
+                print $1 "|" $2 "|" po "|" pn
+            }')
+        a="$(dirname "$a")"
+    done
+    return 1
+}
+
 choose_collector_group() {
     local dir="$1" owner="$2" user="$3"
     local by_owner by_dir
@@ -2306,25 +2411,11 @@ choose_collector_group() {
     # An export copied into the tree is a decision already made, even if
     # `import-groups` has not been run.  Consulting it here means the build
     # never stops to ask a question whose answer is sitting in the tree.
-    if [ -f "$STATE_GROUPS/collector-groups.import" ]; then
-        local _pre
-        _pre="$(awk -F'|' -v d="$dir" \
-                    '$1 == "dir" && $2 == d { print $3; exit }' \
-                    "$STATE_GROUPS/collector-groups.import" 2>/dev/null)"
-        if [ -n "$_pre" ]; then
-            echo "$_pre"
-            return 0
-        fi
-    fi
-
-    if [ -f "$COLLECTOR_MAP" ]; then
-        local mapped
-        mapped="$(awk -F'|' -v d="${dir#${SNAP_ROOT%/}}" \
-                      '$1 == d { print $2; exit }' "$COLLECTOR_MAP" 2>/dev/null)"
-        if [ -n "$mapped" ]; then
-            echo "$mapped"; return 0
-        fi
-    fi
+    local _pre
+    for _pre in "$STATE_GROUPS/collector-groups.import" "$COLLECTOR_MAP"; do
+        _pre="$(_collector_decided "${dir#${SNAP_ROOT%/}}" "$_pre")" && [ -n "$_pre" ] \
+            && { echo "$_pre"; return 0; }
+    done
 
     # Ask on /dev/tty, not stdin: this runs inside a `while ... done <<< list`
     # loop, so stdin is the directory list and a plain `read` would silently
@@ -2634,7 +2725,8 @@ grant_dir_access() {
     mkdir -p "$(dirname "$GRANTED")"
     grep -qxF "$grp|$user|$owner" "$GRANTED" 2>/dev/null \
         || echo "$grp|$user|$owner" >> "$GRANTED"
-    local rel="${dir#${SNAP_ROOT%/}}"
+    local rel
+    rel="$(printf '%s\n' "${dir#${SNAP_ROOT%/}}" | _canon_dirs)"
     grep -qxF "$rel|$grp" "$COLLECTOR_MAP" 2>/dev/null \
         || echo "$rel|$grp" >> "$COLLECTOR_MAP"
 }
@@ -3605,8 +3697,28 @@ share_new_dir_with_tree_owner() {
             soft "$dir is group $grp but not group-writable -- the grant will not take" \
                 -- real_chmod g+rwx "$dir"
             add_to_group "$user" "$grp" >/dev/null 2>&1 || true
+            _record_collector_dir "$dir" "$grp"
             return 0 ;;
     esac
+
+    # DECIDED ALREADY, IN THE IMPORTED FILE OR THE MAP (1.14.574).  This
+    # path asked for /usr/share/icons/handhelds and /etc/fonts/conf.avail
+    # although the copied-in export named both: only choose_collector_group
+    # read it, and a directory the build CREATES comes through here.
+    local _pre
+    for _pre in "$STATE_GROUPS/collector-groups.import" "$COLLECTOR_MAP"; do
+        _pre="$(_collector_decided "${dir#${SNAP_ROOT%/}}" "$_pre")" && [ -n "$_pre" ] || continue
+        grp="$(sanitise_group_name "$_pre")"
+        ok "# $dir -> group $grp (decided before)"
+        group_exists "$grp" || create_collector_group "$grp" || return 1
+        soft "could not give $dir to group $grp" -- real_chgrp "$grp" "$dir"
+        soft "$dir is group $grp but not group-writable -- the grant will not take" \
+            -- real_chmod g+rwx "$dir"
+        add_to_group "$powner" "$grp" >/dev/null 2>&1 || true
+        add_to_group "$user"   "$grp" >/dev/null 2>&1 || true
+        _record_collector_dir "$dir" "$grp"
+        return 0
+    done
 
     if [ -r /dev/tty ] && [ -w /dev/tty ]; then
         warn "WAITING FOR AN ANSWER: which collector group should own ${C_B}$dir${C_OFF}?"
@@ -3641,7 +3753,20 @@ share_new_dir_with_tree_owner() {
         -- real_chmod g+rwx "$dir"
     add_to_group "$powner" "$grp" >/dev/null 2>&1 || true
     add_to_group "$user"   "$grp" >/dev/null 2>&1 || true
+    _record_collector_dir "$dir" "$grp"
     ok "# $dir -> group $grp (owner $user, + $powner)"
+}
+
+# THE ANSWER GOES INTO THE MAP (1.14.574).  A directory shared through this
+# path was never written down, so `export-groups` left it out and the next
+# system asked again ("i got asked for groups again, so i think my old file
+# was not covering everything").
+_record_collector_dir() {   # <dir> <group>
+    local rel
+    rel="$(printf '%s\n' "${1#${SNAP_ROOT%/}}" | _canon_dirs)"
+    [ -n "$rel" ] && [ -n "$2" ] || return 0
+    mkdir -p "$(dirname "$COLLECTOR_MAP")" 2>/dev/null
+    grep -qxF "$rel|$2" "$COLLECTOR_MAP" 2>/dev/null || echo "$rel|$2" >> "$COLLECTOR_MAP"
 }
 
 # Ask before changing the system.  Creating a directory the book never
@@ -4391,34 +4516,52 @@ _dedupe_collector_export() {
     awk '!seen[$0]++'
 }
 
+# THE SYSTEM AS IT IS (1.14.585).  "is it possible that export-groups is
+# hallucinating groups? ... the export groups should export the groups of
+# the actual system."  It was: every line of the decision map went out
+# too, and the map keeps every line ever IMPORTED -- /usr/include/GLES
+# under nimgnu_gles while the directory is p_libglvnd's own, seven
+# nimgnu_libav* groups no /etc/group has.  Each export carried them on to
+# the next system.  Now: a directory goes out when it carries a collector
+# group on disk; a group when /etc/group has it.  Never a package's home
+# (a leftover account named after a group had one), nor a directory a
+# service account owns (fcron's spool is fcron's, not a shared one).
 cmd_export_groups() {
+    if [ "${1:-}" = --stale ]; then
+        shift
+        _export_groups_stale "$@"
+        return
+    fi
     local out="${1:-$STATE_GROUPS/collector-groups.export}"
+    local tmp left
+    tmp="$(mktemp)" || return 1
     : > "$out"
     {
         echo "# lfs collector groups -- import with: lfs-helper import-groups <file>"
         echo "# prefix|$COLLECTOR_PREFIX"
-        # The directories that actually carry a collector group right now.
-        # The recorded map only holds the tree TOPS we were asked about; the
-        # filesystem is the authority on what really ended up in each group.
-        local r="${SNAP_ROOT%/}"
+        local r="${SNAP_ROOT%/}" h prune=()
+        while IFS= read -r h; do
+            [ -n "$h" ] && prune+=(-not -path "${r}${h#"$r"}/*")
+        done < <(pkgusr_roots)
         find "${r:-/}" -xdev -type d \
              -not -path "${r}/proc/*" -not -path "${r}/sys/*" \
              -not -path "${r}/dev/*"  -not -path "${r}/run/*" \
              -not -path "${r}/tmp/*"  -not -path "${r}/sources/*" \
-             -not -path "${r}/build/*" \
-             -printf '%g|%p\n' 2>/dev/null \
-          | awk -F'|' -v p="${COLLECTOR_PREFIX}_" -v r="$r" '
+             -not -path "${r}/build/*" ${prune[@]+"${prune[@]}"} \
+             -printf '%g|%u|%p\n' 2>/dev/null \
+          | awk -F'|' -v p="${COLLECTOR_PREFIX}_" -v r="$r" -v pk="$PKGUSR_PREFIX" -v left="$tmp" '
                 index($1, p) == 1 {
-                    d = $2
+                    d = $3
                     if (r != "" && index(d, r) == 1) d = substr(d, length(r) + 1)
+                    # root, a package or a config account owns a shared one
+                    if ($2 != "root" && !(pk != "" && index($2, pk) == 1) && $2 !~ /^cfg_/) {
+                        print d " (" $2 "'"'"'s own, group " $1 ")" >> left
+                        next
+                    }
                     print "dir|" d "|" $1
                 }'
-        # plus anything decided but not yet applied
-        if [ -f "$COLLECTOR_MAP" ]; then
-            sed 's/^/dir|/' "$COLLECTOR_MAP"
-        fi
         # group membership, so the same packages end up in the same groups
-        local line grp members
+        local grp members
         while IFS=: read -r grp _x _gid members; do
             case "$grp" in
                 "${COLLECTOR_PREFIX}_"*) echo "group|$grp|$members" ;;
@@ -4427,13 +4570,118 @@ cmd_export_groups() {
     } | _dedupe_collector_export >> "$out"
     ok "exported $(grep -c '^dir|' "$out" 2>/dev/null || echo 0) directory mapping(s)"
     say "  and $(grep -c '^group|' "$out" 2>/dev/null || echo 0) group(s) to $out"
+    if [ -s "$tmp" ]; then
+        say "  left out -- a service account's directory is not a shared one:"
+        sed 's/^/      /' "$tmp"
+    fi
+    left="$(_map_not_on_disk | wc -l)"
+    [ "$left" = 0 ] || say "  left out: $left decision(s) in the map this system does not carry  (lfs-helper export-groups --stale)"
+    rm -f "$tmp"
     say ""
     say "  Copy that file to the next system and run:"
     say "      lfs-helper import-groups $out"
 }
 
+# `export-groups --stale [--run]`: the map's decisions this system does not
+# carry; --run drops them from the map (a copy stays: collector-map.bak).
+# They still steer a directory the build creates later ("decided before"),
+# which is right for a decision of yours and wrong for one carried in.
+_export_groups_stale() {
+    local run=0 n
+    [ "${1:-}" = --run ] && run=1
+    n="$(_map_not_on_disk | wc -l)"
+    if [ "$n" = 0 ]; then ok "the map holds nothing this system does not carry"; return 0; fi
+    say "decisions in $COLLECTOR_MAP this system does not carry ($n):"
+    _map_not_on_disk | sed 's/^/    /; s/|/  ->  /'
+    if [ "$run" = 1 ]; then
+        need_root
+        local keep
+        keep="$(mktemp)" || return 1
+        cp -p "$COLLECTOR_MAP" "$COLLECTOR_MAP.bak"
+        grep -vxF -f <(_map_not_on_disk) "$COLLECTOR_MAP" > "$keep" || true
+        cat "$keep" > "$COLLECTOR_MAP"; rm -f "$keep"
+        ok "dropped $n -- the old map: $COLLECTOR_MAP.bak"
+    else
+        say "  drop them:  lfs-helper export-groups --stale --run"
+    fi
+}
+
+# Map lines (dir|group) whose directory is not in that group on disk: a
+# decision imported from an older system, or never needed here.
+_map_not_on_disk() {
+    [ -s "$COLLECTOR_MAP" ] || return 0
+    local d g r="${SNAP_ROOT%/}"
+    while IFS='|' read -r d g; do
+        case "$d" in ''|'#'*) continue ;; esac
+        [ "$(stat -c %G "$r$d" 2>/dev/null)" = "$g" ] || printf '%s|%s\n' "$d" "$g"
+    done < "$COLLECTOR_MAP"
+}
+
+# IS THE FILE WHAT IT SAYS (1.14.569).  "provide a test command to see if
+# my file is valid": an export had 13 icon directories under both
+# nimgnu_vim and nimgnu_icons, /usr/share/icons itself under nimgnu_vim
+# (which made every line below it moot), a typo'd group nimnu_gdb, and
+# paths no lookup could match.  Errors: a line that is not dir|/path|group
+# or group|name|members, a group without the prefix, one directory under
+# two groups, a directory whose group differs from the directory above it
+# (the one above decides once it is shared).  Warnings: // or /./ in a
+# path (works, reads badly), a directory listed twice -- also through a
+# link: /lib/services is /usr/lib/services.
+_check_collector_file() {   # <file> -> problems on stdout; 1 when any error
+    local f="$1" pfx dirs canon
+    pfx="$(sed -n 's/^#[[:space:]]*prefix|//p' "$f" | head -n1)"
+    pfx="${pfx:-$COLLECTOR_PREFIX}"
+    dirs="$(awk -F'|' '$1 == "dir" { print $2 }' "$f")"
+    canon="$(printf '%s\n' "$dirs" | _canon_dirs)"
+    awk -F'|' -v pfx="${pfx}_" -v canonf=<(printf '%s\n' "$canon") '
+        BEGIN { n = 0; while ((getline c < canonf) > 0) can[++n] = c; k = 0; errs = 0 }
+        function err(m)  { print "ERROR " m; errs++ }
+        function wrn(m)  { print "WARN  " m }
+        /^[[:space:]]*(#|$)/ { next }
+        $1 == "dir" {
+            c = can[++k]
+            if (NF != 3 || $2 !~ /^\// || $3 == "") { err("line " NR ": not dir|/path|group: " $0); next }
+            if (index($3, pfx) != 1) err("line " NR ": group " $3 " is not " pfx "...: " $2)
+            t = $2; gsub(/\/+/, "/", t); while (sub(/\/\.\//, "/", t)) ; sub(/\/\.$/, "", t)
+            if (t != "/") sub(/\/$/, "", t)
+            if (t != $2) wrn("line " NR ": " $2 " -- write it as " t)
+            if (c in grp && grp[c] != $3)
+                err(c " is under " grp[c] " (line " at[c] ") and " $3 " (line " NR ")")
+            else if (c in grp) wrn("line " NR ": " $2 (c != $2 ? " = " c : "") " is already on line " at[c])
+            else { grp[c] = $3; at[c] = NR; order[++m] = c }
+            used[$3] = 1
+            next
+        }
+        $1 == "group" {
+            if (NF != 3 || $2 == "") { err("line " NR ": not group|name|members: " $0); next }
+            if (index($2, pfx) != 1) err("line " NR ": group " $2 " is not " pfx "...")
+            if ($2 in decl) wrn("line " NR ": group " $2 " again (line " decl[$2] ") -- the members add up")
+            else decl[$2] = NR
+            next
+        }
+        { err("line " NR ": unknown kind " $1 ": " $0) }
+        END {
+            for (i = 1; i <= m; i++) {
+                d = order[i]; a = d
+                while (1) {
+                    sub(/\/[^\/]*$/, "", a)
+                    if (a == "") break
+                    if (a in grp) {
+                        if (grp[a] != grp[d])
+                            err(d " is " grp[d] " (line " at[d] "), but " a " above it is " grp[a] \
+                                " (line " at[a] ") -- once " a " is shared, its group decides")
+                        break
+                    }
+                }
+            }
+            nl = ""
+            for (g in used) if (!(g in decl)) nl = nl " " g
+            if (nl != "") print "NOTE  no group line (created when first needed):" nl
+            exit errs ? 1 : 0
+        }' "$f"
+}
+
 cmd_import_groups() {
-    need_root
     # Parse the arguments ONCE, in one place.  This used to set run=1, then
     # declare `local run=0` below it (wiping the flag), then reassign $in to
     # the export path -- so `import-groups --run` read the wrong file and
@@ -4455,8 +4703,25 @@ cmd_import_groups() {
             in="$STATE_GROUPS/collector-groups.export"
         fi
     fi
+    # the check is a read: anyone may run it; applying needs root
+    [ "$run" = 1 ] && need_root
     [ -f "$in" ] || die "no such file: $in"
     say "reading $in"
+    local _chk _bad=0
+    _chk="$(_check_collector_file "$in")" || _bad=1
+    if [ -n "$_chk" ]; then
+        printf '%s\n' "$_chk" | while IFS= read -r a; do
+            case "$a" in
+                "ERROR "*) fail "  ${a#ERROR }" ;;
+                "WARN  "*) warn "  ${a#WARN  }" ;;
+                *)         say "  ${a#NOTE  }" ;;
+            esac
+        done
+    fi
+    if [ "$_bad" = 1 ]; then
+        fail "$in has errors -- fix them, then check again:  lfs-helper import-groups $in"
+        return 1
+    fi
 
     local ndir=0 ngrp=0 kind a b
     while IFS='|' read -r kind a b; do
@@ -4559,6 +4824,13 @@ _setid_state() {   # -> "<mode> <owner>:<group>"
 
 _setid_apply() {   # <mode> <group> <path>   (root; reads the result back)
     local mode="$1" grp="$2" f="$3" got=""
+    # "-" KEEPS THE MODE THE FILE HAS (1.14.577) -- read before chown, which
+    # clears the setid bits.  chmod took "-" as an empty symbolic mode, and
+    # the read-back compared against "-": "still reads '755 root:p_fcron',
+    # not '- root:p_fcron'" for fcrondyn and fcronsighup.
+    if [ "$mode" = "-" ] || [ -z "$mode" ]; then
+        mode="$(stat -c %a "$f" 2>/dev/null)" || { warn "   cannot read the mode of $f"; return 1; }
+    fi
     chown "root:$grp" "$f" || { warn "   chown root:$grp $f failed"; return 1; }
     chmod "$mode" "$f"     || { warn "   chmod $mode $f failed"; return 1; }
     # CONFIRM YOUR OWN EFFECTS: chmod returns 0 on a nosuid mount too, and
@@ -4653,6 +4925,8 @@ cmd_setid() {
             grp="$(stat -c '%G' "$f" 2>/dev/null)"
             [ -n "$grp" ] || grp=root
         fi
+        # `-` in the mode column: keep it -- only the owner is policy
+        [ "$mode" = "-" ] && mode="$(stat -c %a "$f" 2>/dev/null)"
         [ "$got" = "${mode#0} root:$grp" ] && continue
         known=$((known+1))
         say "  $f"
@@ -6360,6 +6634,11 @@ script_write_targets() {
                     for (j = k + 1; j <= n; j++) if (w[j] !~ /^-/) emit(w[j])
                     continue
                 }
+                # blfs writes a configuration heredoc this way (1.14.583)
+                if (cmd == "pkgusr_config_write") {
+                    if (k + 1 <= n) emit(w[k+1])
+                    continue
+                }
                 if (cmd == "sed") {
                     inplace = 0; havescript = 0
                     for (j = k + 1; j <= n; j++) {
@@ -6714,6 +6993,138 @@ report_setid_requests() {
     # clears a line, once it has applied it and read the result back.
 }
 
+# A BUILD THAT OUTLIVES ITS RUN (1.14.568).
+#
+# `su -c` starts the build in a session of its own, with no terminal.  Ctrl+C
+# reaches the tools and su, and su kills only the shell ("Session terminated,
+# killing shell... ...killed."): make, ninja and the compilers went on in the
+# background.  The next run then built beside them -- LibreOffice's
+# workdir/UIConfig/cui.ilst began with 120 NUL bytes (two writers, one file:
+# "Cannot parse line ... cui.ilst:1"), and llvm's files, installed by the
+# orphan while rust's step ran, were "touched by" rust and became p_rust's.
+#
+# One build runs at a time, so a build account's process that has no
+# terminal and lives in this root is a leftover: stopped before every build,
+# and the account's own after its build.  With a terminal it is a person's
+# shell (`su - p_gcc` to look around), and another root is the host or a
+# tree -- neither is touched.
+_build_leftovers() {   # [<account>] -> pids
+    local me uids p st rest u
+    me="$(stat -c %d:%i / 2>/dev/null)" || return 0
+    if [ -n "${1:-}" ]; then
+        uids=" $(id -u "$1" 2>/dev/null) "
+    else
+        uids=" $(awk -F: -v a="${PKGUSR_PREFIX:-}" -v b="${CFGUSR_PREFIX:-}" \
+                 '(a != "" && index($1, a) == 1) || (b != "" && index($1, b) == 1) {printf "%s ", $3}' \
+                 /etc/passwd 2>/dev/null) "
+    fi
+    case "$uids" in *[0-9]*) ;; *) return 0 ;; esac
+    for p in $(find /proc -maxdepth 1 -name '[0-9]*' 2>/dev/null); do
+        u="$(stat -c %u "$p" 2>/dev/null)" || continue
+        [ "$u" != 0 ] || continue
+        case "$uids" in *" $u "*) ;; *) continue ;; esac
+        st="$(cat "$p/stat" 2>/dev/null)" || continue
+        rest="${st##*) }"
+        # state ppid pgrp session tty_nr: a terminal means a person
+        set -- $rest
+        [ "${1:-Z}" != Z ] || continue          # dead, only not yet reaped
+        [ "${5:-1}" = 0 ] || continue
+        [ "$(stat -L -c %d:%i "$p/root" 2>/dev/null)" = "$me" ] || continue
+        printf '%s\n' "${p#/proc/}"
+    done
+}
+
+_stop_build_leftovers() {   # [<account>] <why>
+    local acct="${1:-}" why="${2:-}" pids names n=0
+    [ "$acct" != root ] || return 0
+    pids="$(_build_leftovers "$acct" | tr '\n' ' ')"
+    [ -n "${pids// /}" ] || return 0
+    names="$(for p in $pids; do cat "/proc/$p/comm" 2>/dev/null; done | sort | uniq -c \
+             | sort -rn | head -5 | awk '{printf "%s%s", (NR > 1 ? ", " : ""), $2}')"
+    for p in $pids; do n=$((n + 1)); done
+    warn "${acct:-build accounts}: $n process(es) still running $why ($names) -- stopping them"
+    kill -TERM $pids 2>/dev/null
+    for p in 1 2 3 4 5 6; do
+        pids="$(_build_leftovers "$acct" | tr '\n' ' ')"
+        [ -n "${pids// /}" ] || return 0
+        sleep 0.5
+    done
+    kill -KILL $pids 2>/dev/null
+    return 0
+}
+
+# WHAT A BUILD LEAVES IN /tmp GOES WITH IT (1.14.584).  "the tmp dir is
+# trashed!!!": 300 entries -- /tmp/xdg-p_<name> for every package user
+# (a login shell's profile makes one), and what test suites left behind.
+# A package or config account owns nothing in /tmp once its build is over:
+# its processes were stopped just before.  Never anyone else's.
+_sweep_build_tmp() {   # <account>
+    local acct="$1" d e n=0
+    case "$acct" in
+        "$PKGUSR_PREFIX"?*|cfg_?*) ;;
+        *) return 0 ;;
+    esac
+    [ "$acct" != "$PKGUSR_PREFIX" ] || return 0
+    user_exists "$acct" || return 0
+    for d in ${LFS_SWEEP_TMP_DIRS:-/tmp /var/tmp}; do
+        [ -d "$d" ] || continue
+        while IFS= read -r -d '' e; do
+            rm -rf -- "$e" 2>/dev/null && n=$((n + 1))
+        done < <(find "$d" -mindepth 1 -maxdepth 1 -user "$acct" -print0 2>/dev/null)
+    done
+    [ "$n" = 0 ] || say "# /tmp: removed $n thing(s) $acct left there"
+    return 0
+}
+
+# THE MESS ALREADY THERE (1.14.584): what package and config accounts left
+# in /tmp and /var/tmp before builds swept up after themselves, and the
+# install scripts packagemanager staged in /tmp/packagemanager (a cache: it
+# writes them again when it needs them; since 1.14.584 an installed one is
+# removed).  An account with a build running now is left alone, and so is a
+# staged script younger than an hour.  Without --run: what it would remove.
+cmd_clean_tmp() {
+    local run=0 d e acct tot=0 busy=0 st=0
+    [ "${1:-}" = --run ] && run=1
+    declare -A per=() isbusy=()
+    for d in ${LFS_SWEEP_TMP_DIRS:-/tmp /var/tmp}; do
+        [ -d "$d" ] || continue
+        while IFS= read -r -d '' e; do
+            acct="$(stat -c %U "$e" 2>/dev/null)" || continue
+            case "$acct" in "$PKGUSR_PREFIX"?*|cfg_?*) ;; *) continue ;; esac
+            if [ -z "${isbusy[$acct]:-}" ]; then
+                if [ -n "$(_build_leftovers "$acct" 2>/dev/null)" ]; then isbusy[$acct]=1
+                else isbusy[$acct]=0; fi
+            fi
+            if [ "${isbusy[$acct]}" = 1 ]; then busy=$((busy + 1)); continue; fi
+            per[$acct]=$(( ${per[$acct]:-0} + 1 )); tot=$((tot + 1))
+            [ "$run" = 0 ] || rm -rf -- "$e" 2>/dev/null
+        done < <(find "$d" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+    done
+    local pmt="${LFS_PM_TMP:-/tmp/packagemanager}"
+    for d in "$pmt/install_files" "$pmt/stack_files"; do
+        [ -d "$d" ] || continue
+        while IFS= read -r -d '' e; do
+            st=$((st + 1))
+            [ "$run" = 0 ] || rm -f -- "$e" 2>/dev/null
+        done < <(find "$d" -maxdepth 1 -type f -name 'install_*' -mmin +60 -print0 2>/dev/null)
+    done
+    say ""
+    ok "### /tmp and /var/tmp ###"
+    if [ "$tot" = 0 ]; then
+        say "  nothing a package or config account left there"
+    else
+        say "  $tot left by $(printf '%s\n' "${!per[@]}" | wc -l) build account(s), e.g.:"
+        for acct in $(printf '%s\n' "${!per[@]}" | sort | head -n 8); do
+            printf '    %-28s %s\n' "$acct" "${per[$acct]}"
+        done
+    fi
+    [ "$busy" = 0 ] || say "  $busy belong to a build running now -- left alone"
+    [ "$st" = 0 ] || say "  $st install script(s) packagemanager staged in /tmp/packagemanager (a cache)"
+    if [ "$((tot + st))" -gt 0 ]; then
+        if [ "$run" = 1 ]; then ok "  removed"; else say "  remove them:  lfs-helper clean-tmp --run"; fi
+    fi
+}
+
 run_phase_as() {
     local owner="$1" script="$2" phase="$3" log="$4" envpass="${5:-}"
     LAST_FAILED_PHASE=""
@@ -6750,6 +7161,8 @@ run_phase_as() {
         case "$phase" in all|update) clear_phases "$track" ;; esac
     fi
     mkdir -p "$(dirname "$log")" 2>/dev/null || true
+    # nothing of an earlier, interrupted build may write beside this one
+    _stop_build_leftovers "" "from an interrupted build"
     # THE LEASE (1.14.263): files this phase will overwrite that root or
     # another package owns are handed to the installer first, and settled or
     # restored below.  Root writes anything, so a root run needs none.
@@ -6763,8 +7176,22 @@ run_phase_as() {
         rc=${PIPESTATUS[0]}
     else
         # `su -` resets the environment, so the vars go on the command line
+        # Ctrl+C: su ends, this shell waits for it, the trap notes it --
+        # then the build's own processes are stopped and the signal goes on
+        local _rpa_sig=""
+        trap '_rpa_sig=INT' INT; trap '_rpa_sig=TERM' TERM; trap '_rpa_sig=HUP' HUP
         su - "$owner" -c "env $envpass bash '$script' '$phase'" 2>&1 | tee "$log"
         rc=${PIPESTATUS[0]}
+        trap - INT TERM HUP
+        # what the build left running: an interrupted one's make, a test
+        # suite's gpg-agent or dbus-daemon
+        if [ -n "$_rpa_sig" ]; then
+            _stop_build_leftovers "$owner" "after the run was interrupted"
+        else
+            _stop_build_leftovers "$owner" "after its build"
+        fi
+        _sweep_build_tmp "$owner"
+        [ -z "$_rpa_sig" ] || kill -s "$_rpa_sig" $$
     fi
     # A SINGLE-PHASE RUN KNOWS WHICH PHASE FAILED: ITS OWN.
     #
@@ -7021,11 +7448,12 @@ _version_from_script() {
 # Called after every phase has succeeded, whichever branch got there.
 _record_installed() {   # <name> <owner> <script>
     local name="$1" owner="$2" script="$3" nv home
-    nv="$(sed -n "s/^name_version=['\"]\([^'\"]*\)['\"].*/\1/p" "$script" 2>/dev/null | head -n1)"
-    [ -n "$nv" ] || return 0
     home="$(pkgusr_home_for "$owner" 2>/dev/null)"
     [ -n "$home" ] && [ -d "$home" ] || home="$(pkgusr_home_for "$name" 2>/dev/null)"
     [ -n "$home" ] && [ -d "$home" ] || return 0
+    rm -f "$home/.pkgusr-building"          # it finished (1.14.578)
+    nv="$(sed -n "s/^name_version=['\"]\([^'\"]*\)['\"].*/\1/p" "$script" 2>/dev/null | head -n1)"
+    [ -n "$nv" ] || return 0
     {
         echo "$nv"
         echo "# installed $(date '+%Y-%m-%d %H:%M:%S') by lfs-helper"
@@ -7086,7 +7514,8 @@ cmd_init_accounts() {
 
     # No terminal (a scripted or resumed run): say what is missing rather than
     # blocking, and leave the system unbootable-but-KNOWN instead of hanging.
-    if [ ! -t 0 ]; then
+    # setup-system asked at its start (1.14.575): _SS_PW_SET, no terminal needed.
+    if [ ! -t 0 ] && [ "${_SS_PW_SET:-0}" != 1 ]; then
         warn ""
         warn "!! Not running interactively, so no passwords were set."
         warn "   setup-system asks for them first (its step 2), from a terminal in"
@@ -7101,6 +7530,8 @@ cmd_init_accounts() {
 
     if _has_password root; then
         ok "root already has a password."
+    elif [ "${_SS_PW_SET:-0}" = 1 ]; then
+        _set_password root "${_SS_PW_ROOT:-}" "${_SS_PW_ROOT_E:-}"
     else
         note "root has NO password yet.  Without one you may not be able to"
         note "log in after rebooting."
@@ -7113,6 +7544,11 @@ cmd_init_accounts() {
     main="${LFS_MAIN_USER:-}"
     [ -n "$main" ] || main="$(sed -n 's/^main_user=\(.*\)$/\1/p' \
             "$PKGUSR_ETC/packagemanager.conf" 2>/dev/null | head -n1)"
+    if [ -z "$main" ] && [ "${_SS_PW_SET:-0}" = 1 ]; then
+        warn "no login account is configured -- add one:  useradd -m -G users <name> && passwd <name>"
+        mark_done init-accounts
+        return 0
+    fi
     if [ -z "$main" ]; then
         say ""
         say "No login account is configured.  You can add one now, or later with:"
@@ -7131,10 +7567,29 @@ cmd_init_accounts() {
         ok "Account '$main' already exists."
     else
         say "Creating login account '$main' ..."
-        useradd -m -k /etc/skel -G users -s /bin/bash "$main" \
+        # uid 1000 (main_uid=), its own group with the same number: the same
+        # on every system this partition layout is mounted by (1.14.581)
+        local muid uopt=() who
+        muid="$(_main_uid)"
+        who="$(getent passwd "$muid" 2>/dev/null | cut -d: -f1)"
+        if [ -n "$who" ]; then
+            warn "uid $muid is $who's -- $main gets the next free number"
+        else
+            uopt=(-u "$muid")
+            if ! getent group "$main" >/dev/null 2>&1; then
+                if getent group "$muid" >/dev/null 2>&1; then groupadd "$main"
+                else groupadd -g "$muid" "$main"; fi
+            fi
+            getent group "$main" >/dev/null 2>&1 && uopt+=(-g "$main")
+        fi
+        useradd -m -k /etc/skel ${uopt[@]+"${uopt[@]}"} -G users -s /bin/bash "$main" \
             || { warn "!! could not create $main"; mark_done init-accounts; return 0; }
     fi
-    if ! _has_password "$main"; then
+    if _has_password "$main"; then
+        :
+    elif [ "${_SS_PW_SET:-0}" = 1 ]; then
+        _set_password "$main" "${_SS_PW_MAIN:-}" "${_SS_PW_MAIN_E:-}"
+    else
         say "Set a password for '$main':"
         passwd "$main" || warn "!! setting the password for $main failed"
     fi
@@ -7144,6 +7599,81 @@ cmd_init_accounts() {
     hint "      packagemanager user create <app> --shared --launcher"
     say ""
     mark_done init-accounts
+}
+
+# A PASSWORD GIVEN BEFORE THE BUILD (1.14.575).  setup-system asks for the
+# passwords at its start and keeps them in memory, unexported, until step 2:
+# "the password request we can maybe handle directly at the start ... so
+# that we dont interrupt the install process inbetween (while im asleep)".
+_set_password() {   # <user> <password> [1: a crypt hash]; empty = left for later
+    if [ -z "$2" ]; then
+        warn "!! no password for $1 yet -- before rebooting:  passwd $1"
+        return 0
+    fi
+    if printf '%s:%s\n' "$1" "$2" | chpasswd ${3:+-e}; then
+        ok "password set for $1"
+    else
+        warn "!! setting the password for $1 failed -- before rebooting:  passwd $1"
+    fi
+}
+# GIVEN BEFORE THE BUILD BY `lfs run --setup-system` (1.14.582): lines
+# "<user>\t<e|p>\t<secret>" on the pipe LFS_SS_PW_FD names -- hashed on
+# the host (e), plain only where it could not hash (p); never argv, never
+# the environment.  Read once, the pipe closed, nothing asked again.
+_ss_pw_from_fd() {   # <fd> -> _SS_PW_SET, _SS_PW_ROOT[_E], _SS_PW_MAIN[_E]
+    local fd="$1" u k v
+    case "$fd" in ''|*[!0-9]*) return 1 ;; esac
+    [ -e "/proc/self/fd/$fd" ] || return 1
+    while IFS=$'\t' read -r u k v; do
+        [ -n "$u" ] || continue
+        if [ "$u" = root ]; then
+            _SS_PW_ROOT="$v"; [ "$k" = e ] && _SS_PW_ROOT_E=1
+        else
+            _SS_PW_MAIN="$v"; [ "$k" = e ] && _SS_PW_MAIN_E=1
+        fi
+    done <&"$fd"
+    eval "exec $fd<&-"
+    _SS_PW_SET=1
+}
+# WHAT THE BACKUP CHANGED, IN ONE LINE AT THE END (1.14.588): "we just should
+# inform at the end maybe or provide a command to see what was overwritten/
+# merged".  lfs-backup 1.3.21 keeps each file a merge replaced and logs it.
+_ss_merge_summary() {
+    local log=/var/lib/lfs-backup/merged.log t m l
+    [ -s "$log" ] || return 0
+    t="$(awk -F'\t' '$2 == "took"'   "$log" | wc -l)"
+    m="$(awk -F'\t' '$2 == "merged"' "$log" | wc -l)"
+    l="$(awk -F'\t' '$2 == "left"'   "$log" | wc -l)"
+    say ""
+    say "your backup: took $t file(s) over this system's, merged $m (fstab), left $l as .new"
+    say "  which, and yours before each:  lfs-backup merged   (--diff: every change)"
+}
+# A FAT REMINDER (1.14.582): an account still without a password at the end
+# of the run -- one answered "later", or a run without a terminal.
+_ss_pw_reminder() {
+    local m miss=() u
+    m="$(_ss_main_user)"
+    _has_password root || miss+=(root)
+    if [ -n "$m" ] && id "$m" >/dev/null 2>&1 && ! _has_password "$m"; then miss+=("$m"); fi
+    [ "${#miss[@]}" -gt 0 ] || return 0
+    warn ""
+    warn "################################################################"
+    warn "##  NO PASSWORD YET: ${miss[*]}"
+    warn "##  without one there is no login after the reboot -- now:"
+    for u in "${miss[@]}"; do warn "##      passwd $u"; done
+    warn "################################################################"
+}
+_ss_read_password() {   # <account> -> the password on stdout; empty = later
+    local a b
+    while :; do
+        printf '    %s (enter = later, by hand): ' "$1" >/dev/tty
+        IFS= read -rs a </dev/tty || return 1; printf '\n' >/dev/tty
+        [ -n "$a" ] || return 0
+        printf '    %s, again: ' "$1" >/dev/tty
+        IFS= read -rs b </dev/tty || return 1; printf '\n' >/dev/tty
+        [ "$a" = "$b" ] && { printf '%s' "$a"; return 0; }
+        printf '    they differ -- once more\n' >/dev/tty
+    done
 }
 
 # HAS THIS ACCOUNT A PASSWORD ONE CAN LOG IN WITH? (1.14.558)  The shadow
@@ -7177,8 +7707,40 @@ _package_already_owns_files() {
     return 1
 }
 
+# THE DEVICES EVERY BUILD READS (1.14.571): /dev/null had become a 43-byte
+# file and gcc's self-test compiled it.  Stop before the build with the
+# cure, not in the middle of it.
+# AND PUT THEM BACK (1.14.574).  The cause was a stack check run as root
+# (gdk-pixbuf-pixdata saves by renaming a new file over its output, and the
+# output was /dev/null), not a deleted /dev -- so one run failed 124
+# entries on a file the next mknod would have mended.  A node that is not
+# its device is made again, and said; only one that cannot be stops the build.
+_check_dev_nodes() {
+    local d="${1:-/dev}" n mm bad="" what
+    for n in null:1:3 zero:1:5 random:1:8 urandom:1:9; do
+        mm="${n#*:}"; n="${n%%:*}"
+        if [ ! -e "$d/$n" ] && [ ! -L "$d/$n" ]; then what="missing"
+        elif [ ! -c "$d/$n" ] || [ -L "$d/$n" ]; then what="not a device ($(stat -c '%F, %s bytes' "$d/$n" 2>/dev/null))"
+        elif [ "$(stat -c '%t:%T' "$d/$n" 2>/dev/null)" != "$(printf '%x:%x' "${mm%%:*}" "${mm#*:}")" ]; then
+            what="not the device ${mm/:/,}"
+        else continue; fi
+        if rm -f "$d/$n" 2>/dev/null && mknod -m 666 "$d/$n" c ${mm/:/ } 2>/dev/null; then
+            warn "$d/$n was $what -- put the device back"
+            continue
+        fi
+        bad="$bad
+    $d/$n is $what -- fix: rm -f $d/$n && mknod -m 666 $d/$n c ${mm/:/ }"
+    done
+    [ -z "$bad" ] && return 0
+    fail "the build needs these device nodes, and they are not devices:$bad"
+    say "  (as root, a program that saves by renaming a new file over its output"
+    say "   does this when the output is /dev/null)"
+    return 1
+}
+
 cmd_build() {
     need_root
+    _check_dev_nodes || exit 2
     local name="" phase="all" force=0 run_tests=0 jobs="" auto_fix=1
     local auto_modules="${PM_AUTO_MODULES:-0}"
     local _AUTO_MODULES_LOG=""
@@ -9614,7 +10176,8 @@ cmd_regroup_dir() {
         gpasswd -d "$m" "$old" >/dev/null 2>&1 || warn "could not remove $m from $old"
     done
     # the records a later grant consults
-    local rel="${dir#${SNAP_ROOT%/}}"
+    local rel
+    rel="$(printf '%s\n' "${dir#${SNAP_ROOT%/}}" | _canon_dirs)"
     if [ -f "$COLLECTOR_MAP" ]; then
         grep -v "^$rel|" "$COLLECTOR_MAP" 2>/dev/null > "$COLLECTOR_MAP.tmp"; mv "$COLLECTOR_MAP.tmp" "$COLLECTOR_MAP"
     fi
@@ -10907,7 +11470,25 @@ _claimed_paths() {   # both registries, C-sorted: the build manifests and every 
       | LC_ALL=C sort -u
 }
 # what root owns under /usr on purpose, or a tool writes again by itself
+# WHAT A STACK STEP WRITES IS THE STEP'S (1.14.590).  The sway-session step
+# writes /usr/bin/sway-session as root: no manifest claims it, so the backup
+# took it as yours -- and the new system's merge put the old system's copy
+# over the one this version's step had just written.  A path a step under
+# /etc/pkgusr/stacks writes by name (`> /usr/...`) is regenerated, not yours.
+declare -A _STEP_TARGETS=()
+_step_targets_load() {
+    local p
+    [ "${#_STEP_TARGETS[@]}" -gt 0 ] && return 0
+    _STEP_TARGETS[-]=1
+    while IFS= read -r p; do
+        [ -n "$p" ] && _STEP_TARGETS[$p]=1
+    done < <(grep -ohE '>[[:space:]]*"?/(usr|opt)/[A-Za-z0-9._/+@-]+' \
+                  "${SNAP_ROOT%/}/etc/pkgusr/stacks/"*.sh 2>/dev/null \
+             | sed -E 's/^>[[:space:]]*"?//')
+}
 _not_yours() {   # <path, absolute in the tree>
+    _step_targets_load
+    [ -n "${_STEP_TARGETS[$1]:-}" ] && return 0
     case "$1" in
         /usr/src|/usr/src/*) return 0 ;;                       # the tools' state, package homes
         /usr/lib/modules/*|/usr/lib/firmware/*) return 0 ;;    # lfs-kernel installs them
@@ -11688,7 +12269,11 @@ cmd_pm_install() {
     # not one file of it on the system.  A real earlier install has a
     # manifest (pkg.lst, or -- for most -- $MANIFESTS/<name>.files); without
     # one there is nothing to record.
+    # ...AND NOT FROM AN ATTEMPT THAT NEVER FINISHED (1.14.578): its
+    # manifest lists what it got to (LLVM's /etc/clang/*.cfg, written before
+    # the build), and that read as "22.1.8 installed" while it compiled.
     if [ ! -s "$home/.pkgusr-installed" ] && [ -f "$home/install_last" ] \
+       && [ ! -e "$home/.pkgusr-building" ] \
        && { [ -s "$home/pkg.lst" ] \
             || [ -s "$MANIFESTS/$(unprefix_pkg_user "$user_name").files" ]; } \
        && ! [ "$install_script" -ef "$home/install_last" ]; then
@@ -11704,6 +12289,13 @@ cmd_pm_install() {
         cp "$install_script" "$home/install_last"
         chmod 0444 "$home/install_last" 2>/dev/null || true
     fi
+    # A BUILD STARTED (1.14.578): "llvm ... current" while llvm compiled,
+    # and nothing to tell a running or failed build from a finished one.
+    # _record_installed removes it when every phase has succeeded; while it
+    # is there, packagemanager says "building now" or "unfinished".
+    { sed -n "s/^name_version=['\"]\([^'\"]*\)['\"].*/\1/p" "$install_script" 2>/dev/null | head -n1
+      echo "# started $(date '+%Y-%m-%d %H:%M:%S') by lfs-helper"; } 2>/dev/null > "$home/.pkgusr-building" \
+        && chown "$user_name:" "$home/.pkgusr-building" 2>/dev/null
     chown "$user_name:" "$home"/install_* 2>/dev/null
     chown -R "$user_name:" "$home/log/" 2>/dev/null
 
@@ -12625,6 +13217,68 @@ PROFEOF
 #
 # These are OUR versions, not copies of the book's, and NOTHING that already
 # exists is touched -- these files belong to the administrator.
+# The system's /etc/bashrc, for interactive shells: BLFS's "Bash Shell
+# Startup Files" page, with completion for the package users' names.  The
+# first line is what app-users looks for before it appends to it.
+_bashrc_text() {
+    cat <<'BASHRC'
+# Begin /etc/bashrc
+# Based on the BLFS "Bash Shell Startup Files" page.  For INTERACTIVE shells
+# (a login shell reads /etc/profile); environment variables belong in
+# /etc/profile.d.
+[ -z "${PS1:-}" ] && return
+[ -r /etc/profile.d/readline.sh ] && . /etc/profile.d/readline.sh
+
+# Coloured ls and grep.
+if [ -f /etc/dircolors ] ; then
+    eval "$(dircolors -b /etc/dircolors)"
+fi
+if [ -f "$HOME/.dircolors" ] ; then
+    eval "$(dircolors -b "$HOME/.dircolors")"
+fi
+alias ls='ls --color=auto'
+alias grep='grep --color=auto'
+
+# Prompt: red for root, green for everyone else.
+NORMAL="\[\e[0m\]"
+RED="\[\e[1;31m\]"
+GREEN="\[\e[1;32m\]"
+if [[ $EUID == 0 ]] ; then
+    PS1="$RED\u [ $NORMAL\w$RED ]# $NORMAL"
+else
+    PS1="$GREEN\u [ $NORMAL\w$GREEN ]\$ $NORMAL"
+fi
+unset RED GREEN NORMAL
+
+# bash-completion, if it is installed.  Loads every completion in
+# /usr/share/bash-completion/completions, including the package-user
+# accounts for `su`.
+if [ -r /usr/share/bash-completion/bash_completion ] ; then
+    . /usr/share/bash-completion/bash_completion
+fi
+
+# Complete USER NAMES after su and friends.  bash-completion supplies this
+# too, but these cost nothing and work without it -- which matters on a
+# package-user system, where `su - p_<tab>` is a daily action.
+complete -A user su sudo passwd chage groups id
+
+# End /etc/bashrc
+BASHRC
+}
+# what install-profile wrote before 1.14.591, to the byte: replaced when found
+_bashrc_short_old() {
+    cat <<'BASHRC'
+# /etc/bashrc -- for INTERACTIVE shells (a login shell reads /etc/profile).
+# Aliases and functions belong here; environment variables belong in
+# /etc/profile.d.
+[ -z "${PS1:-}" ] && return
+[ -r /etc/profile.d/readline.sh ] && . /etc/profile.d/readline.sh
+[ -r /etc/dircolors ] && eval "$(dircolors -b /etc/dircolors)" 2>/dev/null
+alias ls='ls --color=auto'
+alias grep='grep --color=auto'
+BASHRC
+}
+
 _write_if_absent() {
     local path="$1"
     if [ -e "$path" ]; then
@@ -12692,16 +13346,16 @@ EOF
 [ -d /usr/local/lib/pkgconfig ] && pathappend /usr/local/lib/pkgconfig PKG_CONFIG_PATH
 EOF
 
-    _write_if_absent "${SNAP_ROOT%/}/etc/bashrc" <<'EOF'
-# /etc/bashrc -- for INTERACTIVE shells (a login shell reads /etc/profile).
-# Aliases and functions belong here; environment variables belong in
-# /etc/profile.d.
-[ -z "${PS1:-}" ] && return
-[ -r /etc/profile.d/readline.sh ] && . /etc/profile.d/readline.sh
-[ -r /etc/dircolors ] && eval "$(dircolors -b /etc/dircolors)" 2>/dev/null
-alias ls='ls --color=auto'
-alias grep='grep --color=auto'
-EOF
+    # ONE /etc/bashrc (1.14.591).  This wrote a short one early in the
+    # bootstrap, the shell-env step its own full one later -- as
+    # /etc/bashrc.new, beside this: "which bashrc shall i take?"  Now the
+    # full one is written here, by both, and the short one of before (as
+    # it was written, unedited) is replaced by it.
+    local _brc="${SNAP_ROOT%/}/etc/bashrc"
+    if [ -f "$_brc" ] && [ "$(cat "$_brc")" = "$(_bashrc_short_old)" ]; then
+        rm -f "$_brc" && ok "#   replacing the short $_brc of before (unedited) with the full one"
+    fi
+    _bashrc_text | _write_if_absent "$_brc"
 
     _write_if_absent "$skel/.bash_profile" <<'EOF'
 # A login shell reads this.  Keep the login environment in /etc/profile and
@@ -12924,15 +13578,16 @@ _install_dirs_are_sealed() {
 #
 #   1 the LFS build      lfs-helper build-all
 #   2 accounts           lfs-helper init-accounts   (passwords: asks)
-#   3 your files         lfs-backup restore ARCHIVE --run --skip init,yours
+#   3 the build's settings  lfs-backup restore ARCHIVE --run --only
+#                        tools,build,dev,boot  (1.14.584: only what 5-7 read)
 #   4 merge              lfs-backup merge ARCHIVE   (asks, file by file)
 #   5 download tools     packagemanager bootstrap --run
 #   6 kernel             lfs-kernel --run           (kernel.conf from 3-4)
 #   7 everything else    packagemanager stack system --run --yes -k
-#   8 your files again   restore --missing-only + merge: what had no
-#                        directory before 7; after a CLEAN 7 also the boot
-#                        scripts ([init]), the files you put into /usr and
-#                        /opt ([yours]) and the directories no package
+#   8 your files         restore the rest + merge, and of 3's sections what
+#                        had no directory then; after a CLEAN 7 also the
+#                        boot scripts ([init]), the files you put into /usr
+#                        and /opt ([yours]) and the directories no package
 #                        made (--make-dirs)
 #
 # The kernel comes BEFORE the stacks: it needs only 5, and a machine that
@@ -12943,11 +13598,29 @@ _install_dirs_are_sealed() {
 # /usr and /opt yourself -- a root file there before step 7 is in the way
 # of a package that installs the same path.
 _SS_AFTER_BUILD="init,yours"
+# THE SECTIONS THE BUILD READS, the only ones before it (1.14.584).  "shouldnt
+# we just do the backup apply at the end? not sure if there was a reason to
+# do it at the beginning": there was, for these -- kernel.conf, the stack
+# and app-user lists, setid.conf, packagemanager.conf ([tools]), the
+# session and collector groups ([build]), your dev hubs ([dev]), fstab
+# ([boot]).  Everything else came back before the packages too, and stood
+# in their way: fcron's systab.orig, root:fcron 600, before fcron.
+_SS_BEFORE_BUILD="tools,build,dev,boot"
 _ss_main_user() {
     local m="${LFS_MAIN_USER:-}"
     [ -n "$m" ] || m="$(sed -n 's/^main_user=\(.*\)$/\1/p' \
             "$PKGUSR_ETC/packagemanager.conf" 2>/dev/null | head -n1)"
     printf '%s' "$m"
+}
+# THE MAIN USER'S NUMBER (1.14.581): 1000 unless main_uid= says otherwise.
+# useradd takes the highest uid + 1, and the package users are 10000 up:
+# n76310 was 10316 on the old system and 10083 on the new one, so the data
+# partition both mount read as p_popt's on the new system.
+_main_uid() {
+    local u="${LFS_MAIN_UID:-}"
+    [ -n "$u" ] || u="$(sed -n 's/^main_uid=\([0-9][0-9]*\)$/\1/p' \
+            "$PKGUSR_ETC/packagemanager.conf" 2>/dev/null | head -n1)"
+    printf '%s' "${u:-1000}"
 }
 _ss_lfs_done() {
     local s n=0
@@ -12972,6 +13645,16 @@ _ss_tools_done() {
 # and stopped on a kernel that was already in place.  setup-system records
 # its own successful install; verify still counts when the ESP is there.
 _ss_kernel_mark() { printf '%s' "$STATE_PROGRESS/setup-system.kernel"; }
+# THE STEP A RUN IS ON (1.14.575): "do we have a nice overview so i can see
+# at which step we are at".  step, pid, since -- the plan (setup-system
+# without --run, from a second terminal) marks it; a dead pid is no run.
+_ss_running_file() { printf '%s' "$STATE_PROGRESS/setup-system.running"; }
+_ss_running() {   # -> "<step> <since>" of a live run, or nothing
+    local st pid since
+    read -r st pid since < "$(_ss_running_file)" 2>/dev/null || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    printf '%s %s\n' "$st" "$since"
+}
 _ss_kernel_done() {
     [ -s "$(_ss_kernel_mark)" ] && return 0
     command -v lfs-kernel >/dev/null 2>&1 && lfs-kernel verify >/dev/null 2>&1
@@ -12987,15 +13670,22 @@ _ss_merged_done() {   # <archive>
 }
 
 cmd_setup_system() {
-    local run=0 arch="" a
+    local run=0 arch="" a ask=0
     for a in "$@"; do
         case "$a" in
             --run) run=1 ;;
+            --ask) ask=1 ;;
             -*)    die "setup-system: unknown option $a (lfs-helper setup-system -h)" ;;
             *)     arch="$a" ;;
         esac
     done
     need_root
+    # --run IS THE ANSWER TO EVERY QUESTION ON THE WAY (1.14.588): the
+    # passwords are asked before step 1, the rest has its defaults (Enter's
+    # answer).  The bootstrap's install-profile asked "[Y/n]" at night.
+    if [ "$run" = 1 ]; then
+        export LFS_ASSUME_YES=1 PM_YES=1
+    fi
     # the newest backup in /root, unless one is named: `lfs-backup create`
     # writes them there, and that is where you copied it
     [ -n "$arch" ] || arch="$(ls -1t /root/lfs-backup-*.tar.gz 2>/dev/null | head -n1)"
@@ -13003,8 +13693,8 @@ cmd_setup_system() {
     local tty=0; [ -t 0 ] && [ -t 1 ] && tty=1
     local _m _mw=""; _m="$(_ss_main_user)"; [ -z "$_m" ] || _mw=", $_m"
 
-    local names=("the LFS build" "accounts" "your files" "merge" "download tools"
-                 "kernel" "desktop, apps, accounts" "your files again")
+    local names=("the LFS build" "accounts" "the build's settings" "merge" "download tools"
+                 "kernel" "desktop, apps, accounts" "your files")
     _ss_state() {   # _ss_state <n> -> done | todo | runs | skip
         case "$1" in
             1) _ss_lfs_done && echo done || echo todo ;;
@@ -13018,43 +13708,94 @@ cmd_setup_system() {
             7) echo runs ;;
         esac
     }
+    local _mg="--auto  (the backup's files; fstab: its mounts, / and swap stay)"
+    [ "$ask" = 1 ] && _mg="  (each .new: keep / take / take all / edit)"
     local what=("lfs-helper build-all"
-                "lfs-helper init-accounts  (the passwords: root$_mw)"
-                "lfs-backup restore --run --skip $_SS_AFTER_BUILD  (missing files; .new for the rest)"
-                "lfs-backup merge  (each .new: keep / take / take all / edit)"
+                "lfs-helper init-accounts  (the passwords: root$_mw -- asked first)"
+                "lfs-backup restore --run --only $_SS_BEFORE_BUILD  (what 5-7 read)"
+                "lfs-backup merge$_mg"
                 "packagemanager bootstrap --run"
                 "lfs-kernel --run  (/etc/pkgusr/kernel.conf)"
                 "packagemanager stack system --run --yes -k"
-                "lfs-backup restore --missing-only + merge  (what waited; boot scripts after a clean 7)")
+                "lfs-backup restore + merge  (the rest; boot scripts after a clean 7)")
     say "lfs-helper setup-system -- from a built LFS to your machine"
     say "  backup: ${arch:-none found in /root (lfs-backup-*.tar.gz) -- steps 3, 4, 8 skipped}"
     say ""
-    local i st
+    local i st _rs="" _rstep="" _rsince=""
+    _rs="$(_ss_running)" && { _rstep="${_rs%% *}"; _rsince="${_rs#* }"; }
     for i in 1 2 3 4 5 6 7 8; do
         st="$(_ss_state "$i")"
+        if [ "$i" = "$_rstep" ]; then
+            printf "  %d. %-24s ${C_WARN}running now (since %s)${C_OFF}\n" "$i" "${names[$((i-1))]}" \
+                "$(date -d "@$_rsince" +%H:%M 2>/dev/null || echo "?")"
+            continue
+        fi
         case "$st" in
             done) printf "  %d. %-24s ${C_OK}done${C_OFF}\n" "$i" "${names[$((i-1))]}" ;;
             skip) printf "  %d. %-24s ${C_DIM}no backup${C_OFF}\n" "$i" "${names[$((i-1))]}" ;;
             *)    printf "  %d. %-24s %s\n" "$i" "${names[$((i-1))]}" "${what[$((i-1))]}" ;;
         esac
     done
+    # STEP 7 PER STACK: done, failed, left, and the entry being built
+    if [ "$run" != 1 ] && command -v packagemanager >/dev/null 2>&1; then
+        say ""
+        say "  step 7, per stack -- and what is being built now:"
+        packagemanager stack system --overview 2>/dev/null | grep -v '^###' | sed '/^$/d; s/^/   /'
+    fi
+    if [ "$run" != 1 ] && [ -n "$_rstep" ]; then
+        say ""
+        say "A run is going on (step $_rstep) -- this is how far it is.  Again for an update:"
+        say "    lfs-helper setup-system"
+        return 0
+    fi
     if [ "$run" != 1 ]; then
         say ""
         say "Dry run.  Do it (run it again after any stop -- done steps are skipped):"
         say "    lfs-helper setup-system${arch:+ $arch} --run"
+        [ "$ask" = 1 ] || say "    (--ask: go through the backup's .new files one by one instead)"
         return 0
+    fi
+    [ -z "$_rstep" ] || die "setup-system is running already (step $_rstep) -- watch it with:  lfs-helper setup-system"
+
+    # EVERY QUESTION BEFORE THE FIRST BUILD (1.14.575).  The run stopped
+    # twice in the night: at step 2 for the passwords, at step 4 for the
+    # merge.  The passwords are asked now and set in step 2; the merge takes
+    # the backup by itself (--ask for one by one); the kernel's ESP
+    # directory comes from kernel.conf (ESP_CHROOT).
+    local _SS_PW_SET=0 _SS_PW_ROOT="" _SS_PW_MAIN="" _SS_PW_ROOT_E="" _SS_PW_MAIN_E=""
+    if [ -n "${LFS_SS_PW_FD:-}" ]; then
+        _ss_pw_from_fd "$LFS_SS_PW_FD" || true
+        unset LFS_SS_PW_FD
+    fi
+    if [ "$_SS_PW_SET" != 1 ] && [ "$(_ss_state 2)" != done ] && [ "$tty" = 1 ]; then
+        say ""
+        say "The passwords first -- step 2 sets them, nothing waits for you later:"
+        if ! _has_password root; then
+            _SS_PW_ROOT="$(_ss_read_password root)" || { say ""; warn "stopped -- nothing changed"; return 1; }
+        fi
+        if [ -n "$_m" ] && ! _has_password "$_m"; then
+            _SS_PW_MAIN="$(_ss_read_password "$_m")" || { say ""; warn "stopped -- nothing changed"; return 1; }
+        fi
+        _SS_PW_SET=1
     fi
 
     _ss_stop() {
+        rm -f "$(_ss_running_file)"
         say ""
         warn "!! stopped at step $1 (${names[$(($1-1))]})${2:+: $2}"
         warn "   fix that, then the same command carries on:"
         warn "       lfs-helper setup-system${arch:+ $arch} --run"
         return 1
     }
-    _ss_head() { say ""; ok "==> $1. ${names[$(($1-1))]}"; }
+    _ss_head() {
+        say ""; ok "==> $1. ${names[$(($1-1))]}"
+        mkdir -p "$STATE_PROGRESS" 2>/dev/null
+        printf '%s %s %s\n' "$1" "$$" "$(date +%s)" 2>/dev/null > "$(_ss_running_file)"
+    }
     _ss_merge() {
-        if [ "$tty" = 1 ]; then
+        if [ "$ask" != 1 ]; then
+            lfs-backup merge "$arch" --auto || return 1
+        elif [ "$tty" = 1 ]; then
             lfs-backup merge "$arch" || return 1
         else
             note "  no terminal: merge later --  lfs-backup merge $arch"
@@ -13068,9 +13809,10 @@ cmd_setup_system() {
     _ss_head 2
     if _ss_accounts_done; then ok "  done"
     else
-        [ "$tty" = 1 ] || { _ss_stop 2 "passwords need a terminal"; return 1; }
+        [ "$tty" = 1 ] || [ "$_SS_PW_SET" = 1 ] || { _ss_stop 2 "passwords need a terminal"; return 1; }
         ( cmd_init_accounts --force ) || { _ss_stop 2; return 1; }
     fi
+    _SS_PW_ROOT=""; _SS_PW_MAIN=""
 
     if [ -n "$arch" ] && _ss_merged_done "$arch"; then
         _ss_head 3; ok "  done (this archive is restored and merged)"
@@ -13079,10 +13821,10 @@ cmd_setup_system() {
         # THE BOOT SCRIPTS WAIT FOR THE PACKAGES (1.14.483).  init.d exists
         # from the LFS build on, so a restore here would put root's
         # bluetooth and sshd where blfs-bootscripts installs them in 7.
-        _ss_head 3; lfs-backup restore "$arch" --run --skip "$_SS_AFTER_BUILD" || { _ss_stop 3; return 1; }
+        _ss_head 3; lfs-backup restore "$arch" --run --only "$_SS_BEFORE_BUILD" || { _ss_stop 3; return 1; }
         _ss_head 4; _ss_merge || { _ss_stop 4; return 1; }
-        # merged with a terminal = decided; without one it is still to do
-        if [ "$tty" = 1 ]; then
+        # merged with a terminal (or by itself) = decided; else still to do
+        if [ "$tty" = 1 ] || [ "$ask" != 1 ]; then
             mkdir -p "$STATE_PROGRESS"
             md5sum < "$arch" | cut -d' ' -f1 >> "$(_ss_merged_mark)"
         fi
@@ -13105,7 +13847,12 @@ cmd_setup_system() {
     # wpa_supplicant is in -- and a stack with five failures had kept them
     # out, while `check net-wifi` (one of the five) looked for exactly them.
     local _st7=0
+    # the packages per stack for the overview: --status walks the book once
+    # (minutes) and keeps it -- beside the build, not before it (1.14.579)
+    ( packagemanager stack system --status >/dev/null 2>&1 & )
     packagemanager stack system --run --yes -k || _st7=1
+    say ""
+    packagemanager stack system --overview 2>/dev/null | grep -v '^###' | sed '/^$/d'
 
     if [ -n "$arch" ]; then
         _ss_head 8
@@ -13116,26 +13863,237 @@ cmd_setup_system() {
         # Wi-Fi keys' /etc/sysconfig/wpa_supplicant/): --make-dirs.  After
         # a failed 7, a package that did not build may still install a boot
         # script or make a directory, so both wait for the next run.
-        local _r8=(--run --missing-only)
+        # THE REST COMES NOW (1.14.584): every section 3 did not take, once
+        # the packages are in -- and of 3's, what had no directory then.
+        local _r8=(--run) _m8=(--run --missing-only --only "$_SS_BEFORE_BUILD")
         if [ "$_st7" = 0 ]; then
-            _r8+=(--make-dirs)
+            _r8+=(--skip "$_SS_BEFORE_BUILD" --make-dirs); _m8+=(--make-dirs)
         else
-            _r8+=(--skip "$_SS_AFTER_BUILD")
+            _r8+=(--skip "$_SS_BEFORE_BUILD,$_SS_AFTER_BUILD")
             note "  boot scripts, your /usr files and new directories wait for a clean step 7"
         fi
         lfs-backup restore "$arch" "${_r8[@]}" || { _ss_stop 8; return 1; }
+        lfs-backup restore "$arch" "${_m8[@]}" || { _ss_stop 8; return 1; }
         _ss_merge || { _ss_stop 8; return 1; }
     fi
     if [ "$_st7" = 1 ]; then
+        cmd_health || true
+        _ss_merge_summary
+        _ss_pw_reminder
         _ss_stop 7 "the stack's failures are listed above (step 8 ran regardless)"
         return 1
     fi
 
+    rm -f "$(_ss_running_file)"
+    cmd_health || true
+    _ss_merge_summary
+    _ss_pw_reminder
     say ""
     ok "Your system is set up."
     say "  Left for you, on purpose -- it is a decision about the machine:"
     say "    the bootloader entry   (lfs-helper setup-system -h)"
     say "  then reboot, and log in as ${_m:-root}."
+    say "  The same check again, any time:  lfs-helper health"
+}
+
+# IS THE SYSTEM IN A HAPPY STATE? (1.14.579)  "after the whole compilation
+# we should display the overview of the whole installation ... is the system
+# in a happy state? lol."  What a first boot needs, each a line with what to
+# run when it is not: passwords, the four devices, the kernel and its boot
+# entry, fstab's root, the stack's failures, the collector groups, and the
+# .new files a merge left.  Reads only.  setup-system ends with it.
+cmd_health() {
+    local good=0 n=0 m bad=() esp="" r f cnt
+    _h() {   # <ok|bad> <text> [<what to run>]
+        n=$((n + 1))
+        if [ "$1" = ok ]; then good=$((good + 1)); printf "  ${C_OK}ok${C_OFF}    %s\n" "$2"
+        else printf "  ${C_ERR}!!${C_OFF}    %s\n" "$2"; [ -z "${3:-}" ] || printf "        %s\n" "$3"; fi
+    }
+    say ""
+    ok "### is the system in a happy state? ###"
+    m="$(_ss_main_user)"
+    bad=()
+    _has_password root || bad+=(root)
+    [ -z "$m" ] || _has_password "$m" || bad+=("$m")
+    if [ "${#bad[@]}" = 0 ]; then _h ok "root${m:+ and $m} have passwords"
+    else _h bad "no password: ${bad[*]}" "passwd ${bad[0]}"; fi
+    if [ -n "$m" ] && r="$(id -u "$m" 2>/dev/null)"; then
+        if [ "$r" = "$(_main_uid)" ]; then _h ok "$m has uid $r"
+        else _h bad "$m has uid $r, not $(_main_uid): a partition both systems mount reads differently" \
+                    "lfs-helper renumber-user --run   (as root, $m logged out; reboot after)"; fi
+    fi
+    bad=()
+    for f in null:1:3 zero:1:5 random:1:8 urandom:1:9; do
+        [ -c "/dev/${f%%:*}" ] || bad+=("/dev/${f%%:*}")
+    done
+    if [ "${#bad[@]}" = 0 ]; then _h ok "/dev/null, zero, random, urandom are devices"
+    else _h bad "not devices: ${bad[*]}" "lfs-helper build puts them back; by hand: mknod -m 666 /dev/null c 1 3"; fi
+    esp="$(sed -n 's/^ESP=["'"'"']*\([^"'"'"']*\).*/\1/p' "$PKGUSR_ETC/kernel.local" "$PKGUSR_ETC/kernel.conf" 2>/dev/null | head -n1)"
+    if [ -n "$esp" ] && [ -s "$esp/vmlinuz" ] && [ -s "$esp/refind_linux.conf" ]; then
+        _h ok "kernel: $esp/vmlinuz, with its boot entry"
+    elif [ -n "$esp" ] && [ ! -d "$esp" ]; then
+        _h bad "kernel: $esp is not there (the ESP not mounted here?)" "lfs-kernel status"
+    else
+        _h bad "kernel: no vmlinuz and boot entry in ${esp:-the ESP (kernel.conf names none)}" "lfs-kernel --run"
+    fi
+    r="$(awk '$1 !~ /^#/ && $2 == "/" { print $1; exit }' "$ETC/fstab" 2>/dev/null)"
+    if [ -z "$r" ]; then
+        _h bad "fstab names no root (/)" "lfs-backup merge <archive>  (m keeps this system's /)"
+    elif case "$r" in /dev/*) [ -b "$r" ] ;; *) [ -n "$(blkid -t "$r" -o device 2>/dev/null | head -n1)" ] ;; esac; then
+        _h ok "fstab's / is $r, and it is on this machine"
+    else
+        _h bad "fstab's / is $r -- no such device here" "edit $ETC/fstab (lfs-backup merge: m keeps this system's /)"
+    fi
+    if command -v packagemanager >/dev/null 2>&1; then
+        cnt="$(packagemanager stack system --overview 2>/dev/null | sed -n 's/^ *failed: //p' | tr ',' '\n' | grep -c .)"
+        if [ "${cnt:-0}" = 0 ]; then _h ok "stack system: no failed entries"
+        else _h bad "stack system: $cnt failed entr$([ "$cnt" = 1 ] && echo y || echo ies)" "packagemanager errors"; fi
+    fi
+    if [ -s "$COLLECTOR_MAP" ]; then
+        f="$(mktemp)"
+        sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d; s/^/dir|/' "$COLLECTOR_MAP" > "$f"
+        cnt="$(_check_collector_file "$f" 2>/dev/null | grep -c '^ERROR')"
+        if [ "${cnt:-0}" = 0 ]; then
+            _h ok "collector groups: $(grep -c . "$f") directories, no conflicts"
+        else
+            _h bad "collector groups: $cnt conflict(s)" "lfs-helper export-groups > g && lfs-helper import-groups g"
+        fi
+        rm -f "$f"
+    fi
+    # dev sources whose hub is not here: builds take url= (1.14.580)
+    f="${PKGUSR_DEV_SOURCES:-$PKGUSR_ETC/dev-sources.conf}"
+    if [ -s "$f" ]; then
+        bad=()
+        while read -r m r _; do
+            case "$m" in ''|'#'*) continue ;; esac
+            r="${r#file://}"
+            # there, AND a repository: a restored hub lacked refs/ (1.14.581)
+            case "$r" in /*) [ -f "$r/HEAD" ] && [ -d "$r/refs" ] && [ -d "$r/objects" ] \
+                                 || [ -d "$r/.git" ] || bad+=("${m#"$PKGUSR_PREFIX"}") ;; esac
+        done < "$f"
+        if [ "${#bad[@]}" = 0 ]; then _h ok "dev sources: every hub is here"
+        else _h bad "dev sources without a usable hub: ${bad[*]}" "packagemanager dev --setup --run"; fi
+    fi
+    # WHICH .new, AND WHOSE (1.14.590): "1 .new file(s) wait in /etc" with
+    # the backup's merge just done said nothing to act on.  A stack file you
+    # edited gets the shipped one beside it from `make install`, not from
+    # the backup.
+    local news
+    news="$(find "$ETC" -xdev -name '*.new' -type f 2>/dev/null | LC_ALL=C sort)"
+    cnt="$(printf '%s' "$news" | grep -c .)"
+    if [ "$cnt" = 0 ]; then _h ok "no .new files wait in $ETC"
+    else
+        _h bad "$cnt .new file(s) wait in $ETC: $(printf '%s\n' "$news" | head -n3 | paste -sd' ')$([ "$cnt" -gt 3 ] && echo ' ...')" \
+            "diff -u <file> <file>.new, keep what you want, rm the .new$(printf '%s\n' "$news" | grep -qv '^/etc/pkgusr/stacks/' && echo '  (the backup'"'"'s: lfs-backup merge <archive>)')"
+    fi
+    say ""
+    if [ "$good" = "$n" ]; then ok "  happy: all $n"
+    else warn "  $good of $n -- the !! lines say what to run"; fi
+    [ "$good" = "$n" ]
+}
+
+# ONE NUMBER FOR THE MAIN USER ON EVERY SYSTEM (1.14.581).  "we are having
+# an id problem ... i want the default user to have the id 1000 on host and
+# chroot": the data partition both systems mount showed the old system's
+# n76310 (10316) as p_popt on the new one.  Renumbers the user and its own
+# group, then every file on the local disks that carries the old numbers --
+# never $LFS (/mnt/lfs: another system, other numbers), nor what --exclude
+# names.  Without --run: what it would change, per filesystem.
+cmd_renumber_user() {
+    local user="" to="" run=0 excl=() a
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --run) run=1 ;;
+            --uid) to="${2:-}"; shift ;;
+            --exclude) excl+=("${2%/}"); shift ;;
+            -h|--help) say "lfs-helper renumber-user [<user>] [--uid N] [--exclude DIR]... [--run]"
+                       say "  default: the main user, to main_uid= (1000)"; return 0 ;;
+            -*) die "renumber-user: unknown option $1" ;;
+            *) user="$1" ;;
+        esac
+        shift
+    done
+    [ -n "$user" ] || user="$(_ss_main_user)"
+    [ -n "$to" ] || to="$(_main_uid)"
+    [ -n "$user" ] || die "renumber-user: name the user (no main_user= in $PKGUSR_ETC/packagemanager.conf)"
+    case "$to" in ''|*[!0-9]*) die "renumber-user: --uid takes a number" ;; esac
+    local pw old ogid gname regroup=0 who
+    pw="$(getent passwd "$user")" || die "renumber-user: no user $user"
+    old="$(printf '%s' "$pw" | cut -d: -f3)"; ogid="$(printf '%s' "$pw" | cut -d: -f4)"
+    gname="$(getent group "$ogid" | cut -d: -f1)"
+    # its OWN group only (named like it), never `users`
+    if [ "$gname" = "$user" ] && [ "$ogid" != "$to" ]; then
+        who="$(getent group "$to" | cut -d: -f1)"
+        if [ -n "$who" ]; then warn "gid $to is group $who's -- group $gname keeps $ogid"
+        else regroup=1; fi
+    fi
+    if [ "$old" = "$to" ] && [ "$regroup" = 0 ]; then
+        ok "$user has uid $to${gname:+, group $gname $ogid} -- nothing to do"
+        return 0
+    fi
+    if [ "$old" != "$to" ]; then
+        who="$(getent passwd "$to" | cut -d: -f1)"
+        [ -z "$who" ] || die "renumber-user: uid $to is $who's"
+    fi
+    [ "$run" = 0 ] || need_root
+
+    # the local disks, each walked on its own; everything else pruned
+    local real=" ext2 ext3 ext4 btrfs xfs f2fs jfs reiserfs nilfs2 bcachefs "
+    local lfsdir="${LFS:-/mnt/lfs}" roots=() prune=() t ty x
+    while read -r _ t ty _; do
+        t="$(printf '%b' "$t")"
+        case "$real" in *" $ty "*) ;; *) prune+=("$t"); continue ;; esac
+        if [ "$lfsdir" != / ] && { [ "$t" = "$lfsdir" ] || [ "${t#"$lfsdir"/}" != "$t" ]; }; then
+            prune+=("$t"); continue
+        fi
+        for x in ${excl[@]+"${excl[@]}"}; do
+            if [ "$t" = "$x" ] || [ "${t#"$x"/}" != "$t" ]; then prune+=("$t"); continue 2; fi
+        done
+        case " ${roots[*]-} " in *" $t "*) continue ;; esac
+        roots+=("$t")
+    done < "${LFS_RENUMBER_MOUNTS:-/proc/self/mounts}"
+    _rn_find() {   # <root> <find expression...>
+        local r="$1" m args=()
+        shift
+        for m in ${roots[@]+"${roots[@]}"} ${prune[@]+"${prune[@]}"} ${excl[@]+"${excl[@]}"} "$lfsdir"; do
+            [ "$m" != "$r" ] || continue
+            case "$m" in "${r%/}"/*) args+=(-o -path "$m") ;; esac
+        done
+        find "$r" \( -path /nonexistent-renumber ${args[@]+"${args[@]}"} \) -prune -o "$@" 2>/dev/null
+    }
+    local pred=(-uid "$old") n tot=0
+    [ "$regroup" = 1 ] && pred=(\( -uid "$old" -o -gid "$ogid" \))
+    say ""
+    ok "### $user: uid $old -> $to$([ "$regroup" = 1 ] && echo ", group $gname: gid $ogid -> $to") ###"
+    say "  files with the old numbers, per disk:"
+    for t in ${roots[@]+"${roots[@]}"}; do
+        n="$(_rn_find "$t" "${pred[@]}" -print | wc -l)"
+        tot=$((tot + n))
+        printf '    %-32s %s\n' "$t" "$n"
+    done
+    say "  not searched: $lfsdir (another system's numbers)${excl[*]:+, ${excl[*]}}, and what is no disk"
+    if pgrep -u "$old" >/dev/null 2>&1; then
+        warn "  $user is logged in (processes run as $old) -- log out everywhere;"
+        warn "  as root on a console of its own (not su from $user's session)"
+        [ "$run" = 1 ] && return 1
+    fi
+    if [ "$run" = 0 ]; then
+        say "  would run:"
+        [ "$regroup" = 1 ] && say "    groupmod -g $to $gname"
+        [ "$old" != "$to" ] && say "    usermod -u $to $user      (renumbers its home, mounts below it too)"
+        say "    chown/chgrp on the $tot file(s) above"
+        say "  add --run.  Then log in again (best: reboot -- /run/user/$old goes)."
+        say "  The other system (host or chroot): the same command there."
+        return 0
+    fi
+    if [ "$regroup" = 1 ]; then groupmod -g "$to" "$gname" || die "groupmod failed"; fi
+    if [ "$old" != "$to" ]; then usermod -u "$to" "$user" || die "usermod failed"; fi
+    for t in ${roots[@]+"${roots[@]}"}; do
+        _rn_find "$t" -uid "$old" -exec chown -h "$to" {} +
+        [ "$regroup" = 1 ] && _rn_find "$t" -gid "$ogid" -exec chgrp -h "$to" {} +
+    done
+    ok "  $user is uid $to$([ "$regroup" = 1 ] && echo ", group $gname $to") -- log in again (best: reboot)"
+    say "  The other system (host or chroot): the same command there."
 }
 
 cmd_status() {
@@ -13561,11 +14519,16 @@ EOF
       export-groups)
         cat <<'EOF'
 lfs-helper export-groups [<file>]
+lfs-helper export-groups --stale [--run]
 
 Saves the collector-group decisions -- which directory is shared under which
 group, and who is in each -- so the next build reuses them instead of asking
-again.  Writes the directories that really carry a group right now, read from
-the filesystem, not just the ones you were asked about.
+again.  Only what this system carries: the directories in a collector group
+on disk, the groups in /etc/group.  Not a package's home, not a directory a
+service account owns.
+
+--stale lists the decisions in the map this system does not carry (carried
+in by an import, or never needed here); --run drops them from the map.
 EOF
         ;;
       import-groups)
@@ -13576,6 +14539,14 @@ Loads a file written by export-groups: recreates the groups with their
 members, and records the directory-to-group decisions so those directories are
 never asked about again.  With no file it looks for one placed in the tree by
 `lfs build-system gen-chroot-scripts`.
+
+Without --run it checks the file and exits 1 on errors: a line that is not
+dir|/path|group or group|name|members, a group without the prefix, one
+directory under two groups, a directory whose group differs from a decided
+directory above it.  It warns about // or /./ in a path and about a
+directory listed twice (also through a link: /lib is /usr/lib).  --run
+refuses a file with errors.  A decided directory also answers for the
+directories below it.
 EOF
         ;;
       build)
@@ -13600,15 +14571,19 @@ EOF
         ;;
       setup-system)
         cat <<'EOF'
-lfs-helper setup-system [ARCHIVE] [--run]
+lfs-helper setup-system [ARCHIVE] [--run] [--ask]
 
 From a built LFS to your machine, in order.  Each step is skipped when it is
-already done, so after any stop the same command carries on.
+already done, so after any stop the same command carries on.  It asks for
+the passwords before step 1 and nothing after, so it can run unattended.
 
   1 the LFS build     lfs-helper build-all
-  2 accounts          lfs-helper init-accounts (asks for the passwords)
+  2 accounts          lfs-helper init-accounts (the passwords asked first)
   3 your files        lfs-backup restore ARCHIVE --run --skip init,yours
-  4 merge             lfs-backup merge ARCHIVE (each .new: keep/take/edit)
+  4 merge             lfs-backup merge ARCHIVE --auto: the backup's copy of
+                      each file; fstab gets the backup's mounts, / and swap
+                      stay as built; the account databases stay .new.
+                      --ask: each .new one by one (keep/take/edit)
   5 download tools    packagemanager bootstrap --run
   6 kernel            lfs-kernel --run (from /etc/pkgusr/kernel.conf)
   7 everything else   packagemanager stack system --run --yes -k
@@ -13622,13 +14597,13 @@ ARCHIVE defaults to the newest /root/lfs-backup-*.tar.gz; with none, 3, 4
 and 8 are skipped.  3 and 4 run once per archive: what you decided in the
 merge stays decided.  Without --run: the plan, with what is done.
 
-Merge tips: `a` takes the backup for all the rest (fstab and the account
+Merge tips (--ask, or lfs-backup merge by hand): `a` takes the backup for all the rest (fstab and the account
 databases are still asked).  fstab -- `m`: the backup's other mounts (a
 data partition, /boot/efi) into the live one, / and swap stay as built;
 `k` if the old mounts are gone.  ssh
 host keys -- take the backup to keep this machine's SSH identity.
-kernel.conf -- take yours (lfs-kernel then asks for this system's ESP
-directory, as the backup's is the host's).
+kernel.conf -- take yours (lfs-kernel then puts this system's kernel into
+ESP_CHROOT, <host's directory>-dev, as the backup's ESP is the host's).
 
 The bootloader is yours on purpose.  For a rEFInd entry beside the one that
 boots you now (on the host, then in here):
@@ -13677,6 +14652,9 @@ one package user each.
 Follow the build:
     lfs-helper next                   the one command to keep running
     lfs-helper status                 where the session stands
+    lfs-helper health                 is the set-up system in a happy state?
+    lfs-helper renumber-user [--run]  the main user to uid 1000 (main_uid=)
+    lfs-helper clean-tmp [--run]      what builds left in /tmp and /var/tmp
     lfs-helper list                   every step and its state
                                       ('next --all' does the same)
     lfs-helper check-toolchain        can this compiler build anything?
@@ -13798,6 +14776,9 @@ case "${1:-}" in
     make-wrappers)   shift; cmd_make_wrappers "$@" ;;
     wrapper-dir)     shift; cmd_wrapper_dir "$@" ;;
     export-groups) shift; cmd_export_groups "$@" ;;
+    health)        shift; cmd_health "$@" ;;
+    renumber-user) shift; cmd_renumber_user "$@" ;;
+    clean-tmp)     shift; cmd_clean_tmp "$@" ;;
     import-groups) shift; cmd_import_groups "$@" ;;
     prune-locales) shift; cmd_prune_locales "$@" ;;
     strip)         shift; cmd_strip "$@" ;;

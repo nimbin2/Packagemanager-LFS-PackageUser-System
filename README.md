@@ -19,7 +19,10 @@ Each package gets an unprivileged user that owns the files it installs.
 
 Directories shared by several packages are handled by **collector groups**
 (`<prefix>_<owner>`), so a package may install into another's directory without
-owning it.
+owning it. `lfs-helper export-groups` saves them for the next build: only
+what the system carries (`--stale` lists older decisions it does not).
+A decision for a versioned folder (`perl5/5.44`) also covers its newer
+versions (`perl5/5.46`), unless both exist and belong to different packages.
 
 Works **offline** from a downloaded copy of the books.
 
@@ -129,8 +132,36 @@ lfs-backup create --run              # old system: configs + collector-group exp
 lfs-helper setup-system --run        # accounts, restore, merge, tools, kernel, every stack
 ```
 
+All of it from the host, timed, in one command: `time lfs run --setup-system`.
+It asks every question first (the passwords, hashed at once), builds, enters
+the chroot, runs `setup-system --run` there, and leaves with its exit code.
+Your backup is copied in on every entry: the newest `lfs-backup-*.tar.gz`
+in `/root` (where `lfs-backup create` puts it), or what
+`lfs config backup_archive <file or folder>` names (`none`: no backup).
+Found nothing, `--setup-system` asks before the build.
+
+It asks for the passwords first, then runs unattended:
+- Before the build only what it reads comes back (`tools`, `build`, `dev`, `boot`); the rest after it, so no package finds your file in its way.
+- The merge takes the backup's files. `/etc/fstab` gets the backup's mounts; `/` and swap stay. The account databases stay `.new` (`--ask`: one by one).
+- The kernel goes to `ESP_CHROOT` in `kernel.conf` (default: the host's directory + `-dev`, e.g. `EFI/NimGnu-dev`).
+- An account left without a password ("enter = later") gets a fat reminder at the end.
+- Your account gets uid and gid 1000 (`main_uid=` in `packagemanager.conf`), so partitions both systems mount read the same.
+
 It stops at a failure; run the same command again after fixing it. Done steps
 are skipped. `lfs-helper setup-system -h` lists the steps and the bootloader.
+
+Where it is, from a second terminal: `lfs-helper setup-system` (no `--run`)
+marks the running step and shows step 7 per stack: entries done, failed and
+left; the packages they pull in (dependencies too); the entry being built and
+its place in its plan. The table alone: `packagemanager stack system --overview`.
+
+At the end it checks the result: `lfs-helper health` (passwords, your uid,
+devices, kernel and boot entry, fstab's `/`, failed entries, collector groups,
+dev hubs, `.new` files).
+
+An account made with another number: `lfs-helper renumber-user` shows what
+changes per disk, `--run` does it (as root, the account logged out; never
+`/mnt/lfs`). Run it on each system.
 
 The archive also carries each application account's whole home (`[app:homes]`:
 logins, mail, settings; not caches). Each comes back into the account of the
@@ -284,7 +315,8 @@ unpushed commits, uncommitted files. Only pushed commits are ever installed.
 
 On a new system: `lfs-backup` carries `dev-sources.conf` and the hubs in
 `/srv/git` (push first). Then `packagemanager dev --setup --run` sets every
-project up again, and clones a missing checkout from its hub.
+project up again, and clones a missing checkout from its hub. Without hub
+and checkout it clones from the stack's `url=`. Until then builds use `url=`.
 
 Stacks:
 
@@ -399,10 +431,13 @@ read-only for the account) and the copy is opened:
 `browser-mini Documents/page.html` works. Relative images of a page are not
 copied; put such a page in `~/Shared`. Copies are removed after a day.
 
-One player: `umpv` from you and from the accounts with `share=umpv`
-(youtube, dokus, mpv) joins the same running mpv
-(`$XDG_RUNTIME_DIR/umpv/.umpv`, group `<prefix>share-umpv`). Those accounts can
-control that player; the others keep their own.
+One player: `mpv-extended` (media.stack). It is yours: add
+`exec mpv-extended -b` to your sway config. A file or URL you open joins its
+playlist. The accounts with `share=player` (youtube, dokus, mpv) push http(s)
+links into it through group `<prefix>share-player`; they cannot quit or show
+it. `/etc/profile.d/xdg-runtime-share.sh` sets `MPVX_USER`, `MPVX_SHARE` and
+`MPVX_GROUP`. To build it from your checkout:
+`packagemanager dev mpv-extended --hub ~/Git/mpv-extended --run`.
 
 Signal: `signal` runs Signal Desktop as `u_signal` (apps.stack). Signal has
 no web version; the step installs Signal's own AppImage, signature checked,
@@ -483,6 +518,23 @@ without internet (exit 2), or disconnect. Without a terminal nothing is asked.
 One file per network in `/etc/sysconfig/wpa_supplicant/`. Settings
 (`WIFI_IFACE`, `WIFI_MODULE`, `WIFI_PING`, ...) go in `/etc/sysconfig/wifi`.
 
+### Screens and cursor
+
+`mirror` (from `mytools`) shows one screen full screen on another, and the
+keyboard stays on yours:
+
+```sh
+mirror                  # the screen you are on, on the other one
+mirror eDP-1 HDMI-A-1   # by name (mirror list)
+mirror region           # a part you draw with the mouse
+mirror off
+```
+
+`cursor 48`, `cursor +`, `cursor -`, `cursor reset`: the cursor size, for
+every program and account. One setting (`/etc/sysconfig/cursor`, root's
+password asked) is read at every login, before sway, and by GTK; sway changes
+at once, other programs when they start again.
+
 ---
 
 ### LEDs that stay off
@@ -498,12 +550,39 @@ them off at every boot and after a resume. Edit the list, then:
 the bar should not have to:
 
 - warns at `ALERT_LEVELS` (default 30 20 10 5 %), once each on the way down;
-- at `CRITICAL` (1 %) runs `CRITICAL_ACTION` (poweroff) after 60 s, unless
-  the cable goes in;
+- at `CRITICAL` (1 %) runs `CRITICAL_ACTION` (hibernate; poweroff where it
+  cannot) after 60 s, unless the cable goes in;
 - writes `/run/syswatch/battery` and `/run/syswatch/cpu` for the bar.
 
 Warnings go to swbr's FIFO. Settings: `/etc/sysconfig/syswatch`, then
 `/etc/rc.d/init.d/syswatch reload`.
+
+### Power
+
+| When | What happens | Change it |
+|---|---|---|
+| Lid closed | suspend (the RAM stays powered) | `lid off` keeps working, `lid on` back; every boot starts `on` |
+| Battery at 1 % | hibernate after 60 s, unless the cable goes in; poweroff where hibernation cannot work | `CRITICAL_ACTION` in `/etc/sysconfig/syswatch` |
+| Power button | nothing | — |
+| Idle | nothing; swayidle in your sway config can switch the screen off | your sway config |
+
+By hand, without root (members of `<collector_prefix>_power`): `zzz`
+suspends, `zzz hibernate` hibernates, `zzz status` says what works and why
+not; `poweroff` and `reboot`.
+
+acpid is the one place that reacts. elogind is told to leave the lid and the
+keys alone (`/etc/elogind/logind.conf.d/50-lfs-pkgusr.conf`), so a closed lid
+suspends once.
+
+Hibernation needs three things, and `zzz status` checks them:
+
+1. the kernel: `lfs-kernel enable hibernate`, then a build;
+2. swap for what is in use: the swap file, `lfs config lfs_swapfile 32G`
+   before the session makes it;
+3. `resume=` in the boot entry: written with the kernel. After the swap file
+   was made again: `lfs-kernel boot-entry --run`. It also sets `resume=` in
+   a `menuentry` of `refind.conf` that loads this kernel (those boot with
+   their own options line; a copy is kept as `refind.conf.bak`).
 
 ### Your login account
 
@@ -554,9 +633,7 @@ that link them; nothing starts at boot. `exec audio-start` in the sway
 config starts what `AUDIO` names; `audio-start pulse` once for an app that
 needs it.
 
-Closing the lid suspends (acpid, `cfg lid` in services.stack). To keep
-working with the lid closed: `lid off`; back with `lid on`. Every boot starts
-with `on`.
+Lid, battery and sleeping: see Power, above.
 
 ---
 
@@ -596,7 +673,10 @@ Everything is dry-run by default. `--run` applies.
 | `lfs-backup restore <archive> --plan <file> [--run]` | Restore by that plan |
 | `lfs-backup restore <archive> --missing-only [--make-dirs] [--run]` | A later pass: adds what is missing, offers what waited for its directory; `--make-dirs` once the system is built |
 | `lfs-backup restore <archive> --account old=new [--run]` | Application data of a renamed account (`bard=gemini`) |
+| `lfs-helper clean-tmp [--run]` | Remove what builds left in `/tmp` and `/var/tmp` (builds clean up after themselves now) |
+| `lfs-backup merged [--diff]` | What the merges did: files the backup replaced (yours kept beside), fstab merged, `.new` left |
 | `lfs-backup merge <archive>` | Go through the `.new` files: diff, keep live, take backup, or edit. fstab: `m` takes the backup's mounts, `/` and swap stay |
+| `lfs-backup merge <archive> --auto` | The same without questions: take every `.new`, fstab as `m`; the account databases stay `.new` |
 | `lfs-backup clean <archive> [--run]` | Remove those `.new` files after merging (edited ones are kept) |
 
 ---
@@ -711,6 +791,11 @@ installed rather than generated so it can be edited first. `ESP` and
 `KERNEL_NAME` together decide whether a build replaces the working kernel or
 lands beside it as something to try; the tree of the last kernel known to
 boot is never deleted.
+
+The boot entry is `refind_linux.conf` beside the kernel. Its `root=` and
+`resume=` name the partition by `PARTUUID=`: there is no initramfs, and the
+kernel itself does not know a filesystem `UUID=`. `lfs-kernel boot-entry`
+shows the options, `--run` writes them; options you added stay.
 
 Every run prints the settings file and the ESP it installs to.
 `/etc/pkgusr/kernel.local` (ESP only, read after `kernel.conf`) is written

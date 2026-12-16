@@ -2,7 +2,7 @@
 #
 # blfs -- offline BLFS book parser / install-script generator.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.563)
+# AI-modified: Claude Opus 5.5 (1.14.591)
 #
 # This program is free software; you can redistribute it and/or modify it under
 # the terms of the GNU General Public License as published by the Free Software
@@ -131,7 +131,7 @@ CACHE_VERSION = 56   # v56: a skipped build variant does not keep its install st
 # tool + generated-script format versions.  Bump SCRIPT_VERSION when the shape
 # of generated install scripts changes (phases, dispatcher, ...), and
 # CACHE_VERSION when the parsed/cached data structure changes.
-BLFS_VERSION = "1.14.563"
+BLFS_VERSION = "1.14.591"
 
 
 def _build_id():
@@ -3226,6 +3226,107 @@ def _comment_bootscript_installs(cmds, anchor=""):
     return "\n".join(out)
 
 
+# A BUILD DOES NOT START A DAEMON (1.14.579).  Fcron's configuration ends
+#     /etc/rc.d/init.d/fcron start &&
+#     fcrontab -z -u systab || exit $?
+# and that ran in the package's configure phase, as p_fcron, in the chroot:
+# the daemon came up ("could not change euid to 22: Operation not
+# permitted"), fcrontab refused ("must be privileged to use -u"), and fcron
+# failed every run.  Starting a service is for the machine that boots, not
+# the tree being built: the whole command (what is chained to it runs with
+# it) becomes a visible skip.  Fcron's systab is `cfg fcron-periodic`'s, as
+# root.
+_SERVICE_START_RE = re.compile(
+    r"^\s*(?:/etc/rc\.d/init\.d|/etc/init\.d)/([A-Za-z0-9_.+-]+)\s+"
+    r"(start|restart|reload|force-reload)\b")
+
+
+# THE SYSTEMD SPELLING TOO (1.14.584).  Fcron's page as the svn book has it:
+#     systemctl start fcron &&
+#     fcrontab -z -u systab
+# systemctl is shimmed on a SysV system (lfs-phases), the shim succeeded, and
+# p_fcron ran fcrontab -u: "must be privileged to use -u".  cfg
+# fcron-periodic loads the table, as root.
+_SYSTEMCTL_START_RE = re.compile(
+    r"^\s*systemctl\s+(?:--\S+\s+)*(start|restart|reload|try-restart|"
+    r"reload-or-restart|enable\s+--now)\s+([A-Za-z0-9_.@+-]+)")
+
+
+def _service_start(line):
+    """(verb, service) when `line` starts or reloads a daemon, else None."""
+    m = _SERVICE_START_RE.match(line)
+    if m:
+        return m.group(2), m.group(1)
+    m = _SYSTEMCTL_START_RE.match(line)
+    if m:
+        v = "start" if m.group(1).startswith("enable") else m.group(1)
+        return v, re.sub(r"\.service$", "", m.group(2))
+    return None
+
+
+def _comment_service_starts(cmds):
+    out, cont = [], False
+    for line in (cmds or "").splitlines():
+        st = line.strip()
+        if cont:
+            # the rest of a command whose start was skipped
+            out.append("# " + line)
+            cont = st.endswith("\\") or st.endswith("&&") or st.endswith("||")
+            continue
+        m = None if st.startswith("#") else _service_start(line)
+        if m:
+            out.append("## SKIPPED -- %ss the '%s' service; a build does not "
+                       "start daemons." % (m[0], m[1]))
+            out.append("## Its boot script does at boot; by hand:  "
+                       "/etc/rc.d/init.d/%s %s" % (m[1], m[0]))
+            out.append("# " + line)
+            cont = st.endswith("\\") or st.endswith("&&") or st.endswith("||")
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+# A CONFIGURATION FILE THAT IS THERE IS NOT FORCED (1.14.583).  Fcron's page
+# writes its system table:
+#     cat > /var/spool/fcron/systab.orig << "EOF"
+# and on the new system the backup had brought it back first, root:fcron
+# 600 -- p_fcron's configure died on Permission denied, a whole build lost
+# to a file that was already what the user wanted.  `cat > FILE << X` in a
+# configuration becomes `pkgusr_config_write FILE << X` (lfs-phases): it
+# writes as before when it can, and leaves an existing file it may not
+# write alone, saying so.  What is missing and cannot be made still fails.
+_CONFIG_CAT_RE = re.compile(
+    r"^(\s*)cat\s*>(?!>)\s*(\S+)\s+(<<-?\s*([\"']?)[A-Za-z_][A-Za-z0-9_]*\4)(.*)$")
+_CONFIG_CAT2_RE = re.compile(
+    r"^(\s*)cat\s+(<<-?\s*([\"']?)[A-Za-z_][A-Za-z0-9_]*\3)\s*>(?!>)\s*(\S+)(.*)$")
+
+
+def _guard_config_overwrites(cmds):
+    out, term = [], None
+    for line in (cmds or "").splitlines():
+        if term is not None:
+            out.append(line)
+            if line.strip() == term or line.lstrip("\t") == term:
+                term = None
+            continue
+        st = line.strip()
+        m = None if st.startswith("#") else _CONFIG_CAT_RE.match(line)
+        if m:
+            line = "%spkgusr_config_write %s %s%s" % (m.group(1), m.group(2),
+                                                     m.group(3), m.group(5))
+        else:
+            m2 = None if st.startswith("#") else _CONFIG_CAT2_RE.match(line)
+            if m2:
+                line = "%spkgusr_config_write %s %s%s" % (m2.group(1), m2.group(4),
+                                                         m2.group(2), m2.group(5))
+        if not st.startswith("#"):
+            h = _HEREDOC_OPEN_RE.search(line)
+            if h:
+                term = h.group(2)
+        out.append(line)
+    return "\n".join(out)
+
+
 def _comment_profile_sourcing(cmds):
     r"""Writing a login profile is not running it.
 
@@ -3982,11 +4083,13 @@ def render_script(data, source_url, book_version=""):
     install_root = _comment_typeset_doc_builds(install_root)
     config_cmds = _comment_profile_sourcing(data.get("config_cmds") or "")
     config_cmds = _comment_bootscript_installs(config_cmds, data.get("name"))
+    config_cmds = _comment_service_starts(config_cmds)
     config_cmds = _comment_config_tests(config_cmds)
     config_cmds = _comment_site_config_writes(config_cmds, data.get("name"))
     config_cmds = _comment_transcripts(config_cmds)
     config_cmds = _comment_reader_values(config_cmds)
     config_cmds = _keep_first_backup(config_cmds)
+    config_cmds = _guard_config_overwrites(config_cmds)
     data["config_cmds"] = config_cmds
     build_cmds = _comment_profile_sourcing(build_cmds)
     install_root = _comment_profile_sourcing(install_root)

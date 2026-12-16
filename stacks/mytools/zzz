@@ -1,0 +1,78 @@
+#!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.572)
+#
+# zzz -- sleep now.
+#
+#   zzz              suspend: the RAM stays powered, back in a second
+#   zzz hibernate    the RAM to swap, then off; back at the next power-on
+#   zzz status       what this machine can do, and if not, why
+#
+# For members of the power group: power-perms gives it /sys/power/state at
+# every boot.  Root works too.  Not called `suspend`: that is a bash builtin,
+# and typing it would stop the shell instead of the machine.
+
+STATE="${ZZZ_STATE:-/sys/power/state}"
+CMDLINE="${ZZZ_CMDLINE:-/proc/cmdline}"
+MEMINFO="${ZZZ_MEMINFO:-/proc/meminfo}"
+
+kb() { awk -v k="$1:" '$1 == k { print $2; exit }' "$MEMINFO" 2>/dev/null; }
+gib() { awk -v n="${1:-0}" 'BEGIN { printf "%.1f GiB", n / 1048576 }'; }
+
+can_suspend() { grep -qw mem "$STATE" 2>/dev/null; }
+hib_why_not() {   # prints why hibernation would not come back; nothing when it would
+    grep -qw disk "$STATE" 2>/dev/null \
+        || { echo "the kernel has no hibernation (lfs-kernel enable hibernate, then build)"; return; }
+    grep -q 'resume=' "$CMDLINE" 2>/dev/null \
+        || { echo "no resume= on the kernel line -- it would not come back (lfs-kernel boot-entry --run, then reboot)"; return; }
+    [ "$(kb SwapTotal)" -gt 0 ] 2>/dev/null \
+        || echo "no swap is on -- nowhere to write the RAM to"
+}
+
+status() {
+    if can_suspend; then
+        echo "suspend:   yes ($(cat /sys/power/mem_sleep 2>/dev/null || echo mem))"
+    else
+        echo "suspend:   no -- the kernel has no suspend (SUSPEND=y)"
+    fi
+    local why used swap
+    why="$(hib_why_not)"
+    if [ -z "$why" ]; then
+        used=$(( $(kb MemTotal) - $(kb MemAvailable) ))
+        swap="$(kb SwapFree)"
+        echo "hibernate: yes -- $(gib "$used") in use, $(gib "$swap") of swap free"
+        [ "$used" -gt "$swap" ] 2>/dev/null \
+            && echo "           more in use than swap is free: it may refuse (close something first)"
+    else
+        echo "hibernate: no -- $why"
+    fi
+    [ -w "$STATE" ] || echo "!! $STATE is not writable for $(id -un): be in the power group (log in again after being added)"
+    command -v lid >/dev/null 2>&1 && lid | head -n1
+}
+
+sleep_as() {   # mem | disk
+    if [ ! -w "$STATE" ]; then
+        echo "!! cannot write $STATE -- be in the power group (log in again after being added) or root"
+        exit 1
+    fi
+    sync
+    echo "$1" > "$STATE" || { echo "!! the kernel refused: $1"; exit 1; }
+    # back: what the firmware lit again (stacks/leds.sh)
+    [ -x /usr/sbin/leds-off ] && /usr/sbin/leds-off 2>/dev/null
+    exit 0
+}
+
+case "${1:-}" in
+    ""|suspend)
+        can_suspend || { echo "!! this kernel cannot suspend (SUSPEND=y)"; exit 1; }
+        sleep_as mem ;;
+    hibernate|-H)
+        why="$(hib_why_not)"
+        [ -z "$why" ] || { echo "!! not hibernating: $why"; exit 1; }
+        sleep_as disk ;;
+    status)
+        status ;;
+    -h|--help)
+        sed -n '4,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *)
+        echo "Usage: zzz [hibernate|status]"; exit 1 ;;
+esac

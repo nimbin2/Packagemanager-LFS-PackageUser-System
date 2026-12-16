@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.518)
+# AI-modified: Claude Opus 5.5 (1.14.573)
 """syswatch -- the machine's state, measured once, for whoever shows it.
 
 "maybe its better we create something like a management service/program, so
@@ -25,14 +25,20 @@ WRITES (each file replaced whole, readable by everyone):
 
 TELLS the desktop user's swbr, through <runtime dir>/swbr.fifo (MSG_FIFO):
   alert: battery 20 % -- 1:05 left            a level, on the way down
-  critical: battery 1 % -- poweroff in 60 s   the critical level
-  info: battery charging -- poweroff called off
+  critical: battery 2 % -- hibernate in 35 s, plug in to stop
+                                              the countdown, again every 5 s
+  critical: battery 1 % -- hibernate now      no time left for a warning
+  info: battery charging -- hibernate called off
 Each level fires once on the way down, and again after the charge came back
 above it or the cable went in.  No swbr reading: it is logged, nothing waits.
 
-AT CRITICAL % while discharging: CRITICAL_ACTION (poweroff | suspend |
-hibernate | none) after CRITICAL_GRACE seconds, unless the cable goes in.
-hibernate falls back to poweroff when the kernel has no resume= to wake from.
+THE CRITICAL ACTION, while discharging: CRITICAL_ACTION (hibernate |
+poweroff | suspend | none; hibernate by default).  The countdown starts when
+the time left (at the smoothed draw) falls to CRITICAL_RESERVE + CRITICAL_GRACE
+seconds, or at CRITICAL %, whichever is first; it lasts the time left minus
+CRITICAL_RESERVE, 10 to CRITICAL_GRACE seconds; the cable stops it.  No time
+left for a warning, or 0 %: at once.  hibernate falls back to poweroff when
+the kernel has no resume= to wake from -- and the warning already says which.
 
   syswatch            run in the foreground (logs to syslog)
   syswatch --daemon   detach; /run/syswatch.pid
@@ -59,8 +65,9 @@ DEFAULTS = {
     "BAT_INTERVAL": "10",
     "ALERT_LEVELS": "30 20 10 5",
     "CRITICAL": "1",
-    "CRITICAL_ACTION": "poweroff",
+    "CRITICAL_ACTION": "hibernate",
     "CRITICAL_GRACE": "60",
+    "CRITICAL_RESERVE": "45",
     "CPU_INTERVAL": "3",
     "MSG_FIFO": "",
 }
@@ -172,7 +179,8 @@ def battery():
         elif status == "Charging":
             minutes = str(int(max(full - now, 0) / watts * 60))
     return {"capacity": max(0, min(100, cap)), "status": status, "ac": 1 if ac else 0,
-            "watts": ("%.1f" % watts) if have_power else "", "minutes": minutes}
+            "watts": ("%.1f" % watts) if have_power else "", "minutes": minutes,
+            "wh": now if have_energy else None}
 
 
 # ---- cpu --------------------------------------------------------------------
@@ -268,22 +276,24 @@ def tell(c, line):
 
 # ---- state, alerts, the critical action -------------------------------------
 def load_state():
-    st = {"fired": set(), "pending": 0.0}
+    st = {"fired": set(), "deadline": 0.0, "ema": 0.0, "told": 0.0}
     try:
         for line in open(os.path.join(RUN, "state")):
             k, _, v = line.strip().partition("=")
             if k == "fired" and v:
                 st["fired"] = {int(x) for x in v.split(",") if x.strip().isdigit()}
-            elif k == "pending" and v:
-                st["pending"] = float(v)
+            elif k == "deadline" and v:
+                st["deadline"] = float(v)
+            elif k == "pending" and v:            # before 1.14.573: the start
+                st["deadline"] = float(v) + 60
     except (OSError, ValueError):
         pass
     return st
 
 
 def save_state(st):
-    write_file("state", "fired=%s\npending=%s\n"
-               % (",".join(str(x) for x in sorted(st["fired"])), st["pending"] or ""))
+    write_file("state", "fired=%s\ndeadline=%s\n"
+               % (",".join(str(x) for x in sorted(st["fired"])), st["deadline"] or ""))
 
 
 def left(b):
@@ -291,17 +301,29 @@ def left(b):
     return (" -- %d:%02d left" % (int(m) // 60, int(m) % 60)) if m else ""
 
 
+def can_hibernate():
+    """The kernel can (disk in /sys/power/state) and will come back (resume=)."""
+    try:
+        return "disk" in open(ENV("SYSWATCH_POWER_STATE", "/sys/power/state")).read() and \
+            "resume=" in open(ENV("SYSWATCH_CMDLINE", "/proc/cmdline")).read()
+    except OSError:
+        return False
+
+
+def action(c):
+    """What the critical level WILL do: hibernate only where it can come
+    back; otherwise poweroff (1.14.572: the warning said "hibernate in 60 s"
+    and the machine powered off)."""
+    what = c.get("CRITICAL_ACTION", "hibernate")
+    if what == "hibernate" and not can_hibernate():
+        return "poweroff"
+    return what
+
+
 def act(c):
-    what = c.get("CRITICAL_ACTION", "poweroff")
-    if what == "hibernate":
-        try:
-            ok = "disk" in open("/sys/power/state").read() and \
-                 "resume=" in open("/proc/cmdline").read()
-        except OSError:
-            ok = False
-        if not ok:
-            log("hibernate: no resume= on the kernel line -- powering off instead")
-            what = "poweroff"
+    what = action(c)
+    if what != c.get("CRITICAL_ACTION", "hibernate"):
+        log("hibernate: no resume= on the kernel line (or no hibernation in the kernel) -- powering off instead")
     log("battery critical: %s" % what)
     if what == "none":
         return
@@ -320,36 +342,83 @@ def act(c):
         subprocess.run(["/usr/sbin/leds-off"])
 
 
+def seconds_left(b, st):
+    """Seconds the battery lasts at the SMOOTHED draw (an average over the
+    last readings, so one busy second does not start a countdown); None
+    when the battery reports no energy or no draw."""
+    try:
+        w = float(b.get("watts") or 0)
+    except ValueError:
+        w = 0.0
+    if w > 0.05:
+        st["ema"] = w if not st.get("ema") else 0.3 * w + 0.7 * st["ema"]
+    wh, ema = b.get("wh"), st.get("ema") or 0.0
+    if wh is None or ema <= 0.05:
+        return None
+    s = wh / ema * 3600
+    return s if 0 <= s < 48 * 3600 else None
+
+
 def judge(c, b, st, now):
-    """Alerts on the way down, the critical action, and re-arming."""
+    """Alerts on the way down, the critical countdown, and re-arming.
+
+    THE COUNTDOWN STARTS ON TIME, NOT ONLY ON 1 % (1.14.573).  At 1 % a
+    50 Wh pack holds about 0.5 Wh: four minutes at 7 W, forty seconds at
+    45 W with every core compiling -- the battery was flat before a 60 s
+    countdown ended, and the machine never hibernated.  So: the countdown
+    starts when the time left falls to CRITICAL_RESERVE (what hibernating
+    itself takes) + CRITICAL_GRACE, or at CRITICAL %, whichever is first;
+    the warning is the time left minus the reserve, 10 to CRITICAL_GRACE
+    seconds; no time for even that, or 0 %, acts at once.  The line is said
+    again every 5 s with the seconds still left -- the bar fades a line
+    after a few seconds."""
     levels = sorted({int(x) for x in c.get("ALERT_LEVELS", "").replace(",", " ").split()
                      if x.isdigit()}, reverse=True)
     crit = num(c, "CRITICAL")
     cap, down = b["capacity"], b["status"] == "Discharging" and not b["ac"]
     if not down:
-        if st["pending"]:
-            tell(c, "info: battery charging -- %s called off" % c.get("CRITICAL_ACTION", "poweroff"))
-        st["fired"], st["pending"] = set(), 0.0
+        if st["deadline"]:
+            tell(c, "info: battery charging -- %s called off" % action(c))
+        st["fired"], st["deadline"], st["ema"] = set(), 0.0, 0.0
         return
+    secs = seconds_left(b, st)
     # re-arm the levels the charge is back above
     st["fired"] = {x for x in st["fired"] if cap <= x}
     due = [x for x in levels if cap <= x and x not in st["fired"] and x > crit]
-    if due and cap <= crit:
+    if due and (cap <= crit or st["deadline"]):
         st["fired"] |= set(due)        # the critical message says it all
     elif due:
         # only the lowest one: a start at 8 % is one warning, not three
         tell(c, "alert: battery %d %%%s" % (cap, left(b)))
         st["fired"] |= set(due)
-    if cap <= crit:
-        grace = num(c, "CRITICAL_GRACE")
-        if not st["pending"]:
-            st["pending"] = now
-            tell(c, "critical: battery %d %% -- %s in %d s, plug in to stop"
-                 % (cap, c.get("CRITICAL_ACTION", "poweroff"), grace))
-        if now - st["pending"] >= grace:
-            st["pending"] = 0.0
-            save_state(st)
-            act(c)
+    reserve, gmax = num(c, "CRITICAL_RESERVE"), num(c, "CRITICAL_GRACE")
+    what = action(c)
+    # no time left for a warning: now
+    if cap <= 0 or (secs is not None and secs <= reserve + 5):
+        st["deadline"] = 0.0
+        tell(c, "critical: battery %d %% -- %s now" % (cap, what))
+        save_state(st)
+        act(c)
+        return
+    if not st["deadline"]:
+        lo = min(10, gmax)              # CRITICAL_GRACE=0: no warning at all
+        if secs is not None and secs <= reserve + gmax:
+            grace = max(lo, min(gmax, int(secs - reserve)))
+        elif cap <= crit:
+            grace = gmax if secs is None else max(lo, min(gmax, int(secs - reserve)))
+        else:
+            return
+        st["deadline"], st["told"] = now + grace, 0.0
+    togo = int(round(st["deadline"] - now))
+    if togo <= 0:
+        st["deadline"] = 0.0
+        tell(c, "critical: battery %d %% -- %s now" % (cap, what))
+        save_state(st)
+        act(c)
+        return
+    if now - st.get("told", 0.0) >= 4.5:
+        tell(c, "critical: battery %d %% -- %s in %d s, plug in to stop" % (cap, what, togo))
+        st["told"] = now
 
 
 # ---- the loop ---------------------------------------------------------------
@@ -413,6 +482,9 @@ def main(argv):
         if now >= next_bat:
             one_pass(c, st, None)
             next_bat = now + max(num(c, "BAT_INTERVAL"), 2)
+            if st["deadline"]:          # counting down: every 5 s, and on time
+                next_bat = min(next_bat, now + 5,
+                               now + max(st["deadline"] - time.time(), 0.2))
         ci = num(c, "CPU_INTERVAL", float)
         if ci > 0 and now - cpu_t >= ci:
             cur = cpu_sample()

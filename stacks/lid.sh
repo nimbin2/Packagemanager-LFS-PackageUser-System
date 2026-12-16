@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.517)
+# AI-modified: Claude Opus 5.5 (1.14.572)
 # lid.sh -- closing the lid suspends the laptop; `lid off` keeps it awake.
 #
 # WHAT THE BOOK LEFT.  The acpid page's lid example runs
@@ -69,6 +69,31 @@ logger -t lid "resumed"
 EOF
 chmod 755 /etc/acpi/lid.sh
 note "wrote /etc/acpi/events/lid and /etc/acpi/lid.sh"
+
+# ONE PLACE DECIDES (1.14.572).  elogind -- installed for the desktop, and
+# started by D-Bus whenever something asks for it -- acts on the lid and on
+# the power, suspend and hibernate keys by itself (logind's defaults:
+# suspend, poweroff, ...).  Beside acpid that is a second suspend on every
+# close: the laptop went to sleep again right after it was opened.  acpid
+# decides; elogind leaves all of them alone.  The power button does nothing
+# (there is no acpid rule for it): sleep is `zzz`, off is `poweroff`.
+install -d -m755 /etc/elogind/logind.conf.d || warn "cannot create /etc/elogind/logind.conf.d"
+cat > /etc/elogind/logind.conf.d/50-lfs-pkgusr.conf << 'EOF'
+# written by lfs-pkgusr stacks/lid.sh -- acpid handles the lid
+# (/etc/acpi/lid.sh); the keys are left alone: `zzz`, `poweroff`.
+[Login]
+HandlePowerKey=ignore
+HandlePowerKeyLongPress=ignore
+HandleRebootKey=ignore
+HandleSuspendKey=ignore
+HandleHibernateKey=ignore
+HandleLidSwitch=ignore
+HandleLidSwitchExternalPower=ignore
+HandleLidSwitchDocked=ignore
+EOF
+note "wrote /etc/elogind/logind.conf.d/50-lfs-pkgusr.conf (elogind ignores the lid and the keys)"
+pgrep -x elogind >/dev/null 2>&1 \
+    && note "elogind is running: it reads that at its next start (a reboot)"
 
 # acpid reads its rules at start; HUP makes it read them again
 if pgrep -x acpid >/dev/null 2>&1; then

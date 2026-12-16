@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.562)
+# AI-modified: Claude Opus 5.5 (1.14.588)
 ############################################
 ### mytools -- everything of your own, under one package user
 ###
@@ -13,14 +13,16 @@
 # Named after the person whose software this is: the account is p_<user>,
 # so `verify`, pkg.lst and `packagemanager remove` all speak their name.
 name="${MYTOOLS_NAME:-${DESKTOP_USER:-$(cat /etc/pkgusr/desktop-user 2>/dev/null || echo mytools)}}"
-name_version="$name-1"
+# A LITERAL (1.14.564): packagemanager reads this file without running it,
+# and `info` showed "$name-1" as the version of p_n76310.
+name_version='mytools-1'
 url=''
 link=''
 pkg=''
 md5_sum=''
 info='Personal scripts and programs: the seatd-user wrapper, sway_start, the wifi script, the webcam, microphone and lid switches, and the sway helper programs.'
 installed_content=('installed_programs')
-installed_programs='wifi, sway_start, webcam, microphone, lid, cursor'
+installed_programs='wifi, sway_start, webcam, microphone, lid, cursor, mirror'
 
 # ---------------------------------------------------------------------------
 # SOURCES -- one line per thing.  Fields, separated by '|':
@@ -53,6 +55,8 @@ SOURCES=(
 'file|microphone|microphone|/usr/sbin|'
 # lid on/off: suspend on close, or keep working -- the desktop user runs it
 'file|lid|lid|/usr/bin|'
+# zzz: suspend or hibernate now, and `zzz status` -- the power group (1.14.572)
+'file|zzz|zzz|/usr/bin|'
 # syswatch: battery alerts, the critical poweroff, the battery and per-process
 # CPU for the bar (1.14.518).  Root runs it from boot: /usr/sbin.  Its boot
 # script and settings come from the services stack's syswatch step.
@@ -61,6 +65,9 @@ SOURCES=(
 # cursor: the mouse cursor's size on the fly -- sway draws it, so one
 # `seat * xcursor_theme` reaches every program and every account (1.14.562)
 'file|cursor|cursor|/usr/bin|'
+# mirror: one screen full screen on the other -- wl-mirror, without the
+# click on its window (1.14.588)
+'file|mirror|mirror|/usr/bin|'
 'tar|seatd-user|https://git.christianimmanuel.de/sway/seatd-user/archive/seatd-user.tar.gz|/usr/bin|gcc seatd-user.c -DSEATD_USER=$DESKTOP_USER -o $OUT/seatd-$DESKTOP_USER'
 # The sway helpers.  They are separate package users today; move them here by
 # uncommenting, then `packagemanager remove swas swov swbr browser`.

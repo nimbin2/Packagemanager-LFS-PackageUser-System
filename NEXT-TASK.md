@@ -8,27 +8,35 @@ copy that stopped at 1.14.320).
 
   * tty1's second login prompt: `--noissue` is on all six agetty lines
     (12-09, HANDOFF 1.14.549).  Gone after the next reboot?
-  * Before the reinstall, on the old system: `lfs-backup uncovered` (what
-    the backup leaves behind), `lfs-backup list` (u_youtube, u_gemini,
-    both vim schemes, the links ~/bin and ~/Git), then a fresh
-    `lfs-backup create --run` (HANDOFF 1.14.555, 1.14.556).  The data
-    partition (nvme0n1p8) must not be formatted.
-  * syslog (1.14.560): after the tree's setup-system step 1 wrote it,
-    `cp /mnt/lfs/etc/syslog.conf /etc/ && /etc/rc.d/init.d/sysklogd
-    restart` on the old system; then /var/log/sys.log fills.
-  * /etc/cron.daily/gitsync (the user's script) reads backup.conf itself
-    and warns about the `~` line of [app:homes].
-  * The tree restarts from snapshot at_llvm (chapters 5-6; 12-10).  Its
-    /root was cleared: copy the backup archive in again before
-    setup-system.  freetype2's check now rebuilds it in the stack itself.
-  * After the reinstall: merge's `m` for fstab (the data partition, the
-    bind), then a reboot -- ~/bin and ~/Git work once ~/Data is mounted.
+  * The data partition (nvme0n1p8) must not be formatted by any install.
+  * The full run finished 12-16 (8h 54m, exit 0).  Before its first boot:
+    sway-session put back, /etc/profile reads profile.d (done 12-16);
+    /etc/bashrc: the .new taken, then `stack system --only app-users
+    --run` for its SHARED_ line; boot-entry --run (resume= in NimGnu_dev);
+    a snapshot.
+  * After the new system's first boot: `lfs-backup merged` -- what the
+    backup took over the fresh files (yours kept beside), fstab merged,
+    what stays .new (the account databases).  ~/bin and ~/Git work once
+    ~/Data is mounted.
+  * `mirror` (1.14.588, mytools) wants a try on the real screens.
+  * `cursor 48` once in a terminal (1.14.589: system-wide, root's password),
+    then log in again; the app accounts' launchers want regenerating
+    (`packagemanager stack system --only app-users --run`) to stop passing
+    the session's old size.
+  * Hibernation on the host: `lfs-kernel boot-entry` shows which kernel
+    boots and whether its config has HIBERNATION; --run sets resume= in
+    refind.conf's NimGnu entries.  The new system: `lfs-kernel enable
+    hibernate` before its kernel build if kernel.conf lacks it.
+
+  Done by the user (12-15): syslog on the old system, the gitsync `~`
+  warning, uid/gid 1000 on the host, mpv-extended builds; the snapshot
+  restart is moot (a fresh run since).
 
 ## Run the test suite once, on the machine
 
     make check
 
-In the sandbox it reads 907 PASS / 0 FAIL (1.14.563); 1.14.554 read the same without
+In the sandbox it reads 937 PASS / 0 FAIL (1.14.591); 1.14.554 read the same without
 overlayfs (LFS_TEST_NO_OVERLAY=1).  Run it as root: as a user it
 stops at once.  It runs on an overlay copy of the system, in its own
 namespaces, and cannot change the machine (HANDOFF 1.14.550).  The machine read 875 / 48

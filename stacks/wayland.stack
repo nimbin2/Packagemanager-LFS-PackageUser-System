@@ -1,6 +1,6 @@
 # wayland.stack -- the base a Wayland desktop stands on, whichever compositor.
-# AI-modified: Claude Opus 5.5 (1.14.529)
-# stack-version: 1.14.563
+# AI-modified: Claude Opus 5.5 (1.14.574)
+# stack-version: 1.14.591
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -187,8 +187,11 @@ book   pango            # GTK4 text layout
 # built-in loaders back on.  The check loads a 1x1 PNG through the same
 # tool glib-compile-resources uses; a cached entry is re-checked every run,
 # and a failure names the rebuild.
+# ITS OUTPUT GOES TO A FILE OF ITS OWN, NEVER /dev/null (1.14.574): the
+# tool saves by renaming a new file over its output, and as root that
+# turned /dev/null into a regular file on every run -- the host's too.
 book   gdk-pixbuf \
-       expect="printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\234\143\140\000\000\000\002\000\001\110\257\244\161\000\000\000\000\111\105\116\104\256\102\140\202' > /tmp/.pixbuf-check.png && gdk-pixbuf-pixdata /tmp/.pixbuf-check.png /dev/null >/dev/null 2>&1"
+       expect="d=$(mktemp -d) && printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\234\143\140\000\000\000\002\000\001\110\257\244\161\000\000\000\000\111\105\116\104\256\102\140\202' > $d/1.png && gdk-pixbuf-pixdata $d/1.png $d/1.pixdata >/dev/null 2>&1; r=$?; rm -rf $d; exit $r"
 book   hicolor-icon-theme
 book   adwaita-icon-theme   # cursors and the default icon set
 book   gtk4

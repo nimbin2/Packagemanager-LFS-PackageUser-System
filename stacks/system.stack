@@ -1,7 +1,7 @@
 # system.stack -- the whole machine in one run: desktop, network, the base
 # (your tools, shell, PAM, the accounts), services, applications and tools.
-# stack-version: 1.14.563
-# AI-modified: Claude Opus 5.5 (1.14.545)
+# stack-version: 1.14.591
+# AI-modified: Claude Opus 5.5 (1.14.576)
 #
 #   packagemanager stack system --run --keep-going
 #
@@ -15,7 +15,8 @@
 # lists the failures at the end; run it again after fixing them.
 include avoid
 
-# 1. the desktop: wayland, graphics, media, audio, sway, the browser
+# 1. the desktop: wayland and graphics, sway and its tools, then media,
+#    audio and the browser (webkitgtk after the compositor, 1.14.576)
 include sway
 
 # 2. wired and wireless networking (net-wifi.conf for the interface)

@@ -1,6 +1,6 @@
 # services.stack -- the boot-time services a SysV desktop needs.
-# stack-version: 1.14.563
-# AI-modified: Claude Opus 5.5 (1.14.559)
+# stack-version: 1.14.591
+# AI-modified: Claude Opus 5.5 (1.14.577)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -110,6 +110,12 @@ tar    blfs-bootscripts \
 cfg    bootscripts \
        expect='{ ! command -v dhcpcd >/dev/null 2>&1 || { { test -e /lib/services/dhcpcd || test -e /usr/lib/services/dhcpcd; } && ls /etc/sysconfig/ifconfig.* >/dev/null 2>&1; }; } && bash "${PM_STACK_DIR:-/etc/pkgusr/stacks}/bootscripts.sh" --check'
 
+# WHAT IS STILL MISSING TO BRING A LINK UP -- after the boot scripts
+# (1.14.577).  It sat in network.stack, before blfs-bootscripts installs
+# the wpa and dhcpcd services it checks for, and failed in every fresh
+# build.  Your part (net-wifi.conf: the SSID) is printed, not failed.
+check  net-wifi
+
 # EVERY MOUNT POINT /etc/fstab NAMES (1.14.488).  The fstab came back from
 # the old system and mountfs stopped the boot: "S40mountfs ... exited with
 # a return value of 1".  mountpoints.sh makes the missing ones -- inside a
@@ -125,8 +131,10 @@ cfg    mountpoints \
 # (echo mem > /sys/power/state) unless /run/lid/keep-awake exists.  That
 # file is the switch: `lid off` / `lid on` (mytools); every boot starts
 # with suspend-on-close.  After acpid, the bootscripts and power (/run/lid).
+# elogind is told to ignore the lid and the power/suspend keys (1.14.572):
+# acpid is the one that decides, and the power button does nothing.
 cfg    lid \
-       expect='grep -q lfs-pkgusr /etc/acpi/lid.sh 2>/dev/null && grep -q "%e" /etc/acpi/events/lid 2>/dev/null'
+       expect='grep -q lfs-pkgusr /etc/acpi/lid.sh 2>/dev/null && grep -q "%e" /etc/acpi/events/lid 2>/dev/null && grep -q "^HandleLidSwitch=ignore" /etc/elogind/logind.conf.d/50-lfs-pkgusr.conf 2>/dev/null'
 
 # LEDS OFF -- at every boot (a udev rule) and after a resume (the lid
 # script runs leds-off).  The list is /etc/sysconfig/leds, written once:

@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.563)
+# AI-modified: Claude Opus 5.5 (1.14.591)
 # End-to-end test for lfs crosschain script generation.
 #
 # Builds a REAL (tiny) package through a REAL generated script: unpack from a
@@ -1730,7 +1730,8 @@ if [ -f "$helper_src" ]; then
     grep -q 'find "\${SNAP_ROOT:-/}"' "$helper_src" \
         && ok "snapshots work when the tracked root is /" \
         || bad "snapshot find would be given an empty path"
-    grep -q "filesystem is the authority" "$helper_src" \
+    # (1.14.585: the disk and /etc/group only -- "THE SYSTEM AS IT IS")
+    grep -q "THE SYSTEM AS IT IS" "$helper_src" \
         && ok "the export lists directories that really carry a group" \
         || bad "the export only lists remembered decisions"
 fi
@@ -3961,7 +3962,8 @@ FIXCONF
         _cp="$(sed -n '/^configure_pkg()/,/^}/p' "$_fx3"/install_zzshadow-*)"
         printf '%s' "$_cp" | grep -q '^touch /etc/zz-top-level' \
             || _p="$_p;a top-level configure block was lost"
-        printf '%s' "$_cp" | grep -q '^cat > /etc/pam.d/login' \
+        # (1.14.583: a configuration's cat > FILE is pkgusr_config_write FILE)
+        printf '%s' "$_cp" | grep -qE '^(cat >|pkgusr_config_write) /etc/pam.d/login' \
             || _p="$_p;a block inside a sub-section of the configuration is dropped"
         printf '%s' "$_cp" | grep -q '^for PROGRAM in chfn' \
             || _p="$_p;the loop in the last sub-section is dropped"
@@ -5040,9 +5042,11 @@ if [ -f "$_ms" ] && [ -f "$_sw3" ]; then
     # next: ..." -- so `stack media --run` looked like it was about to
     # rebuild glib2 and everything under it.  A run builds what is MISSING
     # and never touches an installed package (1.14.225).
-    grep -q 'to build (missing)' "$pm_src" \
+    # (1.14.580: "to build" lists only what a pending entry builds; the
+    # behind line says a run does not update)
+    grep -q '"  to build : %d (%s%s) -- the next run builds them"' "$pm_src" \
         || _p="$_p;the status still presents missing packages as a build plan"
-    grep -q 'Installed packages are NOT' "$pm_src" \
+    grep -q 'a run does not update them; this does' "$pm_src" \
         || _p="$_p;nothing says a stack run leaves installed packages alone"
     # the SHAPE: the phrase in a printed string, not in the comment that
     # explains why it was dropped (fifth time prose has failed a code check)
@@ -5651,12 +5655,13 @@ for t in me:
 # and in the same relative order
 if [t for t in sw if t in me] != me:
     problems.append("the included entries are reordered")
-# the include lands after what webkitgtk needs and before the compositor
+# the include lands after what webkitgtk needs -- and AFTER the compositor
+# (1.14.576: "i see webkitgtk getting compiled before sway")
 for need in ("gtk4", "libsoup3", "mesa"):
     if need in sw and sw.index(need) > sw.index("webkitgtk"):
         problems.append("%s comes after webkitgtk" % need)
-if "sway" in sw and sw.index("sway") < sw.index("webkitgtk"):
-    problems.append("the compositor is built before the media chain")
+if "sway" in sw and sw.index("sway") > sw.index("webkitgtk"):
+    problems.append("the media chain (webkitgtk) is built before the compositor")
 print("BAD: " + "; ".join(problems) if problems else "OK")
 PYINC
 )"
@@ -10048,17 +10053,21 @@ else:
     pm.os.path.isdir = lambda p: False if "systemd" in p else _isdir(p)
     pm.shutil.which = lambda x: None
     pm.pkgusr_home = lambda n: _sd
+    # 1.14.564: what boots the system decides, in one place
+    _sis = pm._system_is_systemd
+    pm._system_is_systemd = lambda root="/": False
     try:
         _got = pm._systemctl_users(_steps)
         if [r[0] for r in _got] != ["foo"]:
             problems.append("the systemctl scan misreads which scripts need it")
         if not _got or len(_got[0]) < 3 or not str(_got[0][2]).endswith("install_foo-1.0"):
             problems.append("the systemctl hint does not say which file to edit")
-        pm.shutil.which = lambda x: "/usr/bin/systemctl"
+        pm._system_is_systemd = lambda root="/": True
         if pm._systemctl_users(_steps):
             problems.append("it warns about systemctl on a system that has it")
     finally:
         pm.os.path.isdir, pm.shutil.which, pm.pkgusr_home = _isdir, _which, _home
+        pm._system_is_systemd = _sis
 
 if problems:
     for p in problems: print("  FAIL  %s" % p)
@@ -13472,6 +13481,9 @@ PYE
       group_exists() { return 1; }
       user_in_group() { return 1; }
       eval "$(_slice_fn "$helper_src" sanitise_group_name)"
+      # 1.14.569: the decisions are read through these two
+      eval "$(_slice_fn "$helper_src" _canon_dirs; _slice_fn "$helper_src" _collector_decided)"
+      say() { echo "$*"; }
       eval "$(_slice_fn "$helper_src" choose_collector_group)"
       # a missing helper must FAIL, not skip: an empty result reading as a
       # pass is the trap this suite has fallen into twice
@@ -15802,6 +15814,7 @@ if [ "$(id -u)" = 0 ] && command -v groupadd >/dev/null 2>&1; then
                 echo 'create_collector_group(){ groupadd "$1" 2>/dev/null; }'
                 echo 'add_to_group(){ :; }'
                 echo 'group_exists(){ getent group "$1" >/dev/null 2>&1; }'
+                echo '_collector_decided(){ return 1; }'; echo '_record_collector_dir(){ :; }'
                 _slice_fn "$helper_src" sanitise_group_name
                 _slice_fn "$helper_src" collector_group_for
                 _slice_fn "$helper_src" unprefix_pkg_user
@@ -16359,7 +16372,8 @@ if [ -f "$_stk" ]; then
             && _p="$_p;a book entry other than git sits after the extras marker"
     fi
 fi
-grep -q 'packages: %d of %d installed' "$pm_src" \
+# (1.14.580: the counts live in the overview's PACKAGES column, once)
+grep -q '_stack_pkg_counts(args.name, rows, _done_any, _walk)' "$pm_src" \
     || _p="$_p;--status counts entries but not the packages they pull in"
 grep -q 'if not getattr(args, "status", False):' "$pm_src" \
     || _p="$_p;--status still prints the whole entry table"
@@ -21910,7 +21924,7 @@ if [ -f "$pm_src" ]; then
     # page says the build is limited by "a COMBINATION of --jobs <N> on each
     # invocation of ./x.py and CARGO_BUILD_JOBS"; with only the variable set
     # it used every core.
-    _jp="$(grep -A22 '_jobs = opts.pop' "$pm_src")"
+    _jp="$(sed -n '/_jobs = opts.pop/,/_wrap = opts.pop/p' "$pm_src")"
     printf '%s' "$_jp" | grep -q 'x\.py' \
         || _p="$_p;./x.py is never given a job limit"
     printf '%s' "$_jp" | grep -q 'cargo' \
@@ -23307,8 +23321,10 @@ fi
 _nw="$(dirname "$LFS_TOOL")/stacks/net-wifi.sh"
 if [ -f "$_nw" ]; then
     bash -n "$_nw" || _p="$_p;net-wifi.sh does not parse"
-    grep -qE '^check +net-wifi' "$_ns" 2>/dev/null \
-        || _p="$_p;the wifi check is not in the stack that installs wifi"
+    # (1.14.577: after the boot scripts it checks for -- services.stack,
+    #  which system.stack runs after network.stack)
+    grep -qE '^check +net-wifi' "$(dirname "$LFS_TOOL")/stacks/services.stack" 2>/dev/null \
+        || _p="$_p;the wifi check is not in the stack that installs its services"
     # THE SERVICE NAMES COME OFF THE DISK.  Which variable the wpa service
     # chains through differs between bootscript releases, and a remembered
     # one is how you get a joined link with no address.
@@ -23704,7 +23720,7 @@ PYRICE
     _ph2="$(dirname "$LFS_TOOL")/lfs-phases"
     if [ -f "$_ph2" ]; then
         _fe="$(_slice_fn "$_ph2" _pp_fetch)"
-        printf '%s' "$_fe" | grep -q -- '-O "$out"' \
+        printf '%s' "$_fe" | grep -q -- '-O "$out.part"' \
             || _p="$_p;a download does not land under the name pkg= declares"
         # -O leaves an empty file on a 404 and -c would resume it for ever
         printf '%s' "$_fe" | grep -q 'rm -f "$out"' \
@@ -24544,9 +24560,9 @@ _sd2="$(dirname "$LFS_TOOL")/stacks"
 if [ -f "$_sd2/shell-env.sh" ]; then
     bash -n "$_sd2/shell-env.sh" || _p="$_p;shell-env.sh does not parse"
     # the /etc/bashrc it writes is itself valid, and does the three things
+    # (1.14.591: one writer -- lfs-helper's _bashrc_text, which this step runs)
     _br="$T/bashrc"; mkdir -p "$(dirname "$_br")"
-    sed -n "/^cat > \"\$_dest\" <<'BASHRC'$/,/^BASHRC$/p" "$_sd2/shell-env.sh" \
-        | sed '1d;$d' > "$_br"
+    bash -c "$(sed -n '/^_bashrc_text()/,/^}/p' "$(dirname "$LFS_TOOL")/lfs-helper")"'; _bashrc_text' > "$_br"
     [ -s "$_br" ] || _p="$_p;no /etc/bashrc is generated"
     bash -n "$_br" || _p="$_p;the generated /etc/bashrc does not parse"
     grep -q "alias ls='ls --color=auto'" "$_br" \
@@ -24558,11 +24574,11 @@ if [ -f "$_sd2/shell-env.sh" ]; then
     grep -q 'complete -A user su' "$_br" \
         || _p="$_p;su does not complete user names"
     # and it really takes effect in a shell
-    _o="$(bash -c '. "'"$_br"'" >/dev/null 2>&1; alias ls; complete -p su' 2>/dev/null)"
+    _o="$(bash -c 'PS1="x "; . "'"$_br"'" >/dev/null 2>&1; alias ls; complete -p su' 2>/dev/null)"
     case "$_o" in *"ls --color=auto"*) ;; *) _p="$_p;the ls alias does not take effect" ;; esac
     case "$_o" in *"complete -u su"*) ;; *) _p="$_p;su completion does not take effect" ;; esac
     # an existing /etc/bashrc must not be clobbered -- people edit that file
-    grep -q '_dest=/etc/bashrc.new' "$_sd2/shell-env.sh" \
+    grep -q '_bashrc_text | _write_if_absent "$_brc"' "$(dirname "$LFS_TOOL")/lfs-helper" \
         || _p="$_p;an existing /etc/bashrc would be overwritten"
     # package users share /etc/pkgusr/bashrc; they should get it too
     grep -q '/etc/pkgusr/bashrc' "$_sd2/shell-env.sh" \
@@ -25315,8 +25331,10 @@ if [ -f "$_k" ]; then
     #  vmlinuz beside vmlinuz-test -- replaced it, see HANDOFF-history)
     grep -qE '^KERNEL_NAME=vmlinuz(_new)?$' "$_kc" \
         || _p="$_p;the shipped kernel name is not the author's"
-    grep -q '^JOBS=-j14$' "$_kc" \
-        || _p="$_p;the shipped job count is not the author's default"
+    # -j14 was the author's for a 16-thread laptop; on the next machine
+    # (24) "why do we have that -j14 here?" -- none ships (1.14.565)
+    grep -qE '^[[:space:]]*JOBS=' "$_kc" \
+        && _p="$_p;kernel.conf ships a job count from another machine"
     grep -q '^PKG=' "$_kc" || _p="$_p;the config does not name the package user"
     grep -q 'THE KERNEL IS A PACKAGE' "$_k" || _p="$_p;the kernel is not built as a package"
     grep -q 'packagemanager add-user "$PKG"' "$_k" || _p="$_p;the account is not created"
@@ -25591,7 +25609,7 @@ RELJSON
         /THE HOST.S BOOT DIRECTORY IS NOT THIS TREE/ { skip = 1 }
         skip && /^    fi$/ { skip = 0; next }
         !skip')"
-    printf '%s\n' "$_kg" | grep -q 'already holds a kernel that is not this system' \
+    printf '%s\n' "$_kg" | grep -q 'holds another system.s kernel' \
         || _p="$_p;the shared-ESP stop is gone"
     [ "$(printf '%s\n' "$_kg_rest" | grep -c 'exit 1')" = 0 ] \
         || _p="$_p;the chroot case is still fatal"
@@ -27332,6 +27350,8 @@ case "$*" in
                 else echo "  --  1. x"; fi ;;
     "bootstrap --run --yes") echo "pm bootstrap" >> "$d/log"; touch "$d/boot-done" ;;
     "stack system --run --yes -k") echo "pm stack" >> "$d/log"; exit "$(cat "$d/stack-rc" 2>/dev/null || echo 0)" ;;
+    "stack system --overview") echo "  STACK  DONE" ;;     # a view (1.14.576), not a step
+    "stack system --status") ;;                             # the walk, primed beside step 7 (1.14.579)
     *) echo "pm ?? $*" >> "$d/log" ;;
 esac
 STUB
@@ -27349,26 +27369,32 @@ STUB
     printf '%s' "$_o0" | grep -q 'lfs-helper setup-system .*--run' || _p="$_p;the dry run does not say how to run it"
     echo 1 > "$_S/stack-rc"
     _o1="$(_ssr --run)"; _r1=$?
-    [ "$(tr '\n' ' ' < "$_S/log")" = "backup restore pm bootstrap kernel pm stack backup restore missing-only " ] \
-        || _p="$_p;the steps do not run in order (restore, bootstrap, kernel, stacks, restore -- even after a failed stack): $(tr '\n' ' ' < "$_S/log")"
+    # (1.14.575: the merge runs by itself -- --auto -- terminal or not)
+    # (1.14.584: step 8 is two restores -- the rest, and what of 3 waited)
+    [ "$(tr '\n' ' ' < "$_S/log")" = "backup restore backup merge pm bootstrap kernel pm stack backup restore backup restore missing-only backup merge " ] \
+        || _p="$_p;the steps do not run in order (restore, merge, bootstrap, kernel, stacks, restore, merge -- even after a failed stack): $(tr '\n' ' ' < "$_S/log")"
     [ "$_r1" != 0 ] && printf '%s' "$_o1" | grep -q 'stopped at step 7' \
         || _p="$_p;a failing stack does not stop with the step named (rc $_r1)"
-    printf '%s' "$_o1" | grep -q 'no terminal: merge later' || _p="$_p;merge without a terminal is not deferred"
     : > "$_S/log"; echo 0 > "$_S/stack-rc"
     # after a reboot the chroot has no ESP: verify fails, the kernel is
     # still installed -- setup-system's own record says so (1.14.472)
     [ -s "$_S/state/progress/setup-system.kernel" ] || _p="$_p;a finished kernel step is not recorded"
     rm -f "$_S/k-done"
     _o2="$(_ssr --run)"; _r2=$?
-    [ "$(tr '\n' ' ' < "$_S/log")" = "backup restore pm stack backup restore missing-only " ] \
+    [ "$(tr '\n' ' ' < "$_S/log")" = "pm stack backup restore backup restore missing-only backup merge " ] \
         || _p="$_p;the second run redoes finished steps or skips the second restore: $(tr '\n' ' ' < "$_S/log")"
     [ "$_r2" = 0 ] && printf '%s' "$_o2" | grep -q 'Your system is set up' || _p="$_p;a complete run does not end cleanly (rc $_r2)"
     # merged once (with a terminal) = decided: the next run does not offer
     # every .new again (1.14.470: kernel.conf's ESP came back as the host's)
     md5sum < "$_S/a.tgz" | cut -d' ' -f1 > "$_S/state/progress/setup-system.merged"
     : > "$_S/log"; _ssr --run >/dev/null
-    [ "$(tr '\n' ' ' < "$_S/log")" = "pm stack backup restore missing-only " ] \
+    [ "$(tr '\n' ' ' < "$_S/log")" = "pm stack backup restore backup restore missing-only backup merge " ] \
         || _p="$_p;a merged archive is restored and merged again: $(tr '\n' ' ' < "$_S/log")"
+    # --ask: one by one, which needs a terminal -- without one it waits
+    rm -f "$_S/state/progress/setup-system.merged"; : > "$_S/log"
+    _o3="$(_ssr --run --ask)"
+    printf '%s' "$_o3" | grep -q 'no terminal: merge later' || _p="$_p;--ask without a terminal is not deferred"
+    grep -q 'backup merge' "$_S/log" && _p="$_p;--ask merged without a terminal"
     bash "$(dirname "$LFS_TOOL")/lfs-helper" --help 2>&1 | grep -q 'setup-system' || _p="$_p;setup-system is not in the help"
     # 1.14.557: fstab is `m` -- the old mounts (a data partition) come along
     bash "$(dirname "$LFS_TOOL")/lfs-helper" setup-system -h 2>&1 | grep -q 'fstab -- `m`' \
@@ -27440,20 +27466,24 @@ _K="$T/k468"; rm -rf "$_K"; mkdir -p "$_K/esp/EFI/NimGnu" "$_K/esp/EFI/refind" "
 : > "$_K/esp/EFI/NimGnu/vmlinuz"
 eval "$(_slice_fn "$_lk" _esp_name_bad)"
 eval "$(_slice_fn "$_lk" _esp_dir_is_ours)"   # _esp_name_bad asks it (1.14.552)
+eval "$(_slice_fn "$_lk" _esp_dir_whose)"; eval "$(_slice_fn "$_lk" _esp_replace_ok)"   # and these (1.14.575)
 eval "$(_slice_fn "$_lk" _root_options)"
 eval "$(_slice_fn "$_lk" _write_refind_linux_conf)"
+# 1.14.572: root= by PARTUUID, resume=, an entry kept up to date
+for _f in _kdev_spec _swapfile_offset _resume_options _boot_options; do eval "$(_slice_fn "$_lk" $_f)"; done
 if type _esp_name_bad >/dev/null 2>&1 && type _write_refind_linux_conf >/dev/null 2>&1; then
     _esp_name_bad "$_K/esp/EFI" NimGnu >/dev/null || _p="$_p;the host's kernel directory is accepted as a name"
     _esp_name_bad "$_K/esp/EFI" "my lfs" >/dev/null || _p="$_p;a name with a space is accepted"
     _esp_name_bad "$_K/esp/EFI" LFS >/dev/null && _p="$_p;an empty directory is refused"
     _esp_name_bad "$_K/esp/EFI" NewOne >/dev/null && _p="$_p;a fresh name is refused"
     printf '# fstab\nUUID=aaaa-1  /  btrfs  rw,noatime,subvol=@lfs  0 1\nUUID=bbbb  /boot/efi  vfat  noauto  0 2\n' > "$_K/fstab"
-    [ "$(_root_options "$_K/fstab")" = "root=UUID=aaaa-1 ro rootfstype=btrfs rootflags=subvol=@lfs" ] \
-        || _p="$_p;btrfs root options: $(_root_options "$_K/fstab")"
+    # no such partition here: named as fstab names it (1.14.572 block: PARTUUID)
+    [ "$(_root_options "$_K/fstab" 2>/dev/null)" = "root=UUID=aaaa-1 ro rootfstype=btrfs rootflags=subvol=@lfs" ] \
+        || _p="$_p;btrfs root options: $(_root_options "$_K/fstab" 2>&1)"
     printf '/dev/nvme0n1p5 / ext4 defaults 1 1\n' > "$_K/fstab2"
     [ "$(_root_options "$_K/fstab2")" = "root=/dev/nvme0n1p5 ro rootfstype=ext4" ] \
         || _p="$_p;ext4 root options: $(_root_options "$_K/fstab2")"
-    _write_refind_linux_conf "$_K/esp/EFI/LFS" "$_K/fstab" >/dev/null \
+    _write_refind_linux_conf "$_K/esp/EFI/LFS" "$_K/fstab" >/dev/null 2>&1 \
         && grep -q '^"Boot this system" *"root=UUID=aaaa-1 ro rootfstype=btrfs rootflags=subvol=@lfs"$' "$_K/esp/EFI/LFS/refind_linux.conf" \
         || _p="$_p;refind_linux.conf is not written from the fstab"
     echo keep > "$_K/esp/EFI/LFS/refind_linux.conf"
@@ -27599,6 +27629,7 @@ printf '"Boot this system"   "root=UUID=aaaa-1 ro rootfstype=btrfs"\n' > "$_K/EF
 printf 'UUID=aaaa-1 / btrfs rw 0 1\n' > "$_K/fstab"
 eval "$(_slice_fn "$_lk" _root_options)"; eval "$(_slice_fn "$_lk" _esp_dir_is_ours)"
 eval "$(_slice_fn "$_lk" _esp_name_bad)"; eval "$(_slice_fn "$_lk" _local_set_esp)"
+eval "$(_slice_fn "$_lk" _esp_dir_whose)"; eval "$(_slice_fn "$_lk" _esp_replace_ok)"
 if type _esp_name_bad >/dev/null 2>&1 && type _local_set_esp >/dev/null 2>&1; then
     _esp_name_bad "$_K/EFI" NimGnu-dev "$_K/fstab" >/dev/null \
         && _p="$_p;this system's own ESP directory is refused as another system's"
@@ -27757,7 +27788,7 @@ PYGX
 case "$_gx" in *"gdk-pixbuf-pixdata"*) ;; *) _p="$_p;gdk-pixbuf has no load check" ;; esac
 # the PNG the check writes is a real PNG
 _gpng="$T/pb478.png"
-bash -c "$(printf '%s' "$_gx" | sed 's/ && gdk-pixbuf-pixdata.*//; s|/tmp/.pixbuf-check.png|'"$_gpng"'|')" 2>/dev/null
+bash -c "$(printf '%s' "$_gx" | sed 's/ && gdk-pixbuf-pixdata.*//; s/^d=\$(mktemp -d) && //; s|\$d/1.png|'"$_gpng"'|')" 2>/dev/null
 python3 - "$_gpng" <<'PYPN' 2>/dev/null || _p="$_p;the check's PNG is not a valid PNG"
 import sys, zlib, struct
 b = open(sys.argv[1], "rb").read()
@@ -27919,15 +27950,20 @@ STUB
              bash "$(dirname "$LFS_TOOL")/lfs-helper" setup-system "$_S/a.tgz" --run < /dev/null 2>&1; }
     echo 1 > "$_S/stack-rc"; _o="$(_ssr)"
     _l="$(cat "$_S/log")"
-    printf '%s\n' "$_l" | grep -qx 'backup restore --run --skip init,yours' \
+    # (1.14.584: step 3 takes only what the build reads; step 8 the rest,
+    # and of 3's sections what waited for its directory)
+    printf '%s\n' "$_l" | grep -qx 'backup restore --run --only tools,build,dev,boot' \
         || _p="$_p;step 3 restores the boot scripts before the packages: $(printf '%s' "$_l" | head -1)"
-    printf '%s\n' "$_l" | grep -qx 'backup restore --run --missing-only --skip init,yours' \
-        || _p="$_p;after a failed 7, step 8 does not keep the boot scripts back: $(printf '%s' "$_l" | tail -1)"
+    printf '%s\n' "$_l" | grep -qx 'backup restore --run --skip tools,build,dev,boot,init,yours' \
+        || _p="$_p;after a failed 7, step 8 does not keep the boot scripts back: $(printf '%s' "$_l" | tr '\n' '|')"
+    printf '%s\n' "$_l" | grep -qx 'backup restore --run --missing-only --only tools,build,dev,boot' \
+        || _p="$_p;after a failed 7, step 8 forgets what of step 3 waited"
     printf '%s\n' "$_l" | grep -q -- '--make-dirs' && _p="$_p;--make-dirs ran after a failed step 7"
     printf '%s' "$_o" | grep -q 'wait for a clean step 7' || _p="$_p;step 8 does not say what waits"
     : > "$_S/log"; echo 0 > "$_S/stack-rc"; _ssr >/dev/null
-    grep -qx 'backup restore --run --missing-only --make-dirs' "$_S/log" \
-        || _p="$_p;after a clean 7, step 8 does not take the boot scripts and make the directories: $(tail -1 "$_S/log")"
+    grep -qx 'backup restore --run --skip tools,build,dev,boot --make-dirs' "$_S/log" \
+        && grep -qx 'backup restore --run --missing-only --only tools,build,dev,boot --make-dirs' "$_S/log" \
+        || _p="$_p;after a clean 7, step 8 does not take the boot scripts and make the directories: $(tr '\n' '|' < "$_S/log")"
     grep -n '_ss_merge' "$(dirname "$LFS_TOOL")/lfs-helper" | awk -F: '$1 > 0' | wc -l | grep -qv '^[012]$' \
         || _p="$_p;step 8 does not merge what it offered"
     rm -rf "$_S"
@@ -28581,18 +28617,17 @@ g = next(e for e in apps if e["opts"].get("name") == "google")
 print("GOOGLE", m._app_line(g))
 PYA1
 )"
-for _w in "ACCOUNTS browser chatgpt claude claws-mail codeberg deepseek discord dokus gemini git github grok libreoffice mercury mpv nrwgpt private reddit signal tesseract youtube" \
-          "LAUNCHERS 30" "KEYS-UNIQUE True" "ORDER True True True True True" "CONF-LINES 0" \
+for _w in "ACCOUNTS browser browser-big chatgpt claude claws-mail codeberg deepseek discord dokus gemini git github grok libreoffice mercury mpv nrwgpt private reddit signal tesseract youtube" \
+          "LAUNCHERS 29" "KEYS-UNIQUE True" "ORDER True True True True True" "CONF-LINES 0" \
           "GOOGLE browser | google | browser-mini https://www.google.com/search?q={https://www.google.com/} --download-dir ~/Shared | display,audio | yes | yes | yes | - | "; do
     printf '%s\n' "$_a1" | grep -qxF "$_w" || _p="$_p;expected '$_w': $(printf '%s' "$_a1" | grep -m1 -E "^${_w%% *}|Error")"
 done
 # app-users.sh --check: what the step keeps true, from the stacks' accounts
 _cw1="$T/chk501"; mkdir -p "$_cw1/bin"
 printf '#!/bin/sh\ncase "$*" in "user app-lines --names") echo mail ;; "config --show user-prefix") echo u_ ;; esac\n' > "$_cw1/pm"
-# (1.14.543: the session script, the profile and mpv's script carry the one umpv socket)
-printf '#!/bin/sh\nmkdir -p "$d/umpv"\n' > "$_cw1/xrs"; chmod +x "$_cw1/pm" "$_cw1/xrs"
-mkdir -p "$_cw1/profile.d"; printf 'export UMPV_SOCKET_DIR=x\n' > "$_cw1/profile.d/xdg-runtime-share.sh"
-printf -- '-- umpv-shared\n' > "$_cw1/umpv-shared.lua"
+# (1.14.574: the profile names the one player, mpv-extended; umpv's script is gone)
+printf '#!/bin/sh\n' > "$_cw1/xrs"; chmod +x "$_cw1/pm" "$_cw1/xrs"
+mkdir -p "$_cw1/profile.d"; printf 'export MPVX_USER=a MPVX_SHARE=group MPVX_GROUP=g\n' > "$_cw1/profile.d/xdg-runtime-share.sh"
 printf '#!/bin/sh\ncase "$1 $2" in "passwd u_mail") echo "u_mail:x:1:1::/home/shared_user/u_mail:/bin/bash" ;; "group install") echo "install:x:9999:p_a,$(cat %s/inst)" ;; *) exit 2 ;; esac\n' "$_cw1" > "$_cw1/bin/getent"
 chmod +x "$_cw1/bin/getent"
 printf 'auth sufficient pam_exec.so quiet /etc/pam.d/su_u_user\n' > "$_cw1/su"
@@ -29213,8 +29248,10 @@ fi
 # source; the install copies only mpv.  package-fixes.conf [mpv]
 # install_after puts it in, at the end of install_pkg, from the source top.
 _p=""
-grep -A8 '^\[mpv\]' "$(dirname "$LFS_TOOL")/stacks/package-fixes.conf" | grep -q '^install_after = install -vm755 TOOLS/umpv /usr/bin/umpv$' \
-    || _p="$_p;package-fixes.conf does not install umpv with mpv"
+# (1.14.574: mpv-extended is the player -- mpv installs no umpv any more;
+#  the mechanism stays, tested below on a made-up package)
+grep -q 'TOOLS/umpv' "$(dirname "$LFS_TOOL")/stacks/package-fixes.conf" \
+    && _p="$_p;package-fixes.conf still installs umpv with mpv"
 _ia="$T/ia510"; rm -rf "$_ia"; mkdir -p "$_ia/src/TOOLS" "$_ia/src/build" "$_ia/bin"
 printf '#!/usr/bin/env python3\n' > "$_ia/src/TOOLS/umpv"
 printf '%s\n' '#!/bin/bash' 'name=mpvx' 'build_pkg() {' 'meson setup ..' '}' '' \
@@ -29248,7 +29285,7 @@ rm -rf "$_ia"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
-    ok "umpv is installed with mpv: install_after runs at the end of the install, from the source top"
+    ok "install_after runs at the end of the install, from the source top; mpv brings no umpv now"
 fi
 
 # ---- package-fixes.conf is the tools' file  (1.14.511) ---------------------- #
@@ -29266,7 +29303,7 @@ if [ -f "$_pf" ]; then
     printf '\n# MY MACHINE\n' >> "$_mf/etc/pkgusr/stacks/machine.conf"
     rm -f "$_mf/etc/pkgusr/stacks/.shipped/machine.conf"
     _o="$( cd "$(dirname "$LFS_TOOL")" && make install DESTDIR="$_mf" 2>&1 )"
-    grep -q 'TOOLS/umpv' "$_pf" || _p="$_p;package-fixes.conf without a record is kept as the user's"
+    grep -q '^\[bluez\]$' "$_pf" || _p="$_p;package-fixes.conf without a record is kept as the user's"
     grep -q '^# an older release$' "$_pf.bak" 2>/dev/null || _p="$_p;the old package-fixes.conf is not kept as .bak"
     [ ! -e "$_pf.new" ] || _p="$_p;a package-fixes.conf.new is still written"
     grep -q '^# MY MACHINE$' "$_mf/etc/pkgusr/stacks/machine.conf" \
@@ -29476,45 +29513,9 @@ else
     ok "migrate-scripts leaves the LFS book's scripts to lfs (gcc is not BLFS's GCC page)"
 fi
 
-# ---- umpv runs as u_mpv: one socket owner  (1.14.516) ---------------------- #
-#     srw------- 1 u_mpv nimgnu_xdg-runtime 0 Dec  4 09:23 /tmp/xdg-n76310/.umpv
-# "the first user touching the socket file will be the only one able to use
-# it".  umpv finds its player through that socket; whoever started mpv owns
-# it, mode 600.  umpv is now a launcher of the mpv account like the
-# playlists: every call reaches the player as u_mpv.
-_p=""
-_um="$T/umpv516"; rm -rf "$_um"; mkdir -p "$_um/home"
-_uo="$(PKGUSR_CONFIG=/dev/null python3 - "$(dirname "$LFS_TOOL")/packagemanager" "$(dirname "$LFS_TOOL")/stacks/media.stack" "$_um/home" 2>&1 <<'PYUM'
-import sys, types
-m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
-es = [e for e in m._parse_stack_file(sys.argv[2]) if e["kind"] == "app" and e["opts"].get("name") == "umpv"]
-print("N", len(es))
-if es:
-    print("LINE", m._app_line(es[0]))
-m._home_of = lambda u: sys.argv[3]
-m._app_home = lambda u: "/home/shared_user/" + u
-m._run = lambda *a, **k: None
-m.printInfo = lambda *a, **k: None
-m._write_launcher("bob", "u_mpv", "/usr/bin/umpv {}", "umpv")
-PYUM
-)"
-printf '%s\n' "$_uo" | grep -qx 'N 1' || _p="$_p;media.stack has no umpv entry on the mpv account: $(printf '%s' "$_uo" | tr '\n' '|')"
-printf '%s\n' "$_uo" | grep -q '^LINE mpv | umpv | /usr/bin/umpv {} | display,audio,umpv | no | no | yes' \
-    || _p="$_p;the umpv line is not a launcher without a menu entry: $(printf '%s' "$_uo" | grep '^LINE')"
-_lf="$_um/home/bin/umpv"
-if [ -f "$_lf" ]; then
-    grep -q "^T=(/usr/bin/umpv '{}')$" "$_lf" || _p="$_p;the launcher does not run the real umpv by its path: $(grep '^T=' "$_lf")"
-    grep -q 'su - u_mpv -c "\$RUN"' "$_lf" || _p="$_p;the launcher does not run umpv as u_mpv"
-    bash -n "$_lf" || _p="$_p;the launcher does not parse"
-else
-    _p="$_p;no ~/bin/umpv launcher written"
-fi
-rm -rf "$_um"
-if [ -n "$_p" ]; then
-    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
-else
-    ok "umpv is a launcher of the mpv account: one socket owner, whoever calls it"
-fi
+# ---- umpv runs as u_mpv  (1.14.516) -- gone in 1.14.574 -------------------- #
+# mpv-extended is the one player now, run by the main user; the u_mpv umpv
+# launcher went with umpv.  The mpv-extended block (1.14.574) tests that.
 
 # ---- LEDs that stay off: the ThinkPad lid dot  (1.14.517) ------------------ #
 #     echo 0 >  /sys/class/leds/tpacpi\:\:lid_logo_dot/brightness
@@ -29601,8 +29602,10 @@ _sw 17; _sw 9; _sw 1
 _sw 1; echo Charging > "$_W/ps/BAT0/status"; echo 1 > "$_W/ps/AC/online"; _sw 2
 echo Discharging > "$_W/ps/BAT0/status"; echo 0 > "$_W/ps/AC/online"; _swc 0 0; _sw 1
 sleep 0.6; kill "$_rd" 2>/dev/null; wait "$_rd" 2>/dev/null
-printf 'alert: battery 18 %% -- 1:12 left\nalert: battery 9 %% -- 1:12 left\ncritical: battery 1 %% -- poweroff in 60 s, plug in to stop\ninfo: battery charging -- poweroff called off\ncritical: battery 1 %% -- poweroff in 0 s, plug in to stop\n' > "$_W/want"
-cmp -s "$_W/got" "$_W/want" || _p="$_p;swbr is not told exactly this: $(tr '\n' '|' < "$_W/got" 2>/dev/null)"
+# 1.14.573: the countdown is said again on every pass (its seconds depend on
+# timing), and a grace of 0 says "now" before it acts
+_want='^alert: battery 18 % -- 1:12 left\|alert: battery 9 % -- 1:12 left\|critical: battery 1 % -- poweroff in 60 s, plug in to stop\|(critical: battery 1 % -- poweroff in [0-9]+ s, plug in to stop\|)?info: battery charging -- poweroff called off\|critical: battery 1 % -- poweroff now\|$'
+tr '\n' '|' < "$_W/got" 2>/dev/null | grep -qE "$_want" || _p="$_p;swbr is not told exactly this: $(tr '\n' '|' < "$_W/got" 2>/dev/null)"
 [ "$(cat "$_W/actions" 2>/dev/null)" = POWEROFF ] || _p="$_p;the critical level does not power off (once)"
 # the step: settings, boot script, links once, --check
 mkdir -p "$_W/rc" "$_W/bin"; printf '#!/bin/sh\n' > "$_W/bin/syswatch"; chmod +x "$_W/bin/syswatch"
@@ -29612,7 +29615,8 @@ _ss --check && _p="$_p;--check passes before the step ran"
 _ss || _p="$_p;the syswatch step fails"
 _ss --check || _p="$_p;--check fails after the step"
 [ -L "$_W/rc/rc3.d/S45syswatch" ] && [ -L "$_W/rc/rc0.d/K20syswatch" ] || _p="$_p;no boot links"
-grep -qx 'CRITICAL_ACTION=poweroff' "$_W/sys.conf" || _p="$_p;the settings do not power off at the critical level"
+# 1.14.572: hibernate (poweroff where it cannot) -- "powering off is not the best way"
+grep -qx 'CRITICAL_ACTION=hibernate' "$_W/sys.conf" || _p="$_p;the settings do not hibernate at the critical level"
 bash -n "$_W/rc/init.d/syswatch" || _p="$_p;the boot script does not parse"
 rm -f "$_W/rc/rc3.d/S45syswatch"; _ss
 [ -e "$_W/rc/rc3.d/S45syswatch" ] && _p="$_p;a disabled boot link comes back"
@@ -30507,14 +30511,16 @@ import sys, types
 m = types.ModuleType("pm")
 exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
 m.printInfo = m.printError = lambda *a, **k: None
-print("ACCESS", m._parse_access("display,audio,umpv"), m._parse_access("full"))
+# (1.14.574: the kind is `player` -- mpv-extended; umpv still means it)
+print("ACCESS", m._parse_access("display,audio,player"), m._parse_access("full"),
+      m._parse_access("audio,umpv"))
 PY544C
 )"
-printf '%s\n' "$_ua" | grep -qxF "ACCESS ['display', 'audio', 'umpv'] ['display', 'audio', 'camera']" \
-    || _p="$_p;umpv is not an access kind of its own: $(printf '%s' "$_ua" | grep -m1 -E 'ACCESS|Error')"
-_umpv_accts="$(cat "$(dirname "$LFS_TOOL")"/stacks/*.stack | awk '$1 == "app" && $0 ~ /share=[a-z,]*umpv/ { print $2 }' | sort -u | tr '\n' ' ')"
-[ "$_umpv_accts" = "dokus mpv youtube " ] || _p="$_p;the accounts with umpv are: $_umpv_accts"
-grep -q 'display|audio|camera|umpv) ;;' "$(dirname "$LFS_TOOL")/stacks/app-users.sh" || _p="$_p;app-users.sh refuses share=umpv"
+printf '%s\n' "$_ua" | grep -qxF "ACCESS ['display', 'audio', 'player'] ['display', 'audio', 'camera'] ['audio', 'player']" \
+    || _p="$_p;player is not an access kind of its own: $(printf '%s' "$_ua" | grep -m1 -E 'ACCESS|Error')"
+_umpv_accts="$(cat "$(dirname "$LFS_TOOL")"/stacks/*.stack | awk '$1 == "app" && $0 ~ /share=[a-z,]*player/ { print $2 }' | sort -u | tr '\n' ' ')"
+[ "$_umpv_accts" = "dokus mpv youtube " ] || _p="$_p;the accounts with the player are: $_umpv_accts"
+grep -q 'display|audio|camera|player) ;;' "$(dirname "$LFS_TOOL")/stacks/app-users.sh" || _p="$_p;app-users.sh refuses share=player"
 # MIT-Kerberos: a session typed into kadmin.local, and the book's placeholders
 _kb="$(python3 - "$(dirname "$LFS_TOOL")/blfs" 2>&1 <<'PY544D'
 import sys, types
@@ -30801,6 +30807,8 @@ m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec")
 m._current_blfs_book = lambda: "13.1-systemd"
 m.shutil = types.SimpleNamespace(which=lambda x: None)
 m.os.path.isdir = lambda p: False
+m._system_is_systemd = lambda root="/": False       # 1.14.564: one place
+m._config_writable = lambda: True
 m.load_config = lambda: {}
 asked = []
 m.ask_yes_no = lambda q: asked.append(q) or False
@@ -30959,36 +30967,23 @@ rm -rf "$_lt"
 # "libcups.so.2  book: cups" -- a run that stopped there does not fetch 138 MB again
 grep -q '^if \[ -x "\$dest" \]; then' "$_sg" || _p="$_p;the signal step fetches again when the AppImage is installed"
 # "all shared-users shall by default share the same umpv socket as the
-# default user": the login profile makes the directory and names it
+# default user" -- since 1.14.574 the one player is mpv-extended, the main
+# user's: every login shell says whose it is and which group may push
 _au="$(dirname "$LFS_TOOL")/stacks/app-users.sh"
-_ut="$(mktemp -d "$T/umpv543.XXXXXX")"; mkdir -m 700 "$_ut/rt"
-_prof="$(MARKER='# m' MAIN="$(id -un)" XDG_GROUP="$(id -gn)" SHARE_UMPV="$(id -gn)" MAIN_UID="$(id -u)" bash -c \
+_prof="$(MARKER='# m' MAIN=mainx XDG_GROUP=gx SHARE_PLAYER=nimx_share-player bash -c \
     "eval \"\$(sed -n '/^    cat > \"\$PROFILE_D\/xdg-runtime-share.sh\" <<PROF\$/,/^PROF\$/p' '$_au' | sed '1s/.*/cat <<PROF/')\"")"
-_uo="$(XDG_RUNTIME_DIR="$_ut/rt" bash -c "$_prof"'
-echo "DIR $UMPV_SOCKET_DIR $(stat -c %a "$UMPV_SOCKET_DIR")"')"
-printf '%s\n' "$_uo" | grep -qx "DIR $_ut/rt/umpv 2770" || _p="$_p;the login profile does not make the shared umpv directory: $(printf '%s' "$_uo" | tr '\n' '|')"
-# 1.14.544: only the accounts with share=umpv -- the profile decides, by group
+_uo="$(env -u MPVX_USER -u MPVX_SHARE -u MPVX_GROUP bash -c "$_prof"'
+echo "MPVX $MPVX_USER $MPVX_SHARE $MPVX_GROUP"')"
+printf '%s\n' "$_uo" | grep -qx "MPVX mainx group nimx_share-player" \
+    || _p="$_p;the login profile does not name the one player: $(printf '%s' "$_uo" | tr '\n' '|')"
 grep -q 'UMPV_SOCKET_DIR' "$(dirname "$LFS_TOOL")/packagemanager" \
     && _p="$_p;a launcher passes the umpv directory to every account"
-grep -q 'chgrp "\\\$gu" "\\\$d/umpv" && chmod 2770 "\\\$d/umpv"' "$_au" || _p="$_p;xdg-runtime-share does not make the umpv directory, group share-umpv"
-_tm="tmain544$$"; mkdir -p "/tmp/xdg-$_tm/umpv"
-_pr2="$(MARKER='# m' MAIN="$_tm" XDG_GROUP=x SHARE_UMPV="$(id -gn)" MAIN_UID=99999 bash -c \
-    "eval \"\$(sed -n '/^    cat > \"\$PROFILE_D\/xdg-runtime-share.sh\" <<PROF\$/,/^PROF\$/p' '$_au' | sed '1s/.*/cat <<PROF/')\"")"
-_in="$(env -u UMPV_SOCKET_DIR bash -c "$_pr2"'
-echo "IN ${UMPV_SOCKET_DIR:-none}"')"
-_pr3="$(printf '%s' "$_pr2" | sed "s/grep -qx $(id -gn)\$/grep -qx nosuchgroup544/; s/grep -qx $(id -gn);/grep -qx nosuchgroup544;/")"
-_out="$(env -u UMPV_SOCKET_DIR bash -c "$_pr3"'
-echo "OUT ${UMPV_SOCKET_DIR:-none}"')"
-rm -rf "/tmp/xdg-$_tm"
-printf '%s\n' "$_in" | grep -qx "IN /tmp/xdg-$_tm/umpv" || _p="$_p;a member of share-umpv does not get the shared player: $_in"
-printf '%s\n' "$_out" | grep -qx 'OUT none' || _p="$_p;an account outside share-umpv gets the shared player: $_out"
-grep -q '"chmod", "g+rw", path' "$_au" || _p="$_p;no mpv script opens the shared socket to the group"
-rm -rf "$_ut"
+grep -qE 'UMPV_SOCKET_DIR=|/umpv"|chmod", "g\+rw", path' "$_au" && _p="$_p;app-users.sh still makes umpv's socket directory or script"
 # "click on a link to pip it into umpv ... not working anymore": the video
-# sites name their player in the stack line
+# sites name their player in the stack line -- mpv-extended now
 for _vs in youtube arte ard zdf; do
-    grep -qE "^app .*run=\"browser-mini --app-id $_vs --player /usr/bin/umpv " "$(dirname "$LFS_TOOL")/stacks/sway.stack" \
-        || _p="$_p;$_vs does not hand links to umpv"
+    grep -qE "^app .*share=display,audio,player .*run=\"browser-mini --app-id $_vs --player /usr/bin/mpv-extended " "$(dirname "$LFS_TOOL")/stacks/sway.stack" \
+        || _p="$_p;$_vs does not hand links to mpv-extended"
 done
 grep -q '^avoid  nss' "$(dirname "$LFS_TOOL")/stacks/avoid.stack" && _p="$_p;nss is still avoided"
 rm -rf "$_sh"
@@ -30999,7 +30994,7 @@ eval "$(_slice_fn "$_lk" _wrapw)"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
-    ok "a launcher named like a system command it does not run is refused and swept (git -> git-nimbin); bluetooth as modules; kernel.conf changes read as a diff; lfs-kernel in colour and columns; signal from its AppImage; its own read-only file is writable for the configure phase; video sites hand links to umpv; one umpv socket for every account"
+    ok "a launcher named like a system command it does not run is refused and swept (git -> git-nimbin); bluetooth as modules; kernel.conf changes read as a diff; lfs-kernel in colour and columns; signal from its AppImage; its own read-only file is writable for the configure phase; video sites hand links to mpv-extended; every login names the one player"
 fi
 
 # ---- late-deps in the table every list uses  (1.14.494) ------------------- #
@@ -31744,9 +31739,16 @@ if [ -f "$_bk" ] && [ "$(id -u)" = 0 ]; then
     cp "$_o/etc/passwd" "$_o/etc/group" "$_n2/etc/"; cp "$_o/etc/pkgusr/packagemanager.conf" "$_n2/etc/pkgusr/"
     printf '/dev/sdb1 / ext4 defaults 1 1\n' > "$_n2/etc/fstab"
     LFS_BACKUP_CONF="$_R/conf" LFS_BACKUP_ROOT="$_n2" bash "$_bk" restore "$_R/a.tgz" --run --only boot >/dev/null 2>&1
-    _l="$(printf 'm\ny\n' | LFS_BACKUP_CONF="$_R/conf" LFS_BACKUP_ROOT="$_n2" setsid bash "$_bk" merge "$_R/a.tgz" 2>&1)"
+    # 1.3.18: the screen shows what m writes and what it leaves out; m alone writes
+    _l="$(printf 'm\n' | LFS_BACKUP_CONF="$_R/conf" LFS_BACKUP_ROOT="$_n2" setsid bash "$_bk" merge "$_R/a.tgz" 2>&1)"
     [ -d "$_n2/mnt/data" ] && grep -q '^/dev/sdb1 / ' "$_n2/etc/fstab" && grep -q '/mnt/data' "$_n2/etc/fstab" \
         || _p="$_p;merge m does not make the backup's mount points: $(printf '%s' "$_l" | tail -n3 | tr '\n' '|')"
+    printf '%s\n' "$_l" | grep -q "what \[m\] writes -- the backup's mounts; / and swap stay this system's:" \
+        || _p="$_p;the fstab screen does not show what m writes"
+    printf '%s\n' "$_l" | grep -q '^    +.*/mnt/data' || _p="$_p;the shown result does not add the backup's mount"
+    printf '%s\n' "$_l" | grep -q "left out of the backup (the old system's / and swap):" \
+        || _p="$_p;the old system's / and swap are not named as left out"
+    printf '%s\n' "$_l" | grep -q 'write this? \[y/N\]' && _p="$_p;m still asks a second time"
     rm -rf "$_R"
 fi
 # the user's directories: made as the user's, a root-made one given back,
@@ -31880,7 +31882,9 @@ _o="$( _lift() { sed -n "/^$1() {/,/^}/p" "$_d/lfs-helper"; }
        rm -rf "$ETC" )"
 [ "$(printf '%s' "$_o" | tr '\n' ' ')" = "lk no ok yes np no a no b yes c no" ] \
     || _p="$_p;_has_password reads an account wrong: $(printf '%s' "$_o" | tr '\n' '|')"
-grep -q 'if ! _has_password "$main"; then' "$_d/lfs-helper" || _p="$_p;init-accounts does not ask a new account's password by passwd -S"
+# (1.14.575: a password given at setup-system's start is set instead of asked)
+grep -A3 'if _has_password "$main"; then' "$_d/lfs-helper" | grep -q '_set_password "$main"' \
+    || _p="$_p;init-accounts does not ask a new account's password by passwd -S"
 grep -q '_has_password "$m"; }' "$_d/lfs-helper" || _p="$_p;setup-system's step 2 is done without the main user's password"
 # lfs-backup: the chroot's main user, and none = [user] waits
 _bk="$_d/lfs-backup"
@@ -32084,8 +32088,9 @@ _mo="$T/man562"; rm -rf "$_mo"
 ( cd "$_d" && make -s man MANOUT="$_mo" >/dev/null 2>&1 ) || _p="$_p;make man failed"
 for _t in lfs lfs-helper packagemanager lfs-backup; do
     _f="$_mo/$_t.1"
-    head -n1 "$_f" 2>/dev/null | grep -q "^\.TH $(printf %s "$_t" | tr a-z A-Z) 1 " \
-        && sed -n 3p "$_f" | grep -q "^$_t \\\\- ." && grep -q '^\.SH SEE ALSO' "$_f" \
+    _te="$(printf %s "$_t" | sed 's/-/\\-/g')"      # 1.14.564: "-" is "\-" in a page
+    head -n1 "$_f" 2>/dev/null | grep -qF ".TH $(printf %s "$_te" | tr a-z A-Z) 1 " \
+        && sed -n 3p "$_f" | grep -qF "$_te \- " && grep -q '^\.SH SEE ALSO' "$_f" \
         || _p="$_p;$_t.1 is not a man page: $(head -n3 "$_f" 2>/dev/null | tr '\n' '|')"
 done
 grep -q '"$(MANDIR)/$$t.1"' "$_d/Makefile" || _p="$_p;uninstall does not remove the man pages"
@@ -32099,7 +32104,8 @@ open(sys.argv[1], "wb").write(b"Xcur" + struct.pack("<III", 16, 0x10000, len(toc
                               + b"".join(struct.pack("<III", t, z, 0) for t, z in toc))
 PYX
 printf 'set $mod Mod4\nseat * xcursor_theme Big 24\n' > "$_ch/.config/sway/config"
-_c() { env -i PATH=/usr/bin:/bin HOME="$_ch" bash "$_d/stacks/mytools/cursor" "$@" 2>&1; }
+# (1.14.589: root writes the system setting too -- into a tree here, never /)
+_c() { env -i PATH=/usr/bin:/bin HOME="$_ch" CURSOR_ROOT="$_ch/root" bash "$_d/stacks/mytools/cursor" "$@" 2>&1; }
 _o="$(_c)"; printf '%s\n' "$_o" | grep -q 'Big has: 24 48 96' || _p="$_p;cursor does not read the theme's sizes: $(printf '%s' "$_o" | tr '\n' '|')"
 _c + >/dev/null; grep -qx 'seat \* xcursor_theme Big 48' "$_ch/.config/sway/config" || _p="$_p;cursor + does not step to the theme's next size"
 _o="$(_c 64)"; printf '%s\n' "$_o" | grep -q 'no sway session' && printf '%s\n' "$_o" | grep -q 'nearest one' \
@@ -32217,18 +32223,2007 @@ _mo="$T/man563"; rm -rf "$_mo"
 for _g in lfs-pkgusr lfs-pkgusr-build; do
     _f="$_mo/$_g.7"
     if [ ! -s "$_f" ]; then _p="$_p;no $_g.7"; continue; fi
-    head -n1 "$_f" | grep -q "^\.TH $(printf %s "$_g" | tr a-z A-Z) 7 " || _p="$_p;$_g.7 has no .TH"
+    head -n1 "$_f" | grep -qF ".TH $(printf %s "$_g" | tr a-z A-Z | sed 's/-/\\-/g') 7 " || _p="$_p;$_g.7 has no .TH"
     grep -q '^\.SH DESCRIPTION' "$_f" || _p="$_p;$_g.7 has no DESCRIPTION"
     grep -q '\*\*\|^```' "$_f" && _p="$_p;$_g.7 keeps Markdown"
     [ "$(grep -c '^\.nf' "$_f")" = "$(grep -c '^\.fi' "$_f")" ] || _p="$_p;$_g.7: .nf and .fi do not pair"
 done
 grep -q '^\.SH BUILD A SYSTEM' "$_mo/lfs-pkgusr.7" 2>/dev/null || _p="$_p;lfs-pkgusr.7 has no BUILD A SYSTEM (the quick way)"
-grep -q 'lfs-pkgusr-build(7)' "$_mo/lfs-helper.1" 2>/dev/null || _p="$_p;the tools' pages do not point at the guides"
+grep -qF 'lfs\-pkgusr\-build(7)' "$_mo/lfs-helper.1" 2>/dev/null || _p="$_p;the tools' pages do not point at the guides"
 rm -rf "$_mo"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
     ok "snapshot restore unmounts, refuses a mount inside, keeps the swap; tagged messages; the guides as pages"
+fi
+
+# ---- packagemanager info on the machine  (1.14.564) ------------------------ #
+# `packagemanager info` as the user: "WARN The BLFS book in use does not
+# match this system's init ... system : systemd" on a SysV machine (BLFS
+# packages fill /usr/lib/systemd/system with unit files there too), then
+# "could not save the answer; it will ask again"; requests, idna, certifi
+# ... "not installed" (pip's record, owned by their accounts); p_pkgusr
+# "not installed"; p_n76310 "$name-1".
+_p=""
+_d="$(dirname "$LFS_TOOL")"
+_o="$(PKGUSR_CONFIG=/dev/null python3 - "$_d/packagemanager" "$T" 2>&1 <<'PY564'
+import sys, os, io, types
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+t = sys.argv[2]
+# init: what boots it
+for name, setup in (("sysv", lambda r: open(os.path.join(r, "usr/sbin/init"), "w").close()),
+                    ("systemd", lambda r: os.symlink("../lib/systemd/systemd", os.path.join(r, "usr/sbin/init")))):
+    r = os.path.join(t, "init564-" + name)
+    os.makedirs(os.path.join(r, "usr/sbin"), exist_ok=True)
+    os.makedirs(os.path.join(r, "usr/lib/systemd/system"), exist_ok=True)   # unit files, as on SysV
+    setup(r)
+    print("INIT", name, m._system_is_systemd(r))
+# a question whose answer cannot be kept is not asked
+asked = []
+m.ask_yes_no = lambda q: asked.append(q) or True
+m._current_blfs_book = lambda: "stable-systemd"
+m._system_is_systemd = lambda root="/": False
+_real_lc = m.load_config
+m.load_config = lambda: {}
+m._config_writable = lambda: False
+class _T(io.StringIO):
+    def isatty(self): return True
+ri, ro, re_ = sys.stdin, sys.stdout, sys.stderr
+sys.stdin, sys.stdout, sys.stderr = _T(), _T(), _T()
+try:
+    m._warn_init_mismatch(); said = sys.stdout.getvalue()
+finally:
+    sys.stdin, sys.stdout, sys.stderr = ri, ro, re_
+print("ASKED", bool(asked), "as root" in said)
+m.load_config = _real_lc
+# pip's record and the tools' owner
+m._PIP_DISTS.clear(); m._PIP_DISTS.update({None: [], 4242: [("requests", "2.32.3")]})
+m.pwd = types.SimpleNamespace(getpwnam=lambda a: types.SimpleNamespace(pw_uid=4242 if a == "p_requests" else 1))
+for acct in ("p_requests", "p_pkgusr", "p_other"):
+    h = os.path.join(t, "home564", acct); os.makedirs(h, exist_ok=True)
+    meta = m.read_install_last(h)
+    print("META", acct, meta.get("name_version", "-").split("-")[0], meta.get("_source", "-"))
+u = m.User("requests"); u.home = os.path.join(t, "home564", "p_requests"); u.meta = m.read_install_last(u.home)
+u.name = "p_requests"; u.uid = u.gid = "4242"
+print("STATE", m.assess(u, None, run_cmd=False)[0])
+PY564
+)"
+for _w in "INIT sysv False" "INIT systemd True" "ASKED False True" "META p_requests requests pip" \
+          "META p_pkgusr lfs tools" "META p_other  -" "STATE installed"; do
+    printf '%s\n' "$_o" | grep -qxF "$_w" || _p="$_p;wanted '$_w': $(printf '%s' "$_o" | tr '\n' '|' | cut -c1-300)"
+done
+rm -rf "$T"/init564-* "$T/home564"
+grep -c 'os.path.isdir("/usr/lib/systemd/system")' "$_d/packagemanager" | grep -qx 0 || _p="$_p;a unit-file directory still decides the init"
+grep -qx "name_version='mytools-1'" "$_d/stacks/mytools/install_mytools" || _p="$_p;mytools' version is not a literal"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "packagemanager: the init that boots the system decides; no unsaveable question; pip's and the tools' records"
+fi
+
+# ---- man pages: a copied name works  (1.14.564) --------------------------- #
+# "man lfs‐pkgusr -- No manual entry": the name was copied from SEE ALSO,
+# where groff had printed each bare "-" as a typographic hyphen (U+2010).
+# Every "-" in a page made here is "\-", so what is copied can be typed.
+_p=""
+_d="$(dirname "$LFS_TOOL")"
+_mo="$T/man564"; rm -rf "$_mo"
+( cd "$_d" && make -s man MANOUT="$_mo" >/dev/null 2>&1 ) || _p="$_p;make man failed"
+for _f in "$_mo"/*.1 "$_mo"/*.7; do
+    [ -s "$_f" ] || { _p="$_p;no pages made"; break; }
+    _l="$(grep -n '\(^\|[^\\]\)-' "$_f" | head -n2 | tr '\n' '|')"
+    [ -z "$_l" ] || _p="$_p;$(basename "$_f") has a bare -: $_l"
+    grep -q '\\\\-' "$_f" && _p="$_p;$(basename "$_f") doubles a backslash before -"
+done
+grep -qF 'lfs\-pkgusr(7), lfs\-pkgusr\-build(7)' "$_mo/lfs.1" 2>/dev/null || _p="$_p;lfs.1 SEE ALSO does not name the guides with \\-"
+sed -n 3p "$_mo/lfs-pkgusr-build.7" 2>/dev/null | grep -qF 'lfs\-pkgusr\-build \- ' || _p="$_p;the guide's NAME line is not escaped once"
+rm -rf "$_mo"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "man pages print a plain - where the text has one (copied names work)"
+fi
+
+# ---- the machine's cores, not a number from another one  (1.14.565) ----- #
+# "why do we have that -j14 here? ... im on newer one now! nproc 24".
+# kernel.conf shipped JOBS=-j14 (an older laptop's 16 threads less two),
+# webkitgtk's machine.conf section `jobs = 8` (the book's RAM / 4 GiB on
+# 32 GiB), and the session's makeflags question stored this machine's
+# count as a number.  And a shipped default, once in an installed
+# kernel.conf, stayed "yours" through every merge.
+_p=""
+_d="$(dirname "$LFS_TOOL")"
+_lk="$_d/lfs-kernel"
+grep -qE '^[[:space:]]*JOBS=' "$_d/kernel.conf" && _p="$_p;kernel.conf still ships a job count"
+_kj="$T/kj565"; rm -rf "$_kj"; mkdir -p "$_kj"
+eval "$(_slice_fn "$_lk" _kernel_jobs)"
+if type _kernel_jobs >/dev/null 2>&1; then
+    _nc="$(nproc)"
+    _kjr() { ( CONF="$_kj/kernel.conf" LOCAL_CONF="$_kj/kernel.local" LFS_BUILD_ENV="$_kj/build.env"
+              unset MAKEFLAGS JOBS; eval "$1"; _kernel_jobs; printf '%s|%s' "$JOBS" "$_JOBS_WHY" ); }
+    : > "$_kj/kernel.conf"
+    _o="$(_kjr :)"; [ "$_o" = "-j$_nc|every core" ] || _p="$_p;nothing set: $_o"
+    printf 'MAKEFLAGS=-j13\n' > "$_kj/build.env"
+    _o="$(_kjr :)"; [ "$_o" = "-j13|MAKEFLAGS in $_kj/build.env; this machine has $_nc" ] || _p="$_p;build.env: $_o"
+    printf 'export MAKEFLAGS="-j$(nproc)"\n' > "$_kj/build.env"
+    _o="$(_kjr 'export MAKEFLAGS=-j7')"; [ "$_o" = "-j7|the MAKEFLAGS it runs with; this machine has $_nc" ] || _p="$_p;ambient: $_o"
+    printf 'JOBS=-j14\n' > "$_kj/kernel.conf"
+    _o="$(_kjr 'JOBS=-j14')"; [ "$_o" = "-j14|JOBS in $_kj/kernel.conf; this machine has $_nc" ] || _p="$_p;kernel.conf JOBS: $_o"
+else
+    _p="$_p;no _kernel_jobs"
+fi
+grep -q '^_row tree "\$tree" "\$JOBS: \$_JOBS_WHY"' "$_lk" || _p="$_p;the tree row does not say where the job count comes from"
+# merge-conf: a value still as last shipped was ours, not yours
+printf 'VERSION=latest\n#JOBS=-j8\nESP=/boot/efi/EFI/X\n' > "$_kj/shipped"
+printf 'VERSION=latest\nJOBS=-j14\nESP=/boot/efi/EFI/X\n' > "$_kj/last"
+printf 'VERSION=latest\nJOBS=-j14\nESP=/boot/efi/EFI/Mine\n' > "$_kj/yours"
+_o="$(bash "$_lk" merge-conf "$_kj/shipped" "$_kj/yours" "$_kj/last")"
+printf '%s\n' "$_o" | grep -q '^JOBS=' && _p="$_p;the old shipped JOBS=-j14 stays as yours"
+printf '%s\n' "$_o" | grep -qx 'ESP=/boot/efi/EFI/Mine' || _p="$_p;your ESP is not kept"
+_o="$(bash "$_lk" merge-conf "$_kj/shipped" "$_kj/yours")"
+printf '%s\n' "$_o" | grep -qx 'JOBS=-j14' || _p="$_p;without a record a value of yours is dropped"
+sed -i 's/-j14/-j8/' "$_kj/yours"
+_o="$(bash "$_lk" merge-conf "$_kj/shipped" "$_kj/yours" "$_kj/last")"
+printf '%s\n' "$_o" | grep -qx 'JOBS=-j8' || _p="$_p;a JOBS you chose is dropped"
+# make install keeps the record and uses it
+_mkd="$T/mk565"; rm -rf "$_mkd"; mkdir -p "$_mkd"
+( cd "$_d" && make -s install DESTDIR="$_mkd" ) >/dev/null 2>&1
+_kc="$_mkd/etc/pkgusr/kernel.conf"; _kr="$_mkd/etc/pkgusr/.shipped/kernel.conf"
+if cmp -s "$_d/kernel.conf" "$_kr"; then
+    printf 'JOBS=-j14\n' >> "$_kr"; printf 'JOBS=-j14\n' >> "$_kc"; sed -i 's/^PKG=linux$/PKG=linux\nV4L2LOOPBACK=yes/' "$_kc"
+    ( cd "$_d" && make -s install DESTDIR="$_mkd" ) >/dev/null 2>&1
+    grep -q '^JOBS=' "$_kc" && _p="$_p;make install keeps a shipped JOBS as yours"
+    grep -qx 'V4L2LOOPBACK=yes' "$_kc" || _p="$_p;make install drops a value of yours"
+    cmp -s "$_d/kernel.conf" "$_kr" || _p="$_p;make install does not renew the record"
+else
+    _p="$_p;make install records no shipped kernel.conf"
+fi
+rm -rf "$_mkd" "$_kj"
+grep -qE '\("makeflags", *"parallel jobs for builds[^"]*", "-j\$\(nproc\)"\)' "$LFS_TOOL" \
+    || _p="$_p;the session stores this machine's count as a number"
+# webkitgtk: the book's rule, worked out where it builds
+awk '/^\[webkitgtk\]/{f=1;next} /^\[/{f=0} f && /^jobs *= *ram\/4G$/{ok=1} END{exit !ok}' "$_d/stacks/machine.conf" \
+    || _p="$_p;webkitgtk's jobs is not ram/4G"
+_o="$(PKGUSR_CONFIG=/dev/null python3 - "$_d/packagemanager" "$T/mi565" <<'PYJ'
+import sys, types
+open(sys.argv[2], "w").write("MemTotal:       90177536 kB\n")
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+m.os.cpu_count = lambda: 24
+print(m._jobs_from("ram/4G", sys.argv[2]), m._jobs_from("8", sys.argv[2]))
+m.os.cpu_count = lambda: 4
+print(m._jobs_from("ram/4G", sys.argv[2])[0])
+PYJ
+)"
+rm -f "$T/mi565"
+[ "$_o" = "('21', 'ram/4G: 86 GiB, 24 cores') ('8', '')
+4" ] || _p="$_p;ram/4G works out: $(printf '%s' "$_o" | tr '\n' '|')"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "job counts follow the machine: the kernel, webkitgtk's RAM rule, the session; shipped defaults do not stick"
+fi
+
+# ---- a download cut off is not the tarball  (1.14.566) -------------------- #
+# elogind: "md5sum check failed ... expected d3b4ee92... got fa52f19f..."
+# with no "fetching" line -- "u might have interrupted the prev build".  A
+# download went straight into the tarball's name, so the half an
+# interrupted run left was taken as the tarball, and nothing fetched it
+# again.  Now: it arrives as .part; a mismatching file this run did not
+# fetch whole is fetched once more; a server that will not resume starts
+# over; and a mismatch on a fresh download says the source itself differs.
+_p=""
+_cw="$T/cut566"; rm -rf "$_cw"; mkdir -p "$_cw/bin"
+head -c 6000 /dev/urandom > "$_cw/good"; head -c 6000 /dev/urandom > "$_cw/other"
+cat > "$_cw/bin/wget" <<'FAKEWGET'
+#!/bin/bash
+out=""; c=0; u=""
+while [ $# -gt 0 ]; do case "$1" in -O) out="$2"; shift 2;; -c) c=1; shift;; -4|-nv) shift;; *) u="$1"; shift;; esac; done
+echo "$c $u" >> "$FW_LOG"
+if [ "$c" = 1 ] && [ -s "$out" ]; then
+    [ "${FW_MODE:-}" = noresume ] && { echo "Continued download failed on this file, which conflicts with -c." >&2; exit 1; }
+    tail -c +$(( $(stat -c %s "$out") + 1 )) "$FW_SRC" >> "$out"; exit 0
+fi
+cat "$FW_SRC" > "$out"
+FAKEWGET
+chmod +x "$_cw/bin/wget"
+_cr() {   # <scenario> -- one fresh run in its own directory
+    rm -rf "$_cw/run"; mkdir -p "$_cw/run"; : > "$_cw/log"
+    ( cd "$_cw/run" && PATH="$_cw/bin:$PATH" FW_LOG="$_cw/log" FW_SRC="${FW_SRC:-$_cw/good}" bash -c '
+        _pp_say() { echo "say: $*"; }; _pp_fail() { echo "FAIL: $*"; }; sleep() { :; }
+        eval "$(sed -n "/^_pp_stage_file()/,/^}/p;/^_pp_is_html()/,/^}/p;/^_pp_mirrors_for()/,/^}/p;/^_pp_fetch()/,/^}/p;/^_pp_check_md5()/,/^}/p" "'"$PHASES_LIB"'")"
+        BUILD_ROOT="$PWD"; SOURCES_DIR=/nonexistent; HOME=/nonexistent
+        pkg=elogind-257.16.tar.gz; link=https://github.com/elogind/elogind/archive/v257.16/elogind-257.16.tar.gz
+        md5_sum="$(md5sum < '"$_cw/good"' | cut -d" " -f1)"
+        '"$1"'
+        cmp -s "$pkg" '"$_cw/good"' && echo GOOD
+        ls -A | grep -q "\.part$" && echo PART-LEFT
+        echo "WGETS $(wc -l < '"$_cw/log"')"' 2>&1 )
+}
+# the elogind case: half a tarball under its own name, from an earlier run
+_o="$(_cr 'head -c 2500 '"$_cw/good"' > "$pkg"; _pp_stage_file "$pkg" && _pp_check_md5 && echo MD5-OK')"
+case "$_o" in *MD5-OK*GOOD*"WGETS 1"*) ;; *) _p="$_p;a cut-off tarball from an earlier run is not fetched again: $(printf '%s' "$_o" | tr '\n' '|')" ;; esac
+case "$_o" in *"this run did not download"*) ;; *) _p="$_p;the second fetch is not explained" ;; esac
+# an interrupted download now leaves only .part: not staged, resumed
+_o="$(_cr 'head -c 2500 '"$_cw/good"' > "$pkg.part"; _pp_stage_file "$pkg" && echo STAGED-PART; _pp_fetch "$link" "$pkg" && _pp_check_md5 && echo MD5-OK')"
+case "$_o" in *STAGED-PART*) _p="$_p;a .part is taken as the tarball" ;; esac
+case "$_o" in *MD5-OK*GOOD*"WGETS 1"*) ;; *) _p="$_p;a .part is not resumed: $(printf '%s' "$_o" | tr '\n' '|')" ;; esac
+grep -q '^1 ' "$_cw/log" || _p="$_p;the .part is not fetched with -c"
+# a server that will not resume: from the first byte
+_o="$(FW_MODE=noresume _cr 'head -c 2500 '"$_cw/good"' > "$pkg.part"; _pp_fetch "$link" "$pkg" && _pp_check_md5 && echo MD5-OK')"
+case "$_o" in *"would not resume"*MD5-OK*GOOD*"WGETS 2"*) ;; *) _p="$_p;a server that will not resume fails the fetch: $(printf '%s' "$_o" | tr '\n' '|')" ;; esac
+# a .part of another archive (a GitHub archive made anew), resumed: wrong -> whole again
+_o="$(_cr 'head -c 2500 '"$_cw/other"' > "$pkg.part"; _pp_fetch "$link" "$pkg" && _pp_check_md5 && echo MD5-OK')"
+case "$_o" in *MD5-OK*GOOD*"WGETS 2"*) ;; *) _p="$_p;a resumed download that mismatches is not fetched whole: $(printf '%s' "$_o" | tr '\n' '|')" ;; esac
+# fetched whole just now and still wrong: the source differs, said once
+_o="$(FW_SRC="$_cw/other" _cr '_pp_fetch "$link" "$pkg" && _pp_check_md5 && echo MD5-OK')"
+case "$_o" in *MD5-OK*) _p="$_p;a wrong source passes the check" ;; esac
+case "$_o" in *"downloaded whole just now"*"WGETS 1"*) ;; *) _p="$_p;a fresh mismatch is fetched again or not explained: $(printf '%s' "$_o" | tr '\n' '|')" ;; esac
+case "$_o" in *PART-LEFT*) _p="$_p;a finished download leaves a .part" ;; esac
+rm -rf "$_cw"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a cut-off download is never the tarball: .part, resumed or started over, fetched again on a mismatch"
+fi
+
+# ---- a stack's failures outlast Ctrl+C  (1.14.567) ------------------------ #
+# "how can i see all the errors also i cancle the install with ctrl+c?" --
+# the --keep-going list was printed only at the end, `errors` showed only
+# the last single install, and Ctrl+C lost both.  Now each failure is
+# written beside the stack's progress as it happens, a done entry leaves
+# it, Ctrl+C prints what it leaves, and `packagemanager errors` reads it.
+_p=""
+_sf="$T/sf567"; rm -rf "$_sf"; mkdir -p "$_sf"
+_o="$(LFS_PKGUSR_DIR="$_sf" PKGUSR_CONFIG=/dev/null python3 - "$(dirname "$LFS_TOOL")/packagemanager" <<'PYSF' 2>&1
+import sys, types, io, contextlib, time
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+path = "/etc/pkgusr/stacks/system.stack"
+args = types.SimpleNamespace(keep_going=True, name="system")
+since = time.time()
+m.read_run_log = lambda: {"started": since, "entries": [
+    {"pkg": "elogind", "ok": False, "log_dir": "/usr/src/pkgusr/p_elogind/log"}]}
+failed = []
+e1 = {"kind": "book", "target": "elogind", "_key": "book elogind"}
+e2 = {"kind": "cfg", "target": "shadow-pam", "_key": "cfg shadow-pam"}
+for e in (e1, e2):
+    m._STACK_CUR.update(path=path, e=e, since=since, failed=failed)
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        m._stack_fail(args, failed, e["kind"], e["target"])
+rows = m._stack_failed_read(path)
+print("ROWS", [(r["kind"], r["target"], r["where"]) for r in rows])
+# Ctrl+C now
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+    m._stack_interrupted()
+print("INT", buf.getvalue().replace("\n", "|"))
+print("CLEARED", not m._STACK_CUR)
+# errors, later -- with no install run recorded at all
+m.read_run_log = lambda: None
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+    m.cmd_errors(types.SimpleNamespace(all=False))
+print("ERR", buf.getvalue().replace("\n", "|"))
+# the same entry failing again is one line; done clears it
+m._STACK_CUR.update(path=path, e=e2, since=time.time(), failed=[])
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    m._stack_fail(args, [], "cfg", "shadow-pam")
+print("COUNT", len(m._stack_failed_read(path)))
+m._stack_mark_done(path, "book elogind")
+m._stack_mark_done(path, "cfg shadow-pam")
+print("AFTER", len(m._stack_failed_read(path)), m.os.path.exists(m._stack_failed_file(path)))
+# without --keep-going it is written before the stop
+m._STACK_CUR.update(path=path, e=e1, since=time.time(), failed=[])
+try:
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        m._stack_fail(types.SimpleNamespace(keep_going=False, name="system"), [], "book", "elogind")
+except SystemExit:
+    pass
+print("STOPPED", len(m._stack_failed_read(path)))
+PYSF
+)"
+case "$_o" in *"ROWS [('book', 'elogind', 'elogind: /usr/src/pkgusr/p_elogind/log'), ('cfg', 'shadow-pam', 'again: packagemanager stack system --only shadow-pam --run')]"*) ;;
+    *) _p="$_p;failures are not written down as they happen: $(printf '%s' "$_o" | grep ROWS)" ;; esac
+case "$_o" in *"INT "*"interrupted at cfg shadow-pam -- that entry is not done"*"failed earlier in this run:  book  elogind"*"packagemanager errors"*"same command"*) ;;
+    *) _p="$_p;Ctrl+C does not say what it leaves: $(printf '%s' "$_o" | grep INT)" ;; esac
+case "$_o" in *"CLEARED True"*) ;; *) _p="$_p;the interrupt report can repeat" ;; esac
+case "$_o" in *"ERR "*"stack system: 2 entries failed"*"elogind"*"p_elogind/log"*"shadow-pam"*"--only shadow-pam --run"*) ;;
+    *) _p="$_p;packagemanager errors does not list the stack's failures: $(printf '%s' "$_o" | grep ERR)" ;; esac
+case "$_o" in *"COUNT 2"*) ;; *) _p="$_p;a repeated failure is listed twice" ;; esac
+case "$_o" in *"AFTER 0 False"*) ;; *) _p="$_p;a done entry stays listed as failed" ;; esac
+case "$_o" in *"STOPPED 1"*) ;; *) _p="$_p;a stop without --keep-going is not written down" ;; esac
+_pmf="$(dirname "$LFS_TOOL")/packagemanager"
+grep -q '_STACK_CUR.update(path=path, e=e, since=time.time())' "$_pmf" || _p="$_p;the stack loop does not say which entry it is on"
+sed -n '/^if __name__ == "__main__":/,$p' "$_pmf" | grep -q '_stack_interrupted()' || _p="$_p;Ctrl+C does not reach the stack report"
+rm -rf "$_sf"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a stack's failures are kept as they happen: Ctrl+C says them, packagemanager errors lists them later"
+fi
+
+# ---- a build that outlives its run  (1.14.568) ---------------------------- #
+# `su -c` starts the build in a session of its own: Ctrl+C killed su's shell
+# ("Session terminated, killing shell... ...killed.") while make, ninja and
+# the compilers went on, and the next run built beside them -- cui.ilst
+# began with 120 NUL bytes, llvm's files became p_rust's.  A build account's
+# process with no terminal in this root is a leftover: stopped before every
+# build, after a build (its own), and on Ctrl+C by lfs and packagemanager.
+_p=""
+_hs="$(dirname "$LFS_TOOL")/lfs-helper"
+if command -v su >/dev/null && id nobody >/dev/null 2>&1; then
+    _lo() { su -s /bin/bash nobody -c "sleep $1 >/dev/null 2>&1 & disown" 2>/dev/null; sleep 0.3; }
+    _alive() { pgrep -u nobody -f "^sleep $1\$" >/dev/null; }
+    eval "$(_slice_fn "$_hs" _build_leftovers; _slice_fn "$_hs" _stop_build_leftovers)"
+    warn() { echo "WARN $*"; }
+    _lo 4101
+    _o="$(_stop_build_leftovers nobody "from an interrupted build")"
+    _alive 4101 && _p="$_p;an orphaned build of the account is not stopped"
+    case "$_o" in *"nobody: 1 process(es) still running from an interrupted build (sleep)"*) ;;
+        *) _p="$_p;the stop is not said: $_o" ;; esac
+    _lo 4102
+    _o="$(PKGUSR_PREFIX=nobody CFGUSR_PREFIX= _stop_build_leftovers "" "from an interrupted build")"
+    _alive 4102 && _p="$_p;the sweep before a build misses another build account's orphan"
+    # a person's shell has a terminal: left alone
+    if command -v script >/dev/null; then
+        ( script -qfc "su -s /bin/bash nobody --session-command 'sleep 4103'" /dev/null </dev/null >/dev/null 2>&1 & )
+        sleep 1
+        if _alive 4103; then
+            _stop_build_leftovers nobody "x" >/dev/null
+            _alive 4103 || _p="$_p;a shell with a terminal is taken for a leftover"
+        fi
+        pkill -u nobody -f '^sleep 4103$' 2>/dev/null
+    fi
+    _stop_build_leftovers nobody "" >/dev/null
+    # nothing at all: silent
+    [ -z "$(_stop_build_leftovers nobody "x")" ] || _p="$_p;a sweep with nothing to stop prints"
+    # the Python sweeps
+    for _t in packagemanager lfs; do
+        _lo 4104
+        _o="$(PKGUSR_CONFIG=/dev/null python3 - "$(dirname "$LFS_TOOL")/$_t" <<'PYLO' 2>&1
+import sys, types, os
+m = types.ModuleType("m"); m.__file__ = sys.argv[1]
+src = open(sys.argv[1]).read().replace('if __name__ == "__main__":', 'if False:')
+exec(compile(src, sys.argv[1], "exec"), m.__dict__)
+print("LEFT", m._stop_build_leftovers("/", {65534}))
+if hasattr(m, "_stop_tree_builds"):
+    calls = []
+    m._stop_build_leftovers = lambda root="/", uids=None, any_user=False, say=None: calls.append((root, any_user))
+    os.environ["LFS"] = "/"
+    m._stop_tree_builds()
+    print("ROOTSWEEP", any(a for r, a in calls))
+PYLO
+)"
+        _alive 4104 && _p="$_p;$_t's Ctrl+C sweep leaves the orphan"
+        case "$_o" in *"LEFT 0"*) ;; *) _p="$_p;$_t: $_o" ;; esac
+        case "$_o" in *"ROOTSWEEP True"*) _p="$_p;lfs would sweep the real root as a tree" ;; esac
+    done
+    pkill -u nobody -f '^sleep 410' 2>/dev/null
+else
+    _p="$_p;no su or no nobody here"
+fi
+_rpa="$(_slice_fn "$_hs" run_phase_as)"
+printf '%s' "$_rpa" | grep -q '_stop_build_leftovers "" "from an interrupted build"' \
+    || _p="$_p;a build starts without looking for leftovers"
+printf '%s' "$_rpa" | grep -q "trap '_rpa_sig=INT' INT" || _p="$_p;Ctrl+C on a su build is not caught"
+printf '%s' "$_rpa" | grep -q '_stop_build_leftovers "\$owner" "after the run was interrupted"' \
+    || _p="$_p;an interrupted build's processes are not stopped"
+printf '%s' "$_rpa" | grep -q 'kill -s "\$_rpa_sig" \$\$' || _p="$_p;the signal does not go on after the cleanup"
+for _t in packagemanager lfs; do
+    sed -n '/^if __name__ == "__main__":/,$p' "$(dirname "$LFS_TOOL")/$_t" | grep -qE '_stop_(build_leftovers|tree_builds)\(' \
+        || _p="$_p;$_t's Ctrl+C does not stop the build"
+done
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a build never outlives its run: leftovers are stopped before and after a build and on Ctrl+C; a terminal is left alone"
+fi
+
+# ---- collector decisions: one spelling, the parent decides, a check  (1.14.569)
+# "please review my collector groups ... provide a test command to see if my
+# file is valid".  The export held //usr/share/..., auto-load/.//usr/lib,
+# /lib/services beside /usr/lib/services -- compared as text, never matched;
+# /usr/share/icons under nimgnu_vim with its subdirectories under
+# nimgnu_icons; a typo'd nimnu_gdb.  And a fresh build asked again for
+# lua/5.1 and fonts/dejavu, their parents decided in the file but not yet
+# shared on disk.
+_p=""
+_hs="$(dirname "$LFS_TOOL")/lfs-helper"
+_cw="$T/cg569"; rm -rf "$_cw"; mkdir -p "$_cw"
+eval "$(_slice_fn "$_hs" _canon_dirs; _slice_fn "$_hs" _collector_decided)"
+say() { echo "$*"; }
+_o="$(printf '%s\n' '//usr/share/icons/a' '/usr/share/gdb/auto-load/.//usr/lib' '/x/./y/' '/' | SNAP_ROOT= _canon_dirs | tr '\n' ' ')"
+[ "$_o" = "/usr/share/icons/a /usr/share/gdb/auto-load/usr/lib /x/y / " ] || _p="$_p;paths are not made canonical: $_o"
+# through a link in the tree
+mkdir -p "$_cw/root/usr/lib/services" "$_cw/root/etc"; ln -s usr/lib "$_cw/root/lib"
+_o="$(printf '/lib/services\n' | SNAP_ROOT="$_cw/root" _canon_dirs)"
+[ "$_o" = /usr/lib/services ] || _p="$_p;a link in the tree is not followed: $_o"
+printf 'dir|/usr/share/lua|nimgnu_lua\ndir|//usr/share/metainfo|nimgnu_metainfo\ndir|/lib/services|nimgnu_services\n' > "$_cw/imp"
+_o="$(SNAP_ROOT="$_cw/root" _collector_decided /usr/share/lua/5.1 "$_cw/imp" 2>/dev/null)"
+[ "$_o" = nimgnu_lua ] || _p="$_p;a decided parent does not answer for its subdirectory: $_o"
+_o="$(SNAP_ROOT="$_cw/root" _collector_decided /usr/share/metainfo "$_cw/imp" 2>/dev/null)"
+[ "$_o" = nimgnu_metainfo ] || _p="$_p;//usr/... does not match its directory: $_o"
+_o="$(SNAP_ROOT="$_cw/root" _collector_decided /usr/lib/services "$_cw/imp" 2>/dev/null)"
+[ "$_o" = nimgnu_services ] || _p="$_p;/lib/services does not match /usr/lib/services: $_o"
+SNAP_ROOT="$_cw/root" _collector_decided /usr/share/other "$_cw/imp" >/dev/null 2>&1 \
+    && _p="$_p;an undecided directory gets a group"
+printf '/usr/share/fonts|nimgnu_fonts\n' > "$_cw/map"
+[ "$(SNAP_ROOT= _collector_decided /usr/share/fonts/dejavu "$_cw/map" 2>/dev/null)" = nimgnu_fonts ] \
+    || _p="$_p;the map's parent decision is not used"
+_slice_fn "$_hs" choose_collector_group | grep -q '_collector_decided "\${dir#\${SNAP_ROOT%/}}" "\$_pre"' \
+    || _p="$_p;the group choice does not ask the decisions"
+grep -c 'rel="$(printf .%s\\n. "${dir#${SNAP_ROOT%/}}" | _canon_dirs)"' "$_hs" | grep -qx 2 \
+    || _p="$_p;a recorded decision is not written canonical"
+# the check: errors fail, a clean file passes, --run refuses errors
+cat > "$_cw/bad" <<'EOF'
+# prefix|nimgnu
+dir|/usr/share/icons|nimgnu_vim
+dir|/usr/share/icons/hicolor/48x48/apps|nimgnu_icons
+dir|/etc/rc.d/init.d|nimgnu_systemd
+dir|/etc/rc.d/init.d|nimgnu_init-d
+dir|/usr/share/gdb/auto-load/.//usr/lib|nimnu_gdb
+dir|//usr/share/metainfo|nimgnu_metainfo
+dir|/usr/share/metainfo|nimgnu_metainfo
+group|nimgnu_icons|p_gtk3
+bogus|x|y
+EOF
+_o="$("$_hs" import-groups "$_cw/bad" 2>&1)"; _rc=$?
+[ "$_rc" = 1 ] || _p="$_p;a file with errors passes the check (exit $_rc)"
+case "$_o" in *"/usr/share/icons/hicolor/48x48/apps is nimgnu_icons (line 3), but /usr/share/icons above it is nimgnu_vim"*) ;;
+    *) _p="$_p;a subdirectory against its parent's group is not found" ;; esac
+case "$_o" in *"/etc/rc.d/init.d is under nimgnu_systemd (line 4) and nimgnu_init-d (line 5)"*) ;;
+    *) _p="$_p;one directory under two groups is not found" ;; esac
+case "$_o" in *"group nimnu_gdb is not nimgnu_"*) ;; *) _p="$_p;a group without the prefix is not found" ;; esac
+case "$_o" in *"//usr/share/metainfo -- write it as /usr/share/metainfo"*) ;; *) _p="$_p;// is not pointed out" ;; esac
+case "$_o" in *"unknown kind bogus"*) ;; *) _p="$_p;a malformed line is not found" ;; esac
+case "$_o" in *"would import"*) _p="$_p;a file with errors is still offered for import" ;; esac
+printf '# prefix|nimgnu\ndir|/usr/share/lua|nimgnu_lua\ndir|/usr/share/lua/5.1|nimgnu_lua\ngroup|nimgnu_lua|p_lua,p_luajit\n' > "$_cw/good"
+_o="$("$_hs" import-groups "$_cw/good" 2>&1)" || _p="$_p;a clean file fails the check: $_o"
+case "$_o" in *"would import 2 directory mapping(s) and 1 group(s)"*) ;; *) _p="$_p;a clean file is not summed up: $_o" ;; esac
+_o="$(STATE_GROUPS="$_cw/state" "$_hs" import-groups "$_cw/bad" --run 2>&1)" && _p="$_p;--run imports a file with errors"
+[ -s "$_cw/state/collector-map" ] && _p="$_p;--run wrote decisions from a file with errors"
+rm -rf "$_cw"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "collector decisions: one spelling, a decided parent answers, import-groups checks the file"
+fi
+
+# ---- a job count typed as a number; the build scratch is nobody's  (1.14.570)
+# "parallel jobs for builds [-j$(nproc)]: 23" was stored as MAKEFLAGS=23;
+# make read it as -2 -3 (": invalid option -- '2'").  And the failed step
+# "tracked 30115 new file(s)" -- binutils' unpacked source in $LFS/build.
+_p=""
+_o="$(LFS_CONFIG=/dev/null python3 - "$LFS_TOOL" "$T/scratch570" <<'PYMF' 2>&1
+import sys, os, importlib.machinery as im
+lfs = im.SourceFileLoader("lfs", sys.argv[1]).load_module()
+n = lfs._norm_makeflags
+print("N", [n("23"), n(" 23 "), n("j23"), n("-j8"), n("-j$(nproc)"), n("-j4 -l8"), n("")])
+print("C", lfs._cfg_makeflags({"makeflags": "23"}), lfs._cfg_makeflags({}))
+t = sys.argv[2]
+for d in ("build/binutils-2.47", "usr/bin", "sources"):
+    os.makedirs(os.path.join(t, d), exist_ok=True)
+for f in ("build/binutils-2.47/configure", "usr/bin/ld", "sources/x.tar"):
+    open(os.path.join(t, f), "w").close()
+print("F", sorted(x[len(t):] for x in lfs._take_snapshot(t)))
+print("D", any("/build/" in x for x in lfs._take_snapshot(t, dirs=True)))
+src = open(sys.argv[1]).read()
+print("R", src.count('cfg.get("makeflags") or'))
+PYMF
+)"
+case "$_o" in *"N ['-j23', '-j23', '-j23', '-j8', '-j\$(nproc)', '-j4 -l8', '']"*) ;;
+    *) _p="$_p;a job count is not made -jN: $(printf '%s' "$_o" | grep '^N')" ;; esac
+case "$_o" in *"C -j23 -j\$(nproc)"*) ;; *) _p="$_p;a saved 23 is not read as -j23" ;; esac
+case "$_o" in *"F ['/usr/bin/ld']"*) ;; *) _p="$_p;the build scratch is tracked as a package's files: $(printf '%s' "$_o" | grep '^F')" ;; esac
+case "$_o" in *"D False"*) ;; *) _p="$_p;the build scratch's directories are tracked" ;; esac
+case "$_o" in *"R 0"*) ;; *) _p="$_p;a reader still takes makeflags as written" ;; esac
+grep -q 'if l and not l.startswith(_scratch)' "$LFS_TOOL" || _p="$_p;a manifest keeps build/ paths recorded before"
+grep -q 'if k == "makeflags" and val != _norm_makeflags(val)' "$LFS_TOOL" || _p="$_p;the question stores a bare number"
+grep -q 'args.value = _norm_makeflags(args.value)' "$LFS_TOOL" || _p="$_p;lfs config makeflags stores a bare number"
+rm -rf "$T/scratch570"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a job count of 23 means -j23; the build scratch is not tracked as installed files"
+fi
+
+# ---- the devices every build reads  (1.14.571, put back 1.14.574) -------- #
+# gcc pass 1: "/dev/null:1:3: error: expected ... before ':' token" -- the
+# host's /dev/null was a 43-byte file ("sh: line 1: cmus-remote: command
+# not found").  1.14.571 stopped the build with the mknod line; 1.14.574
+# found the cause (a check run as root, see below) and puts the node back.
+_p=""
+_dv="$T/dev571"; rm -rf "$_dv"; mkdir -p "$_dv"
+printf 'sh: line 1: cmus-remote: command not found\n' > "$_dv/null"
+mknod -m 666 "$_dv/random" c 1 8 2>/dev/null && mknod -m 666 "$_dv/urandom" c 1 9 2>/dev/null \
+    && mknod -m 666 "$_dv/zero" c 1 3 2>/dev/null
+if [ -c "$_dv/random" ]; then
+    _cdn="$(_slice_fn "$(dirname "$LFS_TOOL")/lfs-helper" _check_dev_nodes)"
+    _o="$( eval "$_cdn"; fail() { echo "FAIL $*"; }; say() { echo "$*"; }; warn() { echo "WARN $*"; }
+           _check_dev_nodes "$_dv"; echo "RC=$?"; _check_dev_nodes /dev >/dev/null; echo "HOST=$?" )"
+    case "$_o" in *"WARN $_dv/null was not a device (regular file, 43 bytes) -- put the device back"*) ;;
+        *) _p="$_p;a /dev/null that is a file is not put back: $_o" ;; esac
+    case "$_o" in *"WARN $_dv/zero was not the device 1,5 -- put the device back"*) ;; *) _p="$_p;a wrong device number is not put back" ;; esac
+    case "$_o" in *"$_dv/random"*) _p="$_p;a good node is reported" ;; esac
+    case "$_o" in *RC=0*) ;; *) _p="$_p;nodes that were put back still stop the build" ;; esac
+    case "$_o" in *HOST=0*) ;; *) _p="$_p;the real /dev here is taken for broken" ;; esac
+    [ -c "$_dv/null" ] && [ "$(stat -c '%t:%T %a' "$_dv/null")" = "1:3 666" ] \
+        && [ "$(stat -c '%t:%T' "$_dv/zero")" = "1:5" ] || _p="$_p;the nodes are not the devices afterwards"
+    # who cannot put it back is stopped, with the line that does
+    _dv2="$T/dev571b"; rm -rf "$_dv2"; mkdir -p "$_dv2"; printf 'x' > "$_dv2/null"
+    for _n in zero:5 random:8 urandom:9; do mknod -m 666 "$_dv2/${_n%%:*}" c 1 "${_n#*:}"; done
+    printf '%s\n' "$_cdn" 'fail() { echo "FAIL $*"; }; say() { echo "$*"; }; warn() { echo "WARN $*"; }' \
+        "_check_dev_nodes $_dv2; echo RC=\$?" > "$T/cdn571.sh"; chmod 644 "$T/cdn571.sh"
+    _o="$(su -s /bin/bash nobody -c "bash $T/cdn571.sh" 2>&1)"
+    case "$_o" in *"$_dv2/null is not a device (regular file, 1 bytes) -- fix: rm -f $_dv2/null && mknod -m 666 $_dv2/null c 1 3"*RC=1*) ;;
+        *) _p="$_p;without the right to put it back the build is not stopped: $_o" ;; esac
+    rm -rf "$_dv2" "$T/cdn571.sh"
+    # lfs, on the host: the same
+    rm -f "$_dv/null"; printf 'x' > "$_dv/null"
+    _o="$(python3 - "$LFS_TOOL" "$_dv" <<'PYDV' 2>&1
+import sys, importlib.machinery as im
+lfs = im.SourceFileLoader("lfs", sys.argv[1]).load_module()
+print("BEFORE", lfs._dev_nodes_broken(sys.argv[2]) != [])
+lfs._refuse_broken_dev(sys.argv[2])
+print("AFTER", lfs._dev_nodes_broken(sys.argv[2]))
+print("HOST", lfs._dev_nodes_broken("/dev"))
+PYDV
+)"
+    case "$_o" in *"BEFORE True"*"was a regular file of 1 bytes -- put the device back"*"AFTER []"*) ;;
+        *) _p="$_p;lfs does not put the node back: $_o" ;; esac
+    case "$_o" in *"HOST []"*) ;; *) _p="$_p;lfs takes the real /dev for broken" ;; esac
+else
+    _p="$_p;mknod is not possible here"
+fi
+_lf="$LFS_TOOL"
+grep -B1 -A1 '_refuse_broken_dev()        # chapters 5-6 build on the host' "$_lf" | grep -q 'if args.run:' \
+    || _p="$_p;the cross toolchain does not check /dev"
+grep -q '_refuse_broken_dev()        # the tree.s /dev is a bind mount' "$_lf" || _p="$_p;entering the chroot does not check /dev"
+_slice_fn "$(dirname "$LFS_TOOL")/lfs-helper" cmd_build | grep -q '_check_dev_nodes || exit 2' \
+    || _p="$_p;a build does not check /dev"
+rm -rf "$_dv"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a /dev/null that is a file is put back before a build; who cannot is stopped with the mknod line"
+fi
+
+# ---- power: a root the kernel finds, hibernation, one place  (1.14.572) ---- #
+# "its not clear how we do power management ... (think powering off is not
+# the best way so..)".  The boot entry said root=UUID= to a kernel with no
+# initramfs (it knows PARTUUID=, not a filesystem UUID); there was no
+# hibernation, the critical battery powered off, and elogind could act on
+# the lid beside acpid.
+_p=""
+_kd="$T/pw572"; rm -rf "$_kd"; mkdir -p "$_kd/bin" "$_kd/esp"
+cat > "$_kd/bin/blkid" <<'EOF'
+#!/bin/bash
+case "$*" in
+  *"-t UUID=aaaa"*) echo /dev/nvme0n1p6 ;;
+  *"-t UUID=bbbb"*) echo /dev/nvme0n1p3 ;;
+  *"PARTUUID"*"/dev/nvme0n1p6"*) echo 1111-p6 ;;
+  *"PARTUUID"*"/dev/nvme0n1p3"*) echo 3333-p3 ;;
+esac
+EOF
+printf '#!/bin/bash\necho "/dev/nvme0n1p6[/swap]"\n' > "$_kd/bin/findmnt"
+printf '#!/bin/bash\n[ "$1 $2 $3" = "inspect-internal map-swapfile -r" ] && [ -z "${NO_MAP:-}" ] && echo 533760\n' > "$_kd/bin/btrfs"
+printf '#!/bin/bash\n[ "$1 $2 $3" = "-f -c %%T" ] && { echo btrfs; exit 0; }\nexec /usr/bin/stat "$@"\n' > "$_kd/bin/stat"
+chmod +x "$_kd/bin/"*
+printf 'UUID=aaaa / btrfs defaults,subvol=@ 0 1\n/swap/swapfile none swap defaults 0 0\n' > "$_kd/fstab"
+printf 'UUID=aaaa / btrfs defaults 0 1\nUUID=bbbb none swap sw 0 0\n' > "$_kd/fstab2"
+printf 'CONFIG_HIBERNATION=y\n' > "$_kd/hib"; printf 'CONFIG_SUSPEND=y\n' > "$_kd/nohib"
+printf 'file=/swap/swapfile\nresume_offset=777\n' > "$_kd/swap-resume"
+_lkf="$(cd "$(dirname "$LFS_TOOL")" && pwd)/lfs-kernel"     # before the cd below
+_o="$( PATH="$_kd/bin:$PATH"; cd "$_kd"
+       eval "$(for f in _kdev_spec _root_options _swapfile_offset _resume_options _boot_options _write_refind_linux_conf _esp_dir_is_ours; do _slice_fn "$_lkf" $f; done)"
+       echo "A $(_boot_options fstab hib)"; echo "B $(_boot_options fstab nohib)"; echo "C $(_boot_options fstab2 hib)"
+       echo "D $(NO_MAP=1 LFS_SWAP_RESUME="$_kd/swap-resume" _boot_options fstab hib 2>/dev/null)"
+       printf '"Boot this system"   "root=UUID=aaaa ro rootfstype=btrfs quiet"\n"Single user"        "root=UUID=aaaa rw single"\n' > esp/refind_linux.conf
+       _esp_dir_is_ours esp fstab && echo "E ours"
+       _write_refind_linux_conf esp fstab hib >/dev/null; echo "F $(tr '\n' '|' < esp/refind_linux.conf)"
+       [ -f esp/refind_linux.conf.bak ] && echo "G bak"
+       [ -z "$(_write_refind_linux_conf esp fstab hib)" ] && echo "H quiet when current" )"
+case "$_o" in *"A root=PARTUUID=1111-p6 ro rootfstype=btrfs rootflags=subvol=@ resume=PARTUUID=1111-p6 resume_offset=533760"*) ;;
+    *) _p="$_p;the boot options are not root/resume by PARTUUID with the offset: $(printf '%s' "$_o" | grep '^A')" ;; esac
+case "$_o" in *"B root=PARTUUID=1111-p6 ro rootfstype=btrfs rootflags=subvol=@"$'\n'*) ;; *) _p="$_p;resume= without hibernation in the kernel" ;; esac
+case "$_o" in *"C root=PARTUUID=1111-p6 ro rootfstype=btrfs resume=PARTUUID=3333-p3"*) ;; *) _p="$_p;a swap partition is not resume=" ;; esac
+case "$_o" in *"D "*"resume_offset=777"*) ;; *) _p="$_p;the offset lfs recorded is not used without btrfs-progs" ;; esac
+case "$_o" in *"E ours"*) ;; *) _p="$_p;an entry with the old root=UUID= is taken for another system's" ;; esac
+case "$_o" in *'F "Boot this system"   "root=PARTUUID=1111-p6 ro rootfstype=btrfs rootflags=subvol=@ resume=PARTUUID=1111-p6 resume_offset=533760 quiet"|"Single user"        "root=PARTUUID=1111-p6 rw rootfstype=btrfs rootflags=subvol=@ resume=PARTUUID=1111-p6 resume_offset=533760 single"|'*) ;;
+    *) _p="$_p;an existing entry is not brought up to date with its own options kept: $(printf '%s' "$_o" | grep '^F')" ;; esac
+case "$_o" in *"G bak"*) ;; *) _p="$_p;the old entry is not kept" ;; esac
+case "$_o" in *"H quiet"*) ;; *) _p="$_p;a current entry is rewritten" ;; esac
+_lk="$(dirname "$LFS_TOOL")/lfs-kernel"
+grep -q '^hibernate|HIBERNATION=y|' "$_lk" || _p="$_p;no hibernate row"
+grep -q '_write_refind_linux_conf "\$ESP" /etc/fstab "\$tree/.config"' "$_lk" || _p="$_p;the install does not pass the built config"
+grep -q '^    boot-entry)' "$_lk" || _p="$_p;no boot-entry command"
+[ "$(grep -c 'root_spec="PARTUUID=$root_uuid"' "$LFS_TOOL")" = 2 ] || _p="$_p;lfs's rEFInd stanza still says root=UUID="
+_o="$(python3 - "$LFS_TOOL" <<'PYSW' 2>&1
+import sys, importlib.machinery as im
+lfs = im.SourceFileLoader("lfs", sys.argv[1]).load_module()
+c = {}
+lfs._run_bash = lambda sc, **k: c.setdefault("s", sc) and 0
+lfs._ensure_swapfile("/mnt/lfs", {"lfs_swapfile": "32G", "lfs_fstype": "btrfs"})
+print("SW", "map-swapfile -r" in c["s"] and "/mnt/lfs/etc/pkgusr/swap-resume" in c["s"])
+PYSW
+)"
+case "$_o" in *"SW True"*) ;; *) _p="$_p;lfs does not record the swap file's offset: $_o" ;; esac
+# syswatch: hibernate where it can, and the warning says the real action
+_sw="$(dirname "$LFS_TOOL")/stacks/mytools/syswatch"
+printf 'freeze mem disk\n' > "$_kd/state"; printf 'root=x ro\n' > "$_kd/cmd0"; printf 'root=x resume=PARTUUID=y\n' > "$_kd/cmd1"
+_o="$(python3 - "$_sw" "$_kd" <<'PYSY' 2>&1
+import sys, os, types
+os.environ["SYSWATCH_POWER_STATE"] = sys.argv[2] + "/state"
+m = types.ModuleType("sw"); m.__file__ = sys.argv[1]
+src = open(sys.argv[1]).read().replace('if __name__ == "__main__":', 'if False:')
+os.environ["SYSWATCH_CMDLINE"] = sys.argv[2] + "/cmd0"
+exec(compile(src, sys.argv[1], "exec"), m.__dict__)
+print("DEF", m.DEFAULTS["CRITICAL_ACTION"], m.action({}))
+m.ENV = lambda k, d=None: {"SYSWATCH_CMDLINE": sys.argv[2] + "/cmd1", "SYSWATCH_POWER_STATE": sys.argv[2] + "/state"}.get(k, os.environ.get(k, d))
+print("WITH", m.action({}), m.action({"CRITICAL_ACTION": "suspend"}))
+PYSY
+)"
+case "$_o" in *"DEF hibernate poweroff"*"WITH hibernate suspend"*) ;; *) _p="$_p;syswatch's critical action: $_o" ;; esac
+grep -q 'CRITICAL_ACTION=hibernate' "$(dirname "$LFS_TOOL")/stacks/syswatch.sh" || _p="$_p;a new syswatch conf does not hibernate"
+grep -q '    what = action(c)$' "$_sw" && grep -q 'plug in to stop" % (cap, what, togo))' "$_sw" \
+    || _p="$_p;the critical warning names CRITICAL_ACTION, not what will happen"
+# zzz
+_zz="$(dirname "$LFS_TOOL")/stacks/mytools/zzz"
+printf 'MemTotal: 8000000 kB\nMemAvailable: 6000000 kB\nSwapTotal: 4000000 kB\nSwapFree: 4000000 kB\n' > "$_kd/mi"
+_o="$(ZZZ_STATE="$_kd/state" ZZZ_CMDLINE="$_kd/cmd1" ZZZ_MEMINFO="$_kd/mi" bash "$_zz" status 2>&1)"
+case "$_o" in *"hibernate: yes -- 1.9 GiB in use, 3.8 GiB of swap free"*) ;; *) _p="$_p;zzz status with hibernation: $_o" ;; esac
+_o="$(ZZZ_STATE="$_kd/state" ZZZ_CMDLINE="$_kd/cmd0" ZZZ_MEMINFO="$_kd/mi" bash "$_zz" hibernate 2>&1)"; _rc=$?
+case "$_o" in *"not hibernating: no resume= on the kernel line"*) ;; *) _p="$_p;zzz hibernates with no resume=: $_o" ;; esac
+[ "$_rc" = 1 ] || _p="$_p;zzz hibernate without resume= does not fail"
+[ "$(cat "$_kd/state")" = "freeze mem disk" ] || _p="$_p;zzz wrote the state while refusing"
+grep -q "'file|zzz|zzz|/usr/bin|'" "$(dirname "$LFS_TOOL")/stacks/mytools/install_mytools" || _p="$_p;zzz is not installed by mytools"
+# elogind leaves the lid and keys to acpid
+_ld="$(dirname "$LFS_TOOL")/stacks/lid.sh"
+grep -q '/etc/elogind/logind.conf.d/50-lfs-pkgusr.conf' "$_ld" && grep -q '^HandleLidSwitch=ignore' "$_ld" && grep -q '^HandlePowerKey=ignore' "$_ld" \
+    || _p="$_p;elogind is not told to leave the lid and keys alone"
+grep -q 'HandleLidSwitch=ignore.*50-lfs-pkgusr.conf' "$(dirname "$LFS_TOOL")/stacks/services.stack" || _p="$_p;cfg lid does not check the elogind file"
+grep -q '^### Power$' "$(dirname "$LFS_TOOL")/README.md" || _p="$_p;no Power section in the README"
+rm -rf "$_kd"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "power: root=/resume= by PARTUUID, hibernation at 1 %, zzz, elogind leaves it to acpid"
+fi
+
+# ---- the chroot names the one command from there  (1.14.572) ------------- #
+# "why dont we see the command lfs-helper setup-system --run" -- entering the
+# chroot before the build said `lfs-helper next`; setup-system's first step
+# is build-all, so it covers everything from that moment.
+_p=""
+grep -q '"NEXT: lfs-helper setup-system --run   (the build, then"' "$LFS_TOOL" \
+    || _p="$_p;the box before the build does not name setup-system"
+grep -q '"#     lfs-helper setup-system --run   # all of it: the build, then your machine"' "$LFS_TOOL" \
+    || _p="$_p;the chroot hints do not name setup-system"
+# (1.14.583: the reminder names backup_archive, the host's setting)
+grep -q 'lfs-backup-\*.tar.gz in %s/root -- steps 3, 4 and 8' "$LFS_TOOL" || _p="$_p;no reminder of the backup archive"
+_slice_fn "$(dirname "$LFS_TOOL")/lfs-helper" cmd_setup_system | grep -q 'local what=("lfs-helper build-all"' \
+    || _p="$_p;setup-system no longer starts with build-all -- the banner would be wrong"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "entering the chroot names lfs-helper setup-system --run, and the backup it restores"
+fi
+
+# ---- the critical countdown runs on time left  (1.14.573) ---------------- #
+# The SwBr chat: "At 1 % a 50 Wh pack holds ~0.5 Wh. Idle at 7 W that is
+# ~4 min ... Compiling on all cores at ~45 W it is ~40 s, so the battery
+# dies before the countdown ends and hibernation never happens."
+_p=""
+_o="$(PKGUSR_CONFIG=/dev/null python3 - "$(dirname "$LFS_TOOL")/stacks/mytools/syswatch" <<'PYCD' 2>&1
+import sys, types
+m = types.ModuleType("sw")
+src = open(sys.argv[1]).read().replace('if __name__ == "__main__":', 'if False:')
+exec(compile(src, sys.argv[1], "exec"), m.__dict__)
+said, acted = [], []
+m.tell = lambda c, l: said.append(l)
+m.act = lambda c: acted.append(1)
+m.save_state = lambda st: None
+m.can_hibernate = lambda: True
+c = dict(m.DEFAULTS); c["ALERT_LEVELS"] = "30 20 10 5"
+D = "Discharging"
+def run(name, samples, step=5):
+    del said[:]; del acted[:]
+    st = {"fired": set(), "deadline": 0.0, "ema": 0.0, "told": 0.0}
+    t = 1000.0
+    for cap, w, wh, status in samples:
+        b = {"capacity": cap, "status": status, "ac": 0 if status == D else 1,
+             "watts": "" if w is None else "%.1f" % w, "minutes": "", "wh": wh}
+        m.judge(c, b, st, t)
+        if acted:
+            break
+        t += step
+    crit = [l for l in said if l.startswith("critical:")]
+    print("%s|%s|%s|%d|%s|%s" % (name, crit[0] if crit else "-", crit[-1] if crit else "-",
+                                 len(crit), "acted" if acted else "-", int(t - 1000)))
+run("idle", [(1, 7, 0.5 - i * 0.01, D) for i in range(20)])
+run("load", [(3, 45, 1.5, D), (3, 45, 1.3, D)] + [(2, 45, 1.3 - i * 0.06, D) for i in range(1, 14)])
+run("spike", [(3, 7, 1.5, D), (3, 7, 1.5, D), (3, 45, 1.5, D), (3, 7, 1.49, D)])
+run("blind", [(1, None, None, D)] * 14)
+run("cable", [(1, 7, 0.5, D), (1, 7, 0.49, D), (1, 7, 0.49, "Charging")])
+run("flat", [(4, 90, 0.9, D)])
+c["CRITICAL_GRACE"] = "0"; run("nograce", [(1, 7, 0.5, D)])
+PYCD
+)"
+_chk() { printf '%s\n' "$_o" | grep -qxF "$1" || _p="$_p;$2: $(printf '%s\n' "$_o" | grep "^${1%%|*}|")"; }
+_chk 'idle|critical: battery 1 % -- hibernate in 60 s, plug in to stop|critical: battery 1 % -- hibernate now|13|acted|60' "at idle, 1 % is not the full minute, said every 5 s"
+_chk 'load|critical: battery 3 % -- hibernate in 59 s, plug in to stop|critical: battery 2 % -- hibernate now|13|acted|65' "under load the countdown does not start early and keep the reserve"
+_chk 'spike|-|-|0|-|20' "one busy reading starts a countdown"
+_chk 'blind|critical: battery 1 % -- hibernate in 60 s, plug in to stop|critical: battery 1 % -- hibernate now|13|acted|60' "without a power reading 1 % is not the full minute"
+case "$_o" in *"cable|critical: battery 1 % -- hibernate in 60 s, plug in to stop|"*"|-|"*) ;; *) _p="$_p;the cable does not stop the countdown: $_o" ;; esac
+_chk 'flat|critical: battery 4 % -- hibernate now|critical: battery 4 % -- hibernate now|1|acted|0' "no time left for a warning does not act at once"
+_chk 'nograce|critical: battery 1 % -- hibernate now|critical: battery 1 % -- hibernate now|1|acted|0' "CRITICAL_GRACE=0 still waits"
+grep -q '^CRITICAL_RESERVE=45' "$(dirname "$LFS_TOOL")/stacks/syswatch.sh" || _p="$_p;a new syswatch conf has no reserve"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "the critical countdown starts on time left, keeps the reserve, and is said every 5 s"
+fi
+
+# ---- X.Org sources have a second home  (1.14.573) ------------------------- #
+# util-macros: www.x.org "503: All backends failed or unhealthy", the LFS and
+# conglomeration mirrors 404 -- and libglvnd, mesa, xwayland stopped behind it.
+_p=""
+_o="$( eval "$(_slice_fn "$(dirname "$LFS_TOOL")/lfs-phases" _pp_mirrors_for)"
+       pkgusr_book_mirror=https://mirror.example/blfs
+       _pp_mirrors_for https://www.x.org/pub/individual/util/util-macros-1.20.2.tar.xz | tr '\n' ' '; echo
+       _pp_mirrors_for https://www.x.org/releases/individual/lib/libX11-1.8.12.tar.xz | tr '\n' ' ' )"
+case "$_o" in *"https://www.x.org/pub/individual/util/util-macros-1.20.2.tar.xz https://xorg.freedesktop.org/archive/individual/util/util-macros-1.20.2.tar.xz https://xorg.freedesktop.org/releases/individual/util/util-macros-1.20.2.tar.xz https://mirror.example/blfs/util-macros-1.20.2.tar.xz"*) ;;
+    *) _p="$_p;www.x.org/pub has no freedesktop fallback: $_o" ;; esac
+case "$_o" in *"https://xorg.freedesktop.org/releases/individual/lib/libX11-1.8.12.tar.xz"*) ;;
+    *) _p="$_p;www.x.org/releases has no freedesktop fallback" ;; esac
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "an X.Org source is also fetched from xorg.freedesktop.org when www.x.org is down"
+fi
+
+# ---- a check as root wrote over /dev/null; created dirs read the file; mpv-extended  (1.14.574) #
+# 124 entries of one stack run failed on "the build needs these device
+# nodes": gdk-pixbuf's expect= ran `gdk-pixbuf-pixdata x.png /dev/null`, and
+# that program saves by renaming a new file over its output -- as root,
+# /dev/null became a file (the host's too).  Every check and entry is now
+# followed by a look at the nodes, which are put back, naming what ran.
+# Also: /usr/share/icons/handhelds was asked for although the imported file
+# named it; Xorg Fonts' retry stopped on its own `mkdir font`; umpv makes
+# way for mpv-extended.
+_p=""
+_d574="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_dv="$T/dev574"; rm -rf "$_dv"; mkdir -p "$_dv"
+for _n in null:3 zero:5 random:8 urandom:9; do mknod -m 666 "$_dv/${_n%%:*}" c 1 "${_n#*:}"; done
+_o="$(PKGUSR_CONFIG=/dev/null python3 - "$_d574/packagemanager" "$_dv" 2>&1 <<'PY574'
+import sys, types, os
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+m._DEV_DIR = sys.argv[2]
+r = m._run_probe("true", "book fine")
+print("FINE", r.returncode, r.broke_dev)
+r = m._run_probe("printf pixdata > %s/null.tmp && mv -f %s/null.tmp %s/null" % ((sys.argv[2],) * 3),
+                 "book gdk-pixbuf")
+print("BROKE", r.returncode, r.broke_dev, m._dev_nodes_broken())
+print("HOST", m._dev_nodes_broken("/dev"))
+PY574
+)"
+printf '%s\n' "$_o" | grep -qx 'FINE 0 False' || _p="$_p;a harmless check is taken for one that broke /dev: $_o"
+printf '%s\n' "$_o" | grep -qx 'BROKE 1 True \[\]' || _p="$_p;a check that renamed a file over /dev/null is not caught and put back: $_o"
+case "$_o" in *"the check of book gdk-pixbuf ("*"left device nodes that are not devices"*"$_dv/null was a regular file of 7 bytes -- put the device back"*) ;;
+    *) _p="$_p;the message does not name the check and the node: $_o" ;; esac
+printf '%s\n' "$_o" | grep -qx 'HOST \[\]' || _p="$_p;the real /dev here is taken for broken"
+[ "$(stat -c '%F %t:%T' "$_dv/null")" = "character special file 1:3" ] || _p="$_p;$_dv/null is not the device afterwards"
+rm -rf "$_dv"
+# every root shell check goes through it, and the loop looks after each entry
+_pm574="$_d574/packagemanager"
+[ "$(grep -c '\["/bin/bash", "-c"' "$_pm574")" = 1 ] || _p="$_p;a stack check still runs outside _run_probe"
+[ "$(sed -n '/^def cmd_stack/,/^def /p' "$_pm574" | grep -c '_stack_blame_dev(args, _kg_failed, _ran)')" = 2 ] \
+    || _p="$_p;the stack loop does not check /dev after each entry and after the last"
+sed -n '/^def cmd_stack/,/^def /p' "$_pm574" | grep -q 'e\["kind"\] == "book" and not _pr.broke_dev:' \
+    || _p="$_p;a check that broke /dev still rebuilds the package"
+# no stack check hands /dev/null to a program as a file to write
+_o="$(PKGUSR_CONFIG=/dev/null python3 - "$_pm574" "$_d574/stacks" 2>&1 <<'PY574B'
+import sys, types, glob, re
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+for f in sorted(glob.glob(sys.argv[2] + "/*.stack")):
+    for e in m._parse_stack_file(f):
+        for k in ("expect", "when"):
+            v = re.sub(r"[0-9&]*>>?\s*/dev/null|<\s*/dev/null", "", e["opts"].get(k) or "")
+            if "/dev/null" in v:
+                print("ARG", e["target"], k)
+print("SCANNED")
+PY574B
+)"
+case "$_o" in *SCANNED*) ;; *) _p="$_p;the stack scan did not run: $_o" ;; esac
+printf '%s\n' "$_o" | grep -q '^ARG' && _p="$_p;a stack check passes /dev/null as an argument: $(printf '%s' "$_o" | grep '^ARG' | tr '\n' ' ')"
+# a directory the build CREATES reads the imported file and is written down
+if [ "$(id -u)" = 0 ] && command -v groupadd >/dev/null 2>&1; then
+    _gt="$T/grp574"; rm -rf "$_gt"; mkdir -p "$_gt/state" "$_gt/icons/handhelds"
+    printf 'dir|%s/icons/handhelds|nimgnu_dec574\n' "$_gt" > "$_gt/state/collector-groups.import"
+    { echo "COLLECTOR_PREFIX=nimgnu; STATE_GROUPS=$_gt/state; COLLECTOR_MAP=$_gt/map; SNAP_ROOT="
+      echo 'ok(){ echo "OK $*"; }; warn(){ echo "WARN $*"; }; say(){ echo "$*"; }'
+      echo 'soft(){ shift 2; "$@"; }; real_chgrp(){ chgrp "$@"; }; real_chmod(){ chmod "$@"; }'
+      echo 'create_collector_group(){ groupadd "$1" 2>/dev/null; }; add_to_group(){ :; }'
+      echo 'group_exists(){ getent group "$1" >/dev/null 2>&1; }'
+      for _f in sanitise_group_name collector_group_for unprefix_pkg_user pkgusr_kind \
+                _canon_dirs _collector_decided _record_collector_dir share_new_dir_with_tree_owner; do
+          _slice_fn "$_d574/lfs-helper" "$_f"; done
+      echo "share_new_dir_with_tree_owner $_gt/icons/handhelds p_vim p_xcursor-themes"; } > "$_gt/run.sh"
+    _o="$(setsid bash "$_gt/run.sh" < /dev/null 2>&1)"
+    case "$_o" in *"WAITING FOR AN ANSWER"*) _p="$_p;a created directory the imported file decides is asked about" ;; esac
+    [ "$(stat -c %G "$_gt/icons/handhelds")" = nimgnu_dec574 ] || _p="$_p;the created directory did not get the file's group: $_o"
+    grep -qx "$_gt/icons/handhelds|nimgnu_dec574" "$_gt/map" 2>/dev/null || _p="$_p;the decision is not written to the map"
+    groupdel nimgnu_dec574 >/dev/null 2>&1; rm -rf "$_gt"
+fi
+# a retry meets the page's own `mkdir font` from the first attempt
+_mk="$T/mk574"; rm -rf "$_mk"; mkdir -p "$_mk/src"
+printf '%s\n' '#!/bin/bash' 'name_version="font-7"' 'prepare_pkg() {' 'mkdir font &&' 'cd font &&' 'echo fetched > a' '}' \
+    'build_pkg() { echo "BUILT-IN:$PWD"; }' 'install_pkg() { :; }' '. "${PKGUSR_LIB:-lfs-phases}" && pkgusr_run "$@"' > "$_mk/install_font"
+_o1="$(env PKGUSR_LIB="$_d574/lfs-phases" LFS_BUILD_ROOT="$_mk/src" bash "$_mk/install_font" all 2>&1)"
+_o2="$(env PKGUSR_LIB="$_d574/lfs-phases" LFS_BUILD_ROOT="$_mk/src" bash "$_mk/install_font" all 2>&1)"
+case "$_o2" in *"font is there from an earlier attempt -- using it"*"BUILT-IN:$_mk/src/font"*) ;;
+    *) _p="$_p;a retry stops on the page's own mkdir: $_o2" ;; esac
+case "$_o1$_o2" in *"File exists"*) _p="$_p;mkdir still says File exists" ;; esac
+( . "$_d574/lfs-phases" >/dev/null 2>&1; declare -F mkdir >/dev/null ) && _p="$_p;mkdir stays a function outside the page's commands"
+rm -rf "$_mk"
+# mpv-extended is the player; umpv is gone; the access kind is renamed in place
+_o="$(PKGUSR_CONFIG=/dev/null python3 - "$_pm574" "$_d574/stacks" 2>&1 <<'PY574C'
+import sys, types, glob
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+es = [e for f in sorted(glob.glob(sys.argv[2] + "/*.stack")) for e in m._parse_stack_file(f)]
+x = [e for e in es if e["target"] == "mpv-extended"]
+print("MPVX", sorted({(e["kind"], e["opts"].get("url"), e["opts"].get("prog"), e["opts"].get("needs")) for e in x}))
+print("UMPV", sorted({e["target"] for e in es if "umpv" in " ".join(str(v) for v in e["opts"].values())}))
+calls = []
+m.collector_prefix = lambda: "nimx_"
+m._run = lambda c, **k: calls.append(c) or True
+m.printInfo = lambda *a, **k: None
+have = {"nimx_share-umpv"}
+m._group_exists = lambda g: g in have
+m._rename_share_umpv(); print("RENAME", calls)
+calls.clear(); have.add("nimx_share-player"); m._rename_share_umpv(); print("AGAIN", calls)
+PY574C
+)"
+printf '%s\n' "$_o" | grep -qxF "MPVX [('git', 'https://git.christianimmanuel.de/media/mpv-extended', 'mpv-extended', 'mpv')]" \
+    || _p="$_p;no git entry for mpv-extended: $(printf '%s' "$_o" | grep -m1 -E 'MPVX|Error')"
+printf '%s\n' "$_o" | grep -qxF "UMPV []" || _p="$_p;a stack still runs umpv: $(printf '%s' "$_o" | grep -m1 UMPV)"
+printf '%s\n' "$_o" | grep -qxF "RENAME [['groupmod', '-n', 'nimx_share-player', 'nimx_share-umpv']]" \
+    || _p="$_p;the old share-umpv group is not renamed: $(printf '%s' "$_o" | grep -m1 -E 'RENAME|Error')"
+printf '%s\n' "$_o" | grep -qxF "AGAIN []" || _p="$_p;the rename runs again"
+grep -qF 'note "     exec mpv-extended -b"' "$_d574/stacks/app-users.sh" || _p="$_p;app-users.sh does not say how the session starts the player"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a check that writes over /dev/null is caught, named and mended; created dirs read the file; a retry reuses mkdir; mpv-extended is the player"
+fi
+
+# ---- setup-system asks first, merges by itself; the ESP from kernel.conf; the webcam  (1.14.575) #
+# "the lfs-helper setup-system --run command is getting interrupted twice":
+# the passwords at step 2 and the merge at step 4, while the user slept --
+# and step 6 asked for the ESP directory.  The passwords are asked before
+# step 1, the merge takes the backup (fstab: what m writes; the account
+# databases stay), the ESP directory is ESP_CHROOT (<host's>-dev).
+_p=""
+_d575="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+# step 2 sets what was given at the start: chpasswd, no terminal, no passwd
+_A="$T/ia575"; rm -rf "$_A"; mkdir -p "$_A"
+{ echo 'is_done(){ return 1; }; mark_done(){ echo "MARK $1"; }; need_root(){ :; }'
+  echo '_has_password(){ return 1; }; id(){ return 0; }; useradd(){ echo "USERADD $*"; }'
+  echo 'ok(){ echo "OK $*"; }; warn(){ echo "WARN $*"; }; note(){ :; }; say(){ :; }; hint(){ :; }'
+  echo "chpasswd(){ cat >> $_A/chpw; }; passwd(){ echo \"PASSWD \$*\"; }"
+  _slice_fn "$_d575/lfs-helper" _set_password; _slice_fn "$_d575/lfs-helper" cmd_init_accounts
+  echo '_SS_PW_SET=1 _SS_PW_ROOT="r:00t" _SS_PW_MAIN="" LFS_MAIN_USER=alice cmd_init_accounts --force'; } > "$_A/run.sh"
+_o="$(bash "$_A/run.sh" < /dev/null 2>&1)"
+[ "$(cat "$_A/chpw" 2>/dev/null)" = "root:r:00t" ] || _p="$_p;step 2 does not set the password given at the start: $(cat "$_A/chpw" 2>/dev/null)"
+case "$_o" in *PASSWD*) _p="$_p;step 2 still asks with passwd" ;; esac
+case "$_o" in *"WARN !! no password for alice yet -- before rebooting:  passwd alice"*) ;; *) _p="$_p;a skipped password is not named: $_o" ;; esac
+case "$_o" in *"Not running interactively"*) _p="$_p;without a terminal step 2 sets nothing" ;; esac
+case "$_o" in *"MARK init-accounts"*) ;; *) _p="$_p;step 2 is not recorded" ;; esac
+rm -rf "$_A"
+_ss="$(_slice_fn "$_d575/lfs-helper" cmd_setup_system)"
+printf '%s\n' "$_ss" | awk '/_SS_PW_SET=1$/ { a = NR } /_ss_head 1$/ { b = NR } END { exit !(a && b && a < b) }' \
+    || _p="$_p;the passwords are not asked before step 1"
+printf '%s\n' "$_ss" | grep -q 'lfs-backup merge "$arch" --auto || return 1' || _p="$_p;the merge still asks"
+printf '%s\n' "$_ss" | grep -q -- '--ask) ask=1 ;;' || _p="$_p;setup-system has no --ask"
+# merge --auto: every .new taken, fstab merged as m, the account database left
+_bk="$_d575/lfs-backup"
+if [ "$(id -u)" = 0 ]; then
+    _B="$T/bk575"; rm -rf "$_B"
+    for _t in old new; do
+        mkdir -p "$_B/$_t/etc/pkgusr" "$_B/$_t/home/bob" "$_B/$_t/root"
+        printf 'root:x:0:0::/root:/bin/bash\nbob:x:1700:1700::/home/bob:/bin/bash\n' > "$_B/$_t/etc/passwd"
+        printf 'root:x:0:\nbob:x:1700:\n' > "$_B/$_t/etc/group"
+        printf 'main_user=bob\n' > "$_B/$_t/etc/pkgusr/packagemanager.conf"
+        echo "$_t a" > "$_B/$_t/home/bob/.a"
+    done
+    printf 'UUID=old / btrfs rw 0 1\nUUID=data /mnt/data ext4 rw 0 2\n' > "$_B/old/etc/fstab"
+    printf 'UUID=new / btrfs rw 0 1\n/swap/swapfile none swap noauto 0 0\n' > "$_B/new/etc/fstab"
+    echo "bob:x:1700:extra" >> "$_B/old/etc/group"
+    chown -R 1700:1700 "$_B/old/home/bob" "$_B/new/home/bob"
+    printf '[user]\n~/.a\n[system]\n/etc/fstab\n[system:accounts]\n/etc/group\n' > "$_B/conf"
+    LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/old" bash "$_bk" create --run "$_B/m.tgz" >/dev/null 2>&1 \
+        || _p="$_p;create failed"
+    LFS_BACKUP_ROOT="$_B/new" bash "$_bk" restore "$_B/m.tgz" --run >/dev/null 2>&1
+    _mo="$(LFS_BACKUP_ROOT="$_B/new" setsid bash "$_bk" merge "$_B/m.tgz" --auto < /dev/null 2>&1)"
+    grep -qx "old a" "$_B/new/home/bob/.a" && [ ! -e "$_B/new/home/bob/.a.new" ] || _p="$_p;--auto did not take a file"
+    [ "$(cat "$_B/new/etc/fstab")" = "$(printf 'UUID=new / btrfs rw 0 1\n/swap/swapfile none swap noauto 0 0\nUUID=data /mnt/data ext4 rw 0 2')" ] \
+        && [ ! -e "$_B/new/etc/fstab.new" ] || _p="$_p;--auto did not merge fstab as m: $(tr '\n' '|' < "$_B/new/etc/fstab")"
+    [ -e "$_B/new/etc/group.new" ] && ! grep -q extra "$_B/new/etc/group" || _p="$_p;--auto took an account database"
+    case "$_mo" in *"took backup: 2"*"left for later: 1"*"$_B/new/etc/group"*) ;; *) _p="$_p;--auto does not say what it left: $_mo" ;; esac
+    rm -rf "$_B"
+fi
+# the ESP: whose kernel is in a directory
+_lk="$_d575/lfs-kernel"
+for _f in _esp_dir_is_ours _kdev_spec _esp_dir_whose _esp_replace_ok _esp_name_bad; do eval "$(_slice_fn "$_lk" $_f)"; done
+if type _esp_dir_whose >/dev/null 2>&1; then
+    _K="$T/k575"; rm -rf "$_K"; mkdir -p "$_K/EFI/NimGnu" "$_K/EFI/NimGnu-dev" "$_K/EFI/Other" "$_K/EFI/Empty" "$_K/EFI/Mine"
+    for _x in NimGnu NimGnu-dev Other Mine; do : > "$_K/EFI/$_x/vmlinuz"; done
+    printf '"Boot"  "root=PARTUUID=host-1 ro"\n' > "$_K/EFI/NimGnu/refind_linux.conf"
+    printf '"Boot"  "root=UUID=0ld-g0ne-575 ro"\n' > "$_K/EFI/NimGnu-dev/refind_linux.conf"
+    printf '"Boot"  "root=PARTUUID=mine-1 ro"\n' > "$_K/EFI/Mine/refind_linux.conf"
+    printf 'PARTUUID=mine-1 / btrfs rw 0 1\n' > "$_K/fstab"
+    printf 'BOOT_IMAGE=/vmlinuz root=PARTUUID=host-1 ro quiet\n' > "$_K/cmdline"
+    _w() { _PROC_CMDLINE="$_K/cmdline" _esp_dir_whose "$_K/EFI/$1" "$_K/fstab"; }
+    _got="$(for _x in NimGnu NimGnu-dev Other Empty Mine; do printf '%s=%s ' "$_x" "$(_w $_x)"; done)"
+    [ "$_got" = "NimGnu=host NimGnu-dev=gone Other=other Empty=empty Mine=ours " ] || _p="$_p;whose kernel: $_got"
+    [ "$(_ESP_HOSTDIR="$_K/EFI/Other" _PROC_CMDLINE="$_K/cmdline" _esp_dir_whose "$_K/EFI/Other" "$_K/fstab")" = host ] \
+        || _p="$_p;the directory moved away from is not the host's"
+    _PROC_CMDLINE="$_K/cmdline" _esp_name_bad "$_K/EFI" NimGnu-dev "$_K/fstab" >/dev/null && _p="$_p;a leftover kernel's directory is refused"
+    _PROC_CMDLINE="$_K/cmdline" _esp_name_bad "$_K/EFI" Other "$_K/fstab" >/dev/null || _p="$_p;another system's directory is taken without the replace setting"
+    ESP_CHROOT_REPLACE=yes _PROC_CMDLINE="$_K/cmdline" _esp_name_bad "$_K/EFI" Other "$_K/fstab" >/dev/null && _p="$_p;ESP_CHROOT_REPLACE=yes does not replace another system's"
+    _REPLACE_ESP=1 _PROC_CMDLINE="$_K/cmdline" _esp_name_bad "$_K/EFI" NimGnu "$_K/fstab" >/dev/null || _p="$_p;--replace-esp would replace the running system's"
+    rm -rf "$_K"
+else
+    _p="$_p;_esp_dir_whose is missing"
+fi
+grep -q '^ESP_CHROOT=auto$' "$_d575/kernel.conf" && grep -q '^ESP_CHROOT_REPLACE=no$' "$_d575/kernel.conf" \
+    || _p="$_p;kernel.conf does not name ESP_CHROOT"
+grep -q 'auto|"") _nm="$(basename "${_ESP_CONF:-$ESP}")-dev" ;;' "$_lk" || _p="$_p;ESP_CHROOT=auto is not <host's>-dev"
+grep -q -- '--replace-esp) _REPLACE_ESP=1 ;;' "$_lk" || _p="$_p;lfs-kernel has no --replace-esp"
+# browser-big may use the webcam
+# (1.14.576: in an account of its own -- mini has no camera)
+grep -qE '^app +browser-big +share=display,audio,camera ' "$_d575/stacks/sway.stack" \
+    || _p="$_p;browser-big has no camera"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "setup-system asks the passwords first and merges by itself; the ESP directory comes from kernel.conf; browser-big has the camera"
+fi
+
+# ---- an overview per stack; the desktop before webkitgtk; two browser accounts  (1.14.576) #
+# "do we have a nice overview so i can see at which step we are at ...
+# which stacks already run (how many installed /failed per stack)";
+# "i see webkitgtk getting compiled before sway"; mpv-extended was skipped
+# "needs mpv" with mpv installed; the webcam was mini's too.
+_p=""
+_d576="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_O="$T/ov576"; rm -rf "$_O"; mkdir -p "$_O/st/progress/stacks"
+printf 'include sub\ngit one url=https://example.invalid/one prog=true\ngit two url=https://example.invalid/two prog=nope-576\ngit three url=https://example.invalid/three prog=nope-576b\n' > "$_O/main.stack"
+printf 'git alpha url=https://example.invalid/a prog=nope-a\ngit beta url=https://example.invalid/b prog=nope-b\n' > "$_O/sub.stack"
+printf 'git alpha\ngit one\n' > "$_O/st/progress/stacks/main.done"
+printf 'git two\tgit\ttwo\t1765500000\tagain\n' > "$_O/st/progress/stacks/main.failed"
+sleep 300 & _sp=$!
+printf 'git three\t%d\t%d\n' "$_sp" "$(date +%s)" > "$_O/st/progress/stacks/main.current"
+_o="$(cd "$_O" && LFS_PKGUSR_DIR="$_O/st" PKGUSR_CONFIG=/dev/null python3 "$_d576/packagemanager" stack main --overview 2>&1)"
+printf '%s\n' "$_o" | grep -qE '^  sub +1 +0 +1 *$' || _p="$_p;the included stack's row: $(printf '%s' "$_o" | grep -E '^  sub' || echo none)"
+printf '%s\n' "$_o" | grep -qE '^  main +1 +1 +1 +running: git three \(since [0-9]{2}:[0-9]{2}\)$' \
+    || _p="$_p;the stack's own row, with the entry being built: $(printf '%s' "$_o" | grep -E '^  main' || echo none)"
+printf '%s\n' "$_o" | grep -qE '^  all +2 +1 +2$' || _p="$_p;no total row"
+case "$_o" in *"read from"*) _p="$_p;the overview prints which book each page came from" ;; esac
+kill "$_sp" 2>/dev/null; wait "$_sp" 2>/dev/null
+_o="$(cd "$_O" && LFS_PKGUSR_DIR="$_O/st" PKGUSR_CONFIG=/dev/null python3 "$_d576/packagemanager" stack main --overview 2>&1)"
+case "$_o" in *running:*) _p="$_p;a dead run is shown as running" ;; esac
+case "$_o" in *"no run of this stack is going on"*) ;; *) _p="$_p;it does not say no run is going on" ;; esac
+rm -rf "$_O"
+_pm576="$_d576/packagemanager"
+sed -n '/^def cmd_stack/,/^def /p' "$_pm576" | grep -q '_stack_current_set(path, e)' || _p="$_p;a run does not record the entry it is on"
+sed -n '/^def cmd_stack/,/^def /p' "$_pm576" | grep -q '_stack_overview(args.name, path, rows, _done_any, avoid)' || _p="$_p;--status has no per-stack table"
+# a need installed now is not skipped for having failed earlier in the run
+sed -n '/^def cmd_stack/,/^def /p' "$_pm576" | grep -q 'and gather_user(_resolve_need(x.strip())).state != "installed"\]' \
+    || _p="$_p;a need that failed earlier but is installed now still skips the entry"
+# setup-system: the running step, the table, no second run
+if [ "$(id -u)" = 0 ]; then
+    _S="$T/ss576"; rm -rf "$_S"; mkdir -p "$_S/state/progress" "$_S/etc/pkgusr" "$_S/bin"
+    printf 'root:$6$x:1::::::\n' > "$_S/etc/shadow"; printf 'main_user=root\n' > "$_S/etc/pkgusr/packagemanager.conf"
+    printf '#!/bin/bash\ncase "$*" in "stack system --overview") echo "### stack system ###"; echo "  STACK  DONE"; echo "  sway   7" ;; esac\n' > "$_S/bin/packagemanager"
+    chmod +x "$_S/bin/packagemanager"
+    sleep 300 & _sp=$!
+    printf '7 %d %d\n' "$_sp" "$(date +%s)" > "$_S/state/progress/setup-system.running"
+    _ss6() { PATH="$_S/bin:$PATH" LFS_PKGUSR_DIR="$_S/state" LFS_ETC="$_S/etc" LFS_PKGUSR_ETC="$_S/etc/pkgusr" \
+             bash "$_d576/lfs-helper" setup-system "$@" < /dev/null 2>&1; }
+    _o="$(_ss6)"
+    printf '%s\n' "$_o" | grep -qE '7\. desktop, apps, accounts +.*running now \(since [0-9]{2}:[0-9]{2}\)' \
+        || _p="$_p;the plan does not mark the running step: $(printf '%s' "$_o" | grep -E '^  7\.')"
+    printf '%s\n' "$_o" | grep -A2 'step 7, per stack' | grep -qE '^ {4,}sway +7$' || _p="$_p;the plan has no per-stack table for step 7"
+    case "$_o" in *"A run is going on (step 7)"*) ;; *) _p="$_p;the plan does not say a run is going on" ;; esac
+    _o="$(_ss6 --run)"; _r=$?
+    [ "$_r" != 0 ] && printf '%s' "$_o" | grep -q 'setup-system is running already (step 7)' \
+        || _p="$_p;a second run is started beside the first (rc $_r)"
+    kill "$_sp" 2>/dev/null; wait "$_sp" 2>/dev/null
+    rm -rf "$_S"
+fi
+grep -q '_ss_running_file)" 2>/dev/null' "$_d576/lfs-helper" || _p="$_p;setup-system does not record its step"
+# the desktop before media; two browser accounts, the camera only for big
+_sw="$_d576/stacks/sway.stack"
+_ln() { grep -nE "$1" "$_sw" | head -n1 | cut -d: -f1; }
+[ "$(_ln '^git +foot ')" -lt "$(_ln '^include media$')" ] && [ "$(_ln '^git +sway ')" -lt "$(_ln '^include media$')" ] \
+    || _p="$_p;sway.stack builds media (webkitgtk) before the compositor and the terminal"
+[ "$(_ln '^include media$')" -lt "$(_ln '^book +pipewire$')" ] && [ "$(_ln '^include media$')" -lt "$(_ln '^git +browser ')" ] \
+    || _p="$_p;pipewire or the browser comes before media"
+grep -E '^app +browser +' "$_sw" | grep -q camera && _p="$_p;u_browser (browser-mini) has the camera"
+[ "$(grep -cE '^app +browser-big +.*share=display,audio,camera ' "$_sw")" = 2 ] || _p="$_p;u_browser-big has not both big launchers with the camera"
+grep -qE '^app +browser +name=google ' "$_sw" && grep -qE '^app +browser-big +name=duckduckgo ' "$_sw" \
+    || _p="$_p;google and duckduckgo are not with their browsers"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "an overview per stack and the running step; the desktop before webkitgtk; mini and big in two accounts"
+fi
+
+# ---- failed entries name a log and why; app entries before PAM; one run at a time  (1.14.577) #
+# "idk how we get better logs": cfg, check and app entries said only
+# "again: ... --run".  23 app entries failed on /etc/pam.d/su, which
+# cfg shadow-pam writes later (base.stack); check net-wifi ran before the
+# boot scripts it looks for; fcron's setid report compared against "-";
+# two stack runs went on at once.
+_p=""
+_d577="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_E="$T/err577"; rm -rf "$_E"; mkdir -p "$_E/st/logs/stacks/system" "$_E/home/p_mpvx/log"
+printf 'setting up\n!! /etc/pam.d/su does not exist -- not creating it\n#  the line it needs\n' > "$_E/st/logs/stacks/system/cfg-app-users.log"
+printf 'cc -o x x.c\nx.c:3: error: mpv/client.h: No such file or directory\nmake: *** [Makefile:9] Error 1\n' > "$_E/home/p_mpvx/log/build.log"
+_o="$(LFS_PKGUSR_DIR="$_E/st" PKGUSR_CONFIG=/dev/null python3 - "$_d577/packagemanager" "$_E" 2>&1 <<'PY577'
+import sys, types, os
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+m.pkgusr_home = lambda n: os.path.join(sys.argv[2], "home", "p_" + n)
+sp = "/x/system.stack"
+for kind, target in (("cfg", "app-users"), ("git", "mpvx"), ("app", "gone")):
+    e = {"kind": kind, "target": target, "_key": "%s %s" % (kind, target)}
+    m._stack_failed_note(sp, e, 0)
+for r in m._stack_failed_read(sp):
+    print("WHERE", r["target"], r["where"])
+m.cmd_errors(types.SimpleNamespace(all=False))
+PY577
+)"
+printf '%s\n' "$_o" | grep -qx "WHERE app-users log: $_E/st/logs/stacks/system/cfg-app-users.log" || _p="$_p;a cfg entry does not name its log: $(printf '%s' "$_o" | grep 'WHERE app-users')"
+printf '%s\n' "$_o" | grep -qx "WHERE mpvx mpvx: $_E/home/p_mpvx/log" || _p="$_p;a git entry does not name its package's log: $(printf '%s' "$_o" | grep 'WHERE mpvx')"
+printf '%s\n' "$_o" | grep -q '^WHERE gone again: packagemanager stack system --only gone --run$' || _p="$_p;an entry without a log lost its again line"
+printf '%s\n' "$_o" | grep -q '!! /etc/pam.d/su does not exist -- not creating it' || _p="$_p;errors does not show why the cfg entry failed"
+printf '%s\n' "$_o" | grep -q 'x.c:3: error: mpv/client.h: No such file or directory' || _p="$_p;errors does not show why the git entry failed"
+rm -rf "$_E"
+_pm577="$_d577/packagemanager"
+sed -n '/^def cmd_stack/,/^def /p' "$_pm577" | grep -q '"--log", _elog\]' || _p="$_p;a root script entry writes no log"
+# one stack run at a time
+_L="$T/lock577"; rm -rf "$_L"; mkdir -p "$_L/progress/stacks"
+sleep 300 & _sp=$!
+printf 'book webkitgtk\t%d\t%d\n' "$_sp" "$(date +%s)" > "$_L/progress/stacks/system.current"
+printf 'book x\t999999\t1\n' > "$_L/progress/stacks/sway.current"
+_o="$(LFS_PKGUSR_DIR="$_L" PKGUSR_CONFIG=/dev/null python3 -c "
+import sys, types
+m = types.ModuleType('pm'); exec(compile(open('$_pm577').read(), 'pm', 'exec'), m.__dict__)
+print('ALIVE', [(s, k) for s, p, k in m._stack_runs_alive()])" 2>&1)"
+printf '%s\n' "$_o" | grep -qxF "ALIVE [('system', 'book webkitgtk')]" || _p="$_p;the running stacks: $_o"
+kill "$_sp" 2>/dev/null; wait "$_sp" 2>/dev/null; rm -rf "$_L"
+sed -n '/^def cmd_stack/,/^def /p' "$_pm577" | awk '/_alive = _stack_runs_alive\(\)/ { a = NR } /_ran = None / { b = NR } END { exit !(a && b && a < b) }' \
+    || _p="$_p;a stack run does not refuse while another goes on"
+# an app entry before shadow-pam is not a failure; cfg app-users still is
+_au="$_d577/stacks/app-users.sh"
+awk '/^elif \[ ! -f "\$PAM_SU" \] && \[ -n "\$ONLY" \]; then$/ { a = NR } /^elif \[ ! -f "\$PAM_SU" \]; then$/ { b = NR } END { exit !(a && b && a < b) }' "$_au" \
+    || _p="$_p;an app entry still fails on a missing /etc/pam.d/su"
+sed -n '/^elif \[ ! -f "\$PAM_SU" \] && \[ -n "\$ONLY" \]; then$/,/^elif/p' "$_au" | grep -q '^ *warn ' && _p="$_p;the app entry's note is a warn"
+# check net-wifi after the boot scripts
+grep -qE '^check +net-wifi' "$_d577/stacks/network.stack" && _p="$_p;check net-wifi is still in network.stack"
+awk '/^cfg +bootscripts/ { a = NR } /^check +net-wifi/ { b = NR } END { exit !(a && b && a < b) }' "$_d577/stacks/services.stack" \
+    || _p="$_p;check net-wifi is not after the boot scripts"
+# setid "-": the mode stays, only the owner is set
+if [ "$(id -u)" = 0 ]; then
+    _f="$T/setid577"; rm -f "$_f"; : > "$_f"; chmod 755 "$_f"; chown nobody "$_f"
+    _o="$( ok() { echo "OK $*"; }; warn() { echo "WARN $*"; }
+           eval "$(_slice_fn "$_d577/lfs-helper" _setid_state)"; eval "$(_slice_fn "$_d577/lfs-helper" _setid_apply)"
+           _setid_apply - root "$_f"; echo "RC=$?" )"
+    case "$_o" in *"OK    $_f is now 755 root:root"*RC=0*) ;; *) _p="$_p;a '-' mode is not kept: $_o" ;; esac
+    rm -f "$_f"
+fi
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "failed entries name a log and say why; app entries wait for PAM; net-wifi after the boot scripts; one stack run at a time"
+fi
+
+# ---- a build that has not finished is not installed; what is being built now  (1.14.578) #
+# "llvm 22.1.8 22.1.8 current" while llvm compiled (/etc/clang/*.cfg, made
+# before the build, was all there was), and the overview said nothing while
+# setup-system built it.  lfs-helper keeps .pkgusr-building from the start
+# of a build to its last phase; packagemanager reads it, and the processes
+# of the package accounts say what is being built now.
+_p=""
+_d578="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_h="$_d578/lfs-helper"
+_slice_fn "$_h" cmd_pm_install | awk '/cp "\$install_script" "\$home\/install_last"/ { a = NR } /> "\$home\/.pkgusr-building"/ { b = NR } END { exit !(a && b && a < b) }' \
+    || _p="$_p;a build does not record that it started"
+_slice_fn "$_h" cmd_pm_install | grep -q '\[ ! -e "\$home/.pkgusr-building" \]' \
+    || _p="$_p;an unfinished attempt's manifest still seeds the installed version"
+_B="$T/b578"; rm -rf "$_B"; mkdir -p "$_B/p_x"
+printf 'x-1.0\n' > "$_B/p_x/.pkgusr-building"
+printf "name_version='x-1.0'\n" > "$_B/install_x"
+_o="$( pkgusr_home_for() { echo "$_B/$1"; }; real_chown() { :; }
+       eval "$(_slice_fn "$_h" _record_installed)"
+       _record_installed x p_x "$_B/install_x"; ls -A "$_B/p_x" | tr '\n' ' ' )"
+[ "$_o" = ".pkgusr-installed VERSION " ] || _p="$_p;a finished build leaves its started-record: $_o"
+rm -rf "$_B"
+# packagemanager: not installed while the first build runs; unfinished after
+_U="$T/u578"; rm -rf "$_U"; mkdir -p "$_U/p_llvm/log"
+printf 'llvm-22.1.8\n' > "$_U/p_llvm/.pkgusr-building"
+_o="$(PKGUSR_CONFIG=/dev/null python3 - "$_d578/packagemanager" "$_U/p_llvm" 2>&1 <<'PY578'
+import sys, types, os, subprocess
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+u = m.User("llvm"); u.name, u.uid, u.gid, u.home = "p_llvm", "4242", "4242", sys.argv[2]
+u.meta = {"name_version": "llvm-22.1.8"}; u.pkg_list = None
+m._BUILDS_NOW = {}
+print("FIRST", u.state, m._install_finished(u), m._book_state(u, "llvm-22.1.8"))
+m._BUILDS_NOW = {"llvm": 0}
+print("RUNNING", m._book_state(u, "llvm-22.1.8"))
+open(os.path.join(sys.argv[2], ".pkgusr-installed"), "w").write("llvm-21.1.8\n")
+m._BUILDS_NOW = {}
+print("UPDATE", u.state, m._install_finished(u), m._book_state(u, "llvm-22.1.8"))
+os.unlink(os.path.join(sys.argv[2], ".pkgusr-building"))
+print("DONE", m._book_state(u, "llvm-22.1.8")[2])
+# what is being built: the processes of the package accounts
+m._BUILDS_NOW = None
+m.pkgusr_prefix = lambda: "nob"
+p = subprocess.Popen(["su", "-s", "/bin/sh", "nobody", "-c", "sleep 30"])
+import time; time.sleep(1)
+print("NOW", sorted(m._builds_now()))
+m.colors.red = m.colors.green = m.colors.yellow = m.colors.normal = ""
+m._stack_overview("system", "/x/system.stack", [], {})
+p.kill()
+PY578
+)"
+printf '%s\n' "$_o" | grep -qxF "FIRST not installed False ('-', '22.1.8', 'unfinished')" \
+    || _p="$_p;a first build that did not finish: $(printf '%s' "$_o" | grep -m1 -E 'FIRST|Error')"
+printf '%s\n' "$_o" | grep -qxF "RUNNING ('-', '22.1.8', 'building now')" || _p="$_p;a build going on is not 'building now'"
+printf '%s\n' "$_o" | grep -qxF "UPDATE installed False ('21.1.8', '22.1.8', 'unfinished')" \
+    || _p="$_p;an update that did not finish: $(printf '%s' "$_o" | grep -m1 -E 'UPDATE|Error')"
+printf '%s\n' "$_o" | grep -qxF "DONE update available" || _p="$_p;a finished record is not read as before"
+printf '%s\n' "$_o" | grep -qxF "NOW ['ody']" || _p="$_p;what is being built: $(printf '%s' "$_o" | grep -m1 -E 'NOW|Error')"
+printf '%s\n' "$_o" | grep -qE '^  building now: ody \(since [0-9]{2}:[0-9]{2}\)$' || _p="$_p;the overview does not say what is being built"
+rm -rf "$_U"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a build that has not finished is 'building now' or 'unfinished', never current; the overview names what is being built"
+fi
+
+# ---- packages per stack, the plan's progress, health; fcron, shadow-pam, the booted kernel  (1.14.579) #
+# "the number there increases slowly ... display the actual amount of all
+# packages (including deps)"; "we say that 7 packages failed, but i can just
+# see fcron"; shadow "update available" by the stack, "current" by `info`;
+# fcron's configure started the daemon and ran fcrontab as p_fcron;
+# shadow-pam asked blfs for "p_shadow"; net-wifi read the host's kernel;
+# "is the system in a happy state?".
+_p=""
+_d579="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_pm579="$_d579/packagemanager"
+_O="$T/ov579"; rm -rf "$_O"; mkdir -p "$_O/st/progress/stacks"
+printf 'book x\n' > "$_O/st/progress/stacks/system.done"
+printf 'git y\tgit\ty\t1765500000\tlog: /x\n' > "$_O/st/progress/stacks/system.failed"
+_o="$(LFS_PKGUSR_DIR="$_O/st" PKGUSR_CONFIG=/dev/null python3 - "$_pm579" "$_O" 2>&1 <<'PY579'
+import sys, types, os, time
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+for c in ("red", "green", "yellow", "normal"): setattr(m.colors, c, "")
+sp = os.path.join(sys.argv[2], "diag.stack")
+E = lambda k, t, f: {"kind": k, "target": t, "opts": {}, "_file": f}
+rows = [(E("book", "x", "diag"), "-"), (E("git", "y", "diag"), "-"), (E("book", "z", "diag"), "-")]
+m._BUILDS_NOW = {}
+m._stack_walk_load = lambda entries, avoid: [("a", "a-1", "diag", None), ("b", "b-1", "diag", None), ("x", "x-1", "diag", None)]
+m.install_tag = lambda a, v: "not installed" if a == "b" else "installed"
+m._stack_current_set(sp, rows[2][0])
+with open(m._stack_plan_file(sp), "w") as f: f.write("7\t23\tx265-4.2\n")
+m._stack_overview("diag", sp, rows, {"book x"}, [])
+PY579
+)"
+# (1.14.580: the git entry y counts as a package of its own -- 2/4)
+printf '%s\n' "$_o" | grep -qE '^  diag +1 +1 +1 +2/4  running: book z \(since [0-9]{2}:[0-9]{2}\) -- package 7 of 23: x265-4.2$' \
+    || _p="$_p;the per-stack row: $(printf '%s' "$_o" | grep -E '^  diag|Error' | head -2)"
+printf '%s\n' "$_o" | grep -qE '^  all +1 +1 +1 +2/4$' || _p="$_p;no total of the packages"
+printf '%s\n' "$_o" | grep -qx '  failed: git y' || _p="$_p;a failure recorded by another stack's run is not named: $(printf '%s' "$_o" | grep failed)"
+_o="$(LFS_PKGUSR_DIR="$_O/st" PKGUSR_CONFIG=/dev/null python3 - "$_pm579" "$_O" 2>&1 <<'PY579B'
+import sys, types, os
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+m._default_book_file = lambda: ""; m._blfs_gen_version = lambda: "g1"
+m._versions_cache_path = lambda b="": os.path.join(sys.argv[2], "v.json")
+es = [{"kind": "book", "target": "x", "opts": {}, "_file": "diag"}]
+print("NONE", m._stack_walk_load(es, []))
+m._DEP_OWNER.update({"a": "diag", "x": "diag"})
+m._stack_walk_save(es, [], [("a", "a-1"), ("x", "x-1")])
+print("BACK", m._stack_walk_load(es, []))
+print("OTHER", m._stack_walk_load(es + [{"kind": "book", "target": "w", "opts": {}}], []))
+# one judgement: an LFS-built package against the LFS book, as `info`
+u = m.User("shadow"); u.name, u.uid, u.gid, u.home = "p_shadow", "1", "1", sys.argv[2]
+u.meta = {"name_version": "shadow-4.20.2"}; u.pkg_list = None
+m.gather_user = lambda a: u
+m._BUILDS_NOW = {}
+m._lfs_built = lambda a: True
+m._lfs_versions = lambda name=None: ({"shadow": ("Shadow-4.20.2", "Shadow-4.20.2")}, "13.1")
+print("SHADOW", m._pkg_state("shadow", "shadow-4.20.4"))
+m._lfs_built = lambda a: False
+print("BLFS", m._pkg_state("shadow", "shadow-4.20.4")[2])
+PY579B
+)"
+printf '%s\n' "$_o" | grep -qx 'NONE None' || _p="$_p;a walk is found that was never kept"
+printf '%s\n' "$_o" | grep -qxF "BACK [('a', 'a-1', 'diag', []), ('x', 'x-1', 'diag', [])]" || _p="$_p;the kept walk: $(printf '%s' "$_o" | grep -m1 -E 'BACK|Error')"
+printf '%s\n' "$_o" | grep -qx 'OTHER None' || _p="$_p;a walk of other entries is taken"
+printf '%s\n' "$_o" | grep -qxF "SHADOW ('4.20.2', '4.20.2', 'current')" || _p="$_p;an LFS-built package is judged by the BLFS book: $(printf '%s' "$_o" | grep -m1 -E 'SHADOW|Error')"
+printf '%s\n' "$_o" | grep -qx 'BLFS update available' || _p="$_p;a BLFS package lost its book judgement"
+rm -rf "$_O"
+_st="$(sed -n '/^def cmd_stack/,/^def /p' "$_pm579")"
+printf '%s\n' "$_st" | grep -q 'behind = \[a for (a, v) in done_pkgs if _pstate\[(a, v)\]\[2\] == "update available"\]' \
+    || _p="$_p;behind is not the table's judgement"
+printf '%s\n' "$_st" | grep -q 'os.environ\["PM_STACK_PLAN_FILE"\] = _stack_plan_file(path)' || _p="$_p;the run does not tell install where to write its progress"
+grep -q 'with open(os.environ\["PM_STACK_PLAN_FILE"\], "w") as _pf:' "$_pm579" || _p="$_p;install does not write which package of its plan it is on"
+grep -q 'run_blfs(\["script", unprefix_pkgusr(user), "-o", script_dir\])' "$_pm579" || _p="$_p;blfs is asked for the account's name (p_shadow)"
+# a build does not start a daemon
+_o="$(python3 - "$_d579/blfs" <<'PY579C' 2>&1
+import sys, types
+m = types.ModuleType("b"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read().replace('if __name__ == "__main__":', 'if False:'), "b", "exec"), m.__dict__)
+print(m._comment_service_starts("install -vdm754 /etc/cron.d\n/etc/rc.d/init.d/fcron start &&\nfcrontab -z -u systab\necho after"))
+PY579C
+)"
+printf '%s\n' "$_o" | grep -qx 'install -vdm754 /etc/cron.d' || _p="$_p;a line before the start is lost"
+printf '%s\n' "$_o" | grep -qx "## SKIPPED -- starts the 'fcron' service; a build does not start daemons." || _p="$_p;the start is not skipped: $_o"
+printf '%s\n' "$_o" | grep -qx '# fcrontab -z -u systab' || _p="$_p;what is chained to the start still runs"
+printf '%s\n' "$_o" | grep -qx 'echo after' || _p="$_p;the line after the chain is lost"
+# net-wifi reads the config of the kernel this system boots
+_K="$T/k579"; rm -rf "$_K"; mkdir -p "$_K/etc" "$_K/esp"
+printf 'ESP="%s/esp"\n' "$_K" > "$_K/etc/kernel.local"
+printf 'CONFIG_NF_TABLES=y\n# CONFIG_IP_NF_IPTABLES is not set\n' > "$_K/esp/config-7.3.8"
+_o="$(PKGUSR_ETC="$_K/etc" bash -c 'note(){ echo "N $*"; }; '"$(sed -n '/_k_nft=no; _k_legacy=no; _kcf=""/,/^    fi$/p' "$_d579/stacks/net-wifi.sh")"'
+echo "nft=$_k_nft legacy=$_k_legacy"' 2>&1)"
+case "$_o" in *"N kernel config: $_K/esp/config-7.3.8"*"nft=yes legacy=no"*) ;; *) _p="$_p;the wifi check does not read the booted kernel's config: $_o" ;; esac
+rm -rf "$_K"
+grep -q '   \$_pp_p is there, but \$(id -un) cannot read it:' "$_d579/lfs-phases" || _p="$_p;an unreadable dev source is not named"
+# lfs-helper health
+_Hd="$T/h579"; rm -rf "$_Hd"; mkdir -p "$_Hd/etc/pkgusr" "$_Hd/esp" "$_Hd/bin"
+printf 'ESP=%s/esp\n' "$_Hd" > "$_Hd/etc/pkgusr/kernel.local"; : > "$_Hd/esp/vmlinuz"; echo x > "$_Hd/esp/vmlinuz"; echo '"b" "root=x"' > "$_Hd/esp/refind_linux.conf"
+printf 'UUID=no-such-579 / btrfs rw 0 1\n' > "$_Hd/etc/fstab"; : > "$_Hd/etc/hosts.new"
+printf '#!/bin/sh\necho "  failed: book a, cfg b"\n' > "$_Hd/bin/packagemanager"; chmod +x "$_Hd/bin/packagemanager"
+_o="$( PATH="$_Hd/bin:$PATH"; ETC="$_Hd/etc"; PKGUSR_ETC="$_Hd/etc/pkgusr"; COLLECTOR_MAP="$_Hd/none"
+       C_OK=; C_ERR=; C_OFF=; ok(){ echo "$*"; }; warn(){ echo "$*"; }; say(){ echo "$*"; }
+       _has_password(){ [ "$1" = root ]; }; _ss_main_user(){ printf alice; }
+       eval "$(_slice_fn "$_d579/lfs-helper" cmd_health)"; cmd_health; echo "RC=$?" )"
+for _w in "  !!    no password: alice" "  ok    /dev/null, zero, random, urandom are devices" \
+          "  ok    kernel: $_Hd/esp/vmlinuz, with its boot entry" "  !!    fstab's / is UUID=no-such-579 -- no such device here" \
+          "  !!    stack system: 2 failed entries" "  !!    1 .new file(s) wait in $_Hd/etc: $_Hd/etc/hosts.new" \
+          "  2 of 6 -- the !! lines say what to run" "RC=1"; do
+    printf '%s\n' "$_o" | grep -qxF -- "$_w" || _p="$_p;health lacks: $_w"
+done
+rm -rf "$_Hd"
+grep -q 'cmd_health || true' "$_d579/lfs-helper" || _p="$_p;setup-system does not end with the health check"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "packages per stack and the plan's progress; one judgement; no daemon in a build; the booted kernel; a health check"
+fi
+
+# ---- what a stack builds, counted as the run builds it; a clean --status  (1.14.580) #
+# "the numbers seem off": sway 1/1 (its git entries were not counted), and
+# 34 "missing" packages in every total that no run would build -- the walk
+# lists every recommended dependency, the plans of entries already done
+# skipped them.  "the --status output does not look clean, the last part
+# (to build) is not clear why its there".
+_p=""
+_d580="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_o="$(PKGUSR_CONFIG=/dev/null python3 - "$_d580/packagemanager" 2>&1 <<'PY580'
+import sys, types
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+E = lambda k, t, f: {"kind": k, "target": t, "opts": {}, "_file": f}
+rows = [(E("book", "mesa", "wayland"), "-"), (E("git", "sway", "sway"), "-"),
+        (E("git", "foot", "sway"), "-"), (E("book", "mpv", "media"), "-")]
+done = {"book mesa", "git sway"}
+walk = [("llvm", "llvm-22", "wayland", ["book mesa"]),
+        ("duktape", "duktape-2.7", "wayland", ["book mesa"]),      # skipped by a done plan
+        ("mpv", "mpv-0.42", "media", ["book mpv"]),
+        ("luajit", "luajit-1", "media", ["book mpv"])]
+m.install_tag = lambda a, v: "installed" if a == "llvm" else "not installed"
+cnt, todo = m._stack_pkg_counts("system", rows, done, walk)
+print("CNT", sorted(cnt.items()))
+print("TODO", todo)
+PY580
+)"
+printf '%s\n' "$_o" | grep -qxF "CNT [('media', [0, 2]), ('sway', [1, 2]), ('wayland', [1, 1])]" \
+    || _p="$_p;the counts: $(printf '%s' "$_o" | grep -m1 -E 'CNT|Error')"
+printf '%s\n' "$_o" | grep -qxF "TODO ['mpv', 'luajit', 'foot']" || _p="$_p;what is still to build: $(printf '%s' "$_o" | grep -m1 TODO)"
+_st="$(sed -n '/^def cmd_stack/,/^def /p' "$_d580/packagemanager")"
+printf '%s\n' "$_st" | grep -q 'to build (missing)' && _p="$_p;--status still lists every missing recommended dependency"
+printf '%s\n' "$_st" | grep -q '"  packages: %d of %d installed"' && _p="$_p;--status repeats the table's total"
+printf '%s\n' "$_st" | grep -q '"  state   : %s"' && _p="$_p;--status ends with the state file"
+printf '%s\n' "$_st" | awk '/if getattr\(args, "status", False\):/ { a = NR } /_QUIET_BOOK_NOTES\[0\] = True # a view/ { if (a && NR == a + 1) ok = 1 } END { exit !ok }' \
+    || _p="$_p;--status prints which book each page came from"
+printf '%s\n' "$_st" | grep -q 'if not (st == "done (stack cache)" or _entry_key(e) in _done_any)), None)' \
+    || _p="$_p;next is not judged like the table"
+# A DEV SOURCE THAT IS NOT HERE: the new system got dev-sources.conf from
+# the backup, not /srv/git/mpv-extended.git -- the build fails while url= is
+# one clone away.  Build from url=; health and dev --setup bring it back.
+_ph="$(sed -n '/^        _pp_dev="\$(_pp_dev_source)"/,/^        _pp_gc=()/p' "$_d580/lfs-phases")"
+[ -n "$_ph" ] || _p="$_p;the dev source lookup moved -- this test cannot find it"
+_o="$(_pp_dev_source() { echo /nonexistent-580/x.git; }; _pp_say() { echo "$*"; }; _pp_note() { echo "note: $*"; }
+      link=https://example.invalid/x; eval "${_ph%%_pp_gc=()*}"; echo "LINK $link")"
+printf '%s\n' "$_o" | grep -qxF 'LINK https://example.invalid/x' || _p="$_p;a missing dev hub still replaces url=: $(printf '%s' "$_o" | tail -1)"
+printf '%s\n' "$_o" | grep -q 'note: dev source /nonexistent-580/x.git is not here -- building from https://example.invalid/x' \
+    || _p="$_p;a missing dev hub is passed over silently"
+# (1.14.581: "here" is a repository -- refs/ and objects/ too)
+_hub580="$(mktemp -d)"; mkdir -p "$_hub580/refs" "$_hub580/objects"; touch "$_hub580/HEAD"
+_o="$(_pp_dev_source() { echo "$_hub580"; }; _pp_say() { echo "$*"; }; _pp_note() { echo "note: $*"; }
+      link=https://example.invalid/x; eval "${_ph%%_pp_gc=()*}"; echo "LINK $link")"
+printf '%s\n' "$_o" | grep -qxF "LINK $_hub580" || _p="$_p;a dev source that is here is not used"
+rm -rf "$_hub580"
+_hl="$(sed -n '/^cmd_health()/,/^}/p' "$_d580/lfs-helper")"
+printf '%s\n' "$_hl" | grep -q 'dev sources without a usable hub' || _p="$_p;health does not name a dev source without its hub"
+_ds="$(sed -n '/^def _dev_setup_all/,/^def /p' "$_d580/packagemanager")"
+printf '%s\n' "$_ds" | grep -q '_stack_git_entry(name) or {}).get("opts", {}).get("url", "")' \
+    || _p="$_p;dev --setup gives up when neither hub nor checkout is here, url= or not"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a stack counts what it builds -- git entries too, no dependency a finished plan skipped; --status says it once; a dev hub that is not here falls back to url="
+fi
+
+# ---- a restored hub is a repository; one number for the main user  (1.14.581) #
+# "fatal: repository '/srv/git/mpv-extended.git' does not exist" with the
+# hub right there: the backup carries files, and a hub whose refs live in
+# packed-refs has refs/heads and refs/tags empty -- no refs/ came back.
+# "we are having an id problem ... i want the default user to have the id
+# 1000 on host and chroot": useradd took the highest uid + 1 (10316 there,
+# 10083 here), so the shared data partition read as p_popt's.
+_p=""
+_d581="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_B="$(mktemp -d)"
+if command -v git >/dev/null 2>&1; then
+    mkdir -p "$_B/old/etc/profile.d" "$_B/new/etc/profile.d" "$_B/old/home/u1" "$_B/new/home/u2" \
+             "$_B/old/srv/git" "$_B/old/root" "$_B/new/root" "$_B/co"
+    printf 'root:x:0:0::/root:/bin/bash\nu1:x:1500:1500::/home/u1:/bin/bash\n' > "$_B/old/etc/passwd"
+    printf 'root:x:0:\nu1:x:1500:\n' > "$_B/old/etc/group"
+    printf "export PKGUSR_SYS_MAIN_USER='u1'\n" > "$_B/old/etc/profile.d/pkgusr-system.sh"
+    printf 'root:x:0:0::/root:/bin/bash\nu2:x:1600:1600::/home/u2:/bin/bash\n' > "$_B/new/etc/passwd"
+    printf 'root:x:0:\nu2:x:1600:\n' > "$_B/new/etc/group"
+    printf "export PKGUSR_SYS_MAIN_USER='u2'\n" > "$_B/new/etc/profile.d/pkgusr-system.sh"
+    ( cd "$_B/co" && git init -q && echo a > a && git add a \
+      && git -c user.email=a@b -c user.name=a commit -qm a ) >/dev/null 2>&1
+    git clone -q --bare "$_B/co" "$_B/old/srv/git/h.git" >/dev/null 2>&1
+    chown -R 1500:1500 "$_B/old/srv/git" "$_B/old/home/u1"; chown 1600:1600 "$_B/new/home/u2"
+    printf '[user]\n/srv/git\n' > "$_B/conf"
+    LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/old" bash "$_d581/lfs-backup" create --run "$_B/a.tgz" >/dev/null 2>&1 \
+        || _p="$_p;create failed"
+    _o="$(LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/new" bash "$_d581/lfs-backup" restore "$_B/a.tgz" --run 2>&1)"
+    git --git-dir="$_B/new/srv/git/h.git" rev-parse -q --verify HEAD >/dev/null 2>&1 \
+        || _p="$_p;a restored hub is no repository: $(ls "$_B/new/srv/git/h.git" 2>&1 | tr '\n' ' ')"
+    [ "$(stat -c %u "$_B/new/srv/git/h.git/refs/heads" 2>/dev/null)" = 1600 ] \
+        || _p="$_p;the made refs/heads is not the hub owner's"
+    printf '%s\n' "$_o" | grep -q '^git directories: .* made$' || _p="$_p;the restore does not say what it made"
+    # a restore made before this: the second run repairs it
+    rm -rf "$_B/new/srv/git/h.git/refs"
+    LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/new" bash "$_d581/lfs-backup" restore "$_B/a.tgz" --run >/dev/null 2>&1
+    [ -d "$_B/new/srv/git/h.git/refs/tags" ] || _p="$_p;a second restore leaves a hub without refs/"
+    # packagemanager: the same repair for dev --setup
+    rm -rf "$_B/new/srv/git/h.git/refs"
+    _o="$(PKGUSR_CONFIG=/dev/null python3 - "$_d581/packagemanager" "$_B/new/srv/git/h.git" 2>&1 <<'PY581'
+import sys, types
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+print("MISS", m._git_dir_missing(sys.argv[2]))
+m._git_dir_repair(sys.argv[2])
+print("AFTER", m._git_dir_missing(sys.argv[2]))
+PY581
+)"
+    printf '%s\n' "$_o" | grep -qxF "MISS ['refs', 'refs/heads', 'refs/tags']" || _p="$_p;packagemanager misses the gap: $(printf '%s' "$_o" | grep -m1 -E 'MISS|Error')"
+    printf '%s\n' "$_o" | grep -qxF "AFTER []" || _p="$_p;packagemanager does not repair the hub"
+    # lfs-phases: such a hub is passed over for url=
+    rm -rf "$_B/new/srv/git/h.git/refs"
+    _ph="$(sed -n '/^        _pp_dev="\$(_pp_dev_source)"/,/^        _pp_gc=()/p' "$_d581/lfs-phases")"
+    _o="$(_pp_dev_source() { echo "$_B/new/srv/git/h.git"; }; _pp_say() { echo "$*"; }; _pp_note() { echo "note: $*"; }
+          link=https://example.invalid/x; eval "${_ph%%_pp_gc=()*}"; echo "LINK $link")"
+    printf '%s\n' "$_o" | grep -qxF 'LINK https://example.invalid/x' || _p="$_p;a hub without refs/ still replaces url="
+fi
+# THE MAIN USER: uid 1000 unless main_uid= says otherwise
+_hs="$(sed -n '/^_main_uid()/,/^}/p' "$_d581/lfs-helper")"
+_o="$(PKGUSR_ETC="$_B" bash -c "$_hs"'; _main_uid; echo; printf "main_uid=1234\n" > "$PKGUSR_ETC/packagemanager.conf"; _main_uid')"
+[ "$_o" = "1000
+1234" ] || _p="$_p;main_uid: $(printf '%s' "$_o" | tr '\n' ' ')"
+_ia="$(sed -n '/^cmd_init_accounts()/,/^}/p' "$_d581/lfs-helper")"
+printf '%s\n' "$_ia" | grep -q 'uopt=(-u "$muid")' || _p="$_p;init-accounts lets useradd pick the main user's number"
+printf '%s\n' "$_ia" | grep -q 'groupadd -g "$muid" "$main"' || _p="$_p;the main user's own group gets another number"
+# renumber-user, dry: per disk, never $LFS, never what is no disk
+mkdir -p "$_B/t/a" "$_B/t/lfs/b" "$_B/t/x"
+touch "$_B/t/a/f" "$_B/t/lfs/b/g" "$_B/t/x/h"
+chown 65534 "$_B/t/a/f" "$_B/t/lfs/b/g" "$_B/t/x/h" 2>/dev/null
+printf '/dev/sda1 %s ext4 rw 0 0\nproc %s/proc proc rw 0 0\n/dev/sda2 %s/x ext4 rw 0 0\n' "$_B/t" "$_B/t" "$_B/t" > "$_B/m"
+_nb="$(getent passwd 65534 | cut -d: -f1)"
+if [ -n "$_nb" ] && [ -z "$(getent passwd 4242)" ] && [ "$(id -u)" = 0 ]; then
+    _o="$(LFS="$_B/t/lfs" LFS_RENUMBER_MOUNTS="$_B/m" LFS_PKGUSR_ETC=/nonexistent bash "$_d581/lfs-helper" renumber-user "$_nb" --uid 4242 2>&1)"
+    printf '%s\n' "$_o" | grep -qE "^    $_B/t +1$" || _p="$_p;renumber-user does not count the root disk (without \$LFS): $(printf '%s' "$_o" | grep -m1 "$_B/t ")"
+    printf '%s\n' "$_o" | grep -qE "^    $_B/t/x +1$" || _p="$_p;renumber-user does not count a second disk"
+    printf '%s\n' "$_o" | grep -q "^    $_B/t/proc" && _p="$_p;renumber-user walks what is no disk"
+    printf '%s\n' "$_o" | grep -q "usermod -u 4242 $_nb" || _p="$_p;renumber-user does not say what it would run"
+    [ "$(stat -c %u "$_B/t/a/f")" = 65534 ] || _p="$_p;renumber-user changed a file without --run"
+fi
+_hl="$(sed -n '/^cmd_health()/,/^}/p' "$_d581/lfs-helper")"
+printf '%s\n' "$_hl" | grep -q 'lfs-helper renumber-user --run' || _p="$_p;health does not check the main user's number"
+# building now: this system's processes only (the host's, in the chroot, read as package users)
+sed -n '/^def _builds_now/,/^def /p' "$_d581/packagemanager" | grep -q '(_r.st_dev, _r.st_ino) != myroot' \
+    || _p="$_p;a host process counts as a build in the chroot"
+rm -rf "$_B"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a restored hub gets its empty refs/ back; the main user is 1000 and can be renumbered; host processes are no builds"
+fi
+
+# ---- lfs run --setup-system: the whole machine, every question first  (1.14.582) #
+# "add an arg to lfs run so we automatically execute lfs-helper setup-system
+# --run when entering the chroot ... time lfs run --someargs ... keep the
+# password in memory from beginning on ... (if bad idea just print a fat
+# reminder at the end)".
+_p=""
+_d582="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_T582="$(mktemp -d)"
+mkdir -p "$_T582/etc"
+printf 'root:$6$a$b:1::::::\nu1:!:1::::::\n' > "$_T582/etc/shadow"
+_o="$(python3 - "$_d582/lfs" "$_T582" 2>&1 </dev/null <<'PY582'
+import sys, types
+m = types.ModuleType("lfs"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), "lfs", "exec"), m.__dict__)
+t = sys.argv[2]
+print("HAS", m._tree_has_password(t, "root"), m._tree_has_password(t, "u1"), m._tree_has_password(t, "nobody"))
+print("ASK", m._run_ask_passwords(t, {"main_user": "u1"}))
+h = m._pw_hash("s3cret")
+print("HASH", "none" if h is None else h[:3])
+if h:
+    import subprocess
+    salt = h.split("$")[2]
+    r = subprocess.run(["openssl", "passwd", "-6", "-salt", salt, "-stdin"], input="s3cret\n",
+                       capture_output=True, text=True).stdout.strip()
+    print("VERIFY", r == h)
+PY582
+)"
+printf '%s\n' "$_o" | grep -qxF "HAS True False False" || _p="$_p;the tree's passwords: $(printf '%s' "$_o" | grep -m1 -E 'HAS|Error')"
+printf '%s\n' "$_o" | grep -qxF "ASK []" || _p="$_p;without a terminal it asks (or fails): $(printf '%s' "$_o" | grep -m1 -E 'ASK|Error')"
+if command -v openssl >/dev/null 2>&1; then
+    printf '%s\n' "$_o" | grep -qxF 'HASH $6$' || _p="$_p;the password is not hashed on the host"
+    printf '%s\n' "$_o" | grep -qxF "VERIFY True" || _p="$_p;the hash does not verify"
+fi
+grep -q '"--setup-system", action="store_true"' "$_d582/lfs" || _p="$_p;lfs run has no --setup-system"
+grep -q 'command="lfs-helper setup-system --run"' "$_d582/lfs" || _p="$_p;--setup-system does not run setup-system"
+grep -q 'rc = subprocess.run(\["bash", "-c", inner\], cwd="/", pass_fds=fds).returncode' "$_d582/lfs" \
+    || _p="$_p;the passwords do not travel on a pipe"
+# setup-system: read once from the pipe, then nothing is asked
+_ss="$(sed -n '/^_ss_pw_from_fd()/,/^}/p; /^_set_password()/,/^}/p; /^_ss_pw_reminder()/,/^}/p' "$_d582/lfs-helper")"
+_o="$(bash -c "$_ss"'
+warn() { echo "W: $*"; }; ok() { echo "OK: $*"; }
+chpasswd() { echo "CHPASSWD $* <$(cat)>"; }
+_SS_PW_SET=0 _SS_PW_ROOT="" _SS_PW_MAIN="" _SS_PW_ROOT_E="" _SS_PW_MAIN_E=""
+exec 7< <(printf "root\te\t\$6\$x\$y\nu1\tp\tpl ain\n")
+_ss_pw_from_fd 7
+echo "SET $_SS_PW_SET R=$_SS_PW_ROOT/$_SS_PW_ROOT_E M=$_SS_PW_MAIN/$_SS_PW_MAIN_E"
+[ -e /proc/self/fd/7 ] && echo "STILL OPEN"
+_set_password root "$_SS_PW_ROOT" "$_SS_PW_ROOT_E"
+_set_password u1 "$_SS_PW_MAIN" "$_SS_PW_MAIN_E"
+_has_password() { [ "$1" = root ]; }; _ss_main_user() { echo u1; }; id() { return 0; }
+_ss_pw_reminder' 2>&1)"
+printf '%s\n' "$_o" | grep -qxF 'SET 1 R=$6$x$y/1 M=pl ain/' || _p="$_p;the pipe is not read: $(printf '%s' "$_o" | grep -m1 -E 'SET|rror')"
+printf '%s\n' "$_o" | grep -q 'STILL OPEN' && _p="$_p;the pipe stays open for what setup-system starts"
+printf '%s\n' "$_o" | grep -qxF 'CHPASSWD -e <root:$6$x$y>' || _p="$_p;a hash is not set with chpasswd -e"
+printf '%s\n' "$_o" | grep -qxF 'CHPASSWD  <u1:pl ain>' || _p="$_p;a plain password is not set plainly"
+printf '%s\n' "$_o" | grep -qxF 'W: ##  NO PASSWORD YET: u1' || _p="$_p;no fat reminder for an account without a password"
+_sr="$(sed -n '/^cmd_setup_system()/,/^}/p' "$_d582/lfs-helper")"
+printf '%s\n' "$_sr" | grep -q '_ss_pw_from_fd "$LFS_SS_PW_FD"' || _p="$_p;setup-system does not read the pipe"
+printf '%s\n' "$_sr" | grep -q 'if \[ "$_SS_PW_SET" != 1 \] && \[ "$(_ss_state 2)" != done \]' || _p="$_p;setup-system asks again after the pipe"
+[ "$(printf '%s\n' "$_sr" | grep -cE '^ +_ss_pw_reminder$')" = 2 ] || _p="$_p;the reminder is not at both ends of the run"
+rm -rf "$_T582"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "lfs run --setup-system: passwords asked first, hashed, on a pipe; setup-system in the chroot; a fat reminder"
+fi
+
+# ---- the backup from the host's config; an existing config file is not forced  (1.14.583) #
+# "id rather like to pass the path from my host where i have the backup
+# stored, so its an optional field in the config".  "fcron still
+# struggling": /var/spool/fcron/systab.orig came back from the backup,
+# root:fcron 600, before fcron was built -- p_fcron's configure died on it.
+_p=""
+_d583="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_T583="$(mktemp -d)"
+mkdir -p "$_T583/bk" "$_T583/tree" "$_T583/store"
+echo old > "$_T583/bk/lfs-backup-a.tar.gz"; touch -d '2026-01-01' "$_T583/bk/lfs-backup-a.tar.gz"
+echo new > "$_T583/bk/lfs-backup-b.tar.gz"
+_o="$(python3 - "$_d583/lfs" "$_T583" 2>&1 <<'PY583'
+import sys, os, types
+m = types.ModuleType("lfs"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), "lfs", "exec"), m.__dict__)
+t = sys.argv[2]
+print("DIR", os.path.basename(m._backup_archive_src(t + "/bk") or "-"))
+print("FILE", os.path.basename(m._backup_archive_src(t + "/bk/lfs-backup-a.tar.gz") or "-"))
+print("NONE", m._backup_archive_src(t + "/nothing"))
+print("KEY", "backup_archive" in [k for k, _d in m.CONFIG_KEYS], "backup_archive" in [k for k, _d, _x in m._SESSION_KEYS])
+m.load_config = lambda: {"backup_archive": t + "/bk"}
+d = m._install_backup_archive(t + "/tree", quiet=True)
+st = os.stat(d)
+print("COPY", os.path.basename(d), open(d).read().strip(), oct(st.st_mode & 0o777))
+print("AGAIN", m._install_backup_archive(t + "/tree", quiet=True) == d)
+PY583
+)"
+printf '%s\n' "$_o" | grep -qxF "DIR lfs-backup-b.tar.gz" || _p="$_p;a folder does not give its newest archive: $(printf '%s' "$_o" | grep -m1 -E 'DIR|Error')"
+printf '%s\n' "$_o" | grep -qxF "FILE lfs-backup-a.tar.gz" || _p="$_p;a file is not taken as it is"
+printf '%s\n' "$_o" | grep -qxF "NONE None" || _p="$_p;a path without archives gives one"
+printf '%s\n' "$_o" | grep -qxF "KEY True True" || _p="$_p;backup_archive is no setting (lfs config, session)"
+printf '%s\n' "$_o" | grep -qxF "COPY lfs-backup-b.tar.gz new 0o600" || _p="$_p;the archive is not copied into /root, 600: $(printf '%s' "$_o" | grep -m1 -E 'COPY|Error')"
+printf '%s\n' "$_o" | grep -qxF "AGAIN True" || _p="$_p;a second entry does not find its copy"
+grep -q '        _install_backup_archive(lfs)' "$_d583/lfs" || _p="$_p;entering the chroot does not bring the backup"
+# blfs: a configuration's `cat > FILE << X` goes through pkgusr_config_write
+_o="$(python3 - "$_d583/blfs" 2>&1 <<'PY583B'
+import sys, types
+m = types.ModuleType("blfs"); exec(compile(open(sys.argv[1]).read(), "blfs", "exec"), m.__dict__)
+c = '\n'.join(['install -dm755 /etc/cron.daily &&',
+               'cat > /var/spool/fcron/systab.orig << "EOF" &&',
+               'cat > /not/this << EOF',
+               'EOF',
+               '&bootrun 01 * * * * root run-parts /etc/cron.hourly',
+               'EOF',
+               'cat << EOF > /etc/two.conf',
+               'x',
+               'EOF',
+               'cat >> /etc/appended << EOF',
+               'y',
+               'EOF',
+               '# cat > /etc/prose << EOF'])
+print(m._guard_config_overwrites(c))
+PY583B
+)"
+printf '%s\n' "$_o" | grep -qxF 'pkgusr_config_write /var/spool/fcron/systab.orig << "EOF" &&' || _p="$_p;a configuration's cat > is written as before: $(printf '%s' "$_o" | grep -m1 -E 'systab|Error')"
+printf '%s\n' "$_o" | grep -qxF 'cat > /not/this << EOF' || _p="$_p;a heredoc body was rewritten"
+printf '%s\n' "$_o" | grep -qxF 'pkgusr_config_write /etc/two.conf << EOF' || _p="$_p;cat << X > FILE is not guarded"
+printf '%s\n' "$_o" | grep -qxF 'cat >> /etc/appended << EOF' || _p="$_p;an append was rewritten"
+printf '%s\n' "$_o" | grep -qxF '# cat > /etc/prose << EOF' || _p="$_p;a comment was rewritten"
+# lfs-phases: written when it may, left alone (and said) when it is not ours
+_pw="$(sed -n '/^pkgusr_config_write()/,/^}/p' "$_d583/lfs-phases")"
+mkdir -p "$_T583/cfg"; echo keep > "$_T583/cfg/ro"; chmod 444 "$_T583/cfg/ro"
+if [ "$(id -u)" = 0 ]; then
+    _ro_user="$(getent passwd 65534 | cut -d: -f1)"
+    chown 0 "$_T583/cfg/ro"
+fi
+_o="$(bash -c "$_pw"'
+_pp_say() { echo "$*"; }; _pp_note() { echo "note: $*"; }
+printf "fresh\n" | pkgusr_config_write "$1/cfg/new"; echo "rc $?"
+printf "other\n" | pkgusr_config_write "$1/cfg/ro"; echo "rc $?"' _ "$_T583" 2>&1)"
+if [ "$(id -u)" != 0 ]; then
+    printf '%s\n' "$_o" | grep -q 'left alone' || _p="$_p;an existing file it may not write is forced or fails: $(printf '%s' "$_o" | tr '\n' ' ')"
+    [ "$(cat "$_T583/cfg/ro")" = keep ] || _p="$_p;an existing file was overwritten"
+fi
+[ "$(cat "$_T583/cfg/new" 2>/dev/null)" = fresh ] || _p="$_p;a new file is not written"
+printf '%s\n' "$_o" | grep -c '^rc 0$' | grep -qx 2 || _p="$_p;pkgusr_config_write does not return 0"
+# as a package user: the read-only case for real (root writes anything)
+if [ "$(id -u)" = 0 ] && [ -n "${_ro_user:-}" ]; then
+    chmod 755 "$_T583" "$_T583/cfg"
+    chmod 644 "$_T583/cfg/ro"; echo keep > "$_T583/cfg/ro"; chmod 444 "$_T583/cfg/ro"
+    _o="$(su -s /bin/bash "$_ro_user" -c "$_pw"'
+_pp_say() { echo "$*"; }; _pp_note() { echo "note: $*"; }
+printf "other\n" | pkgusr_config_write "$1/cfg/ro"; echo "rc $?"' _ "$_T583" 2>&1)"
+    printf '%s\n' "$_o" | grep -q 'left alone' || _p="$_p;an existing file it may not write is forced or fails: $(printf '%s' "$_o" | tr '\n' ' ')"
+    printf '%s\n' "$_o" | grep -qx 'rc 0' || _p="$_p;leaving a file alone fails the phase"
+    [ "$(cat "$_T583/cfg/ro")" = keep ] || _p="$_p;an existing file was overwritten"
+fi
+# the lease still sees the target (elogind's nsswitch.conf is lent by name)
+printf 'configure_pkg() {\n    pkgusr_config_write /etc/nsswitch.conf << "EOF" &&\npasswd: files\nEOF\n    true\n}\n' > "$_T583/s"
+_st="$(sed -n '/^script_write_targets()/,/^}/p' "$_d583/lfs-helper")"
+_o="$(bash -c "$_st"'; script_write_targets "$1" configure_pkg' _ "$_T583/s" 2>&1)"
+printf '%s\n' "$_o" | grep -qx '/etc/nsswitch.conf' || _p="$_p;the lease no longer sees a configuration's file: $_o"
+rm -rf "$_T583"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "backup_archive: the host's backup copied in on entry; a configuration leaves an existing file it may not write alone"
+fi
+
+# ---- the backup after the build; fcron's systemctl chain; /tmp kept clean  (1.14.584) #
+# "shouldnt we just do the backup apply at the end?"; "is there any reason
+# we leak all the install files into the /tmp/packagemanager dir?"; "i
+# have moved the spool file out of the way, still crashing ... also the
+# tmp dir is trashed!!!" -- systemctl start fcron && fcrontab -z -u systab
+# ran as p_fcron behind the systemctl shim; /tmp held xdg-p_* for every
+# package user.
+_p=""
+_d584="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_o="$(python3 - "$_d584/blfs" 2>&1 <<'PY584'
+import sys, types
+m = types.ModuleType("blfs"); exec(compile(open(sys.argv[1]).read(), "blfs", "exec"), m.__dict__)
+print(m._comment_service_starts("systemctl enable fcron\nsystemctl start fcron &&\nfcrontab -z -u systab\nsystemctl --user enable --now pipewire.service\necho after"))
+PY584
+)"
+printf '%s\n' "$_o" | grep -qxF 'systemctl enable fcron' || _p="$_p;a plain enable was touched"
+printf '%s\n' "$_o" | grep -qxF '# systemctl start fcron &&' || _p="$_p;systemctl start runs in a build: $(printf '%s' "$_o" | grep -m1 -E 'start fcron|Error')"
+printf '%s\n' "$_o" | grep -qxF '# fcrontab -z -u systab' || _p="$_p;what is chained to systemctl start runs in a build"
+printf '%s\n' "$_o" | grep -q "## SKIPPED -- starts the 'pipewire' service" || _p="$_p;enable --now starts a daemon in a build"
+printf '%s\n' "$_o" | grep -qxF 'echo after' || _p="$_p;the next command is skipped too"
+# setup-system: the build's settings first, the rest after the build
+_sr="$(sed -n '/^cmd_setup_system()/,/^}/p' "$_d584/lfs-helper")"
+grep -q '^_SS_BEFORE_BUILD="tools,build,dev,boot"$' "$_d584/lfs-helper" || _p="$_p;no one place names what the build reads"
+printf '%s\n' "$_sr" | grep -q 'lfs-backup restore "$arch" --run --only "$_SS_BEFORE_BUILD"' || _p="$_p;step 3 restores more than the build reads"
+printf '%s\n' "$_sr" | grep -q '_r8+=(--skip "$_SS_BEFORE_BUILD" --make-dirs)' || _p="$_p;step 8 does not bring the rest"
+printf '%s\n' "$_sr" | grep -q '_m8=(--run --missing-only --only "$_SS_BEFORE_BUILD")' || _p="$_p;step 8 forgets what of step 3 waited for its directory"
+# /tmp: a build account's leftovers go, nobody else's
+_T584="$(mktemp -d)"; mkdir -p "$_T584/t" "$_T584/pm/install_files"
+_nb="$(getent passwd 65534 | cut -d: -f1)"
+if [ -n "$_nb" ] && [ "$(id -u)" = 0 ]; then
+    mkdir "$_T584/t/xdg-$_nb"; touch "$_T584/t/left" "$_T584/t/roots"
+    chown "$_nb" "$_T584/t/xdg-$_nb" "$_T584/t/left"
+    _sw="$(sed -n '/^_sweep_build_tmp()/,/^}/p' "$_d584/lfs-helper")"
+    _o="$(PKGUSR_PREFIX="${_nb%"${_nb#??}"}" LFS_SWEEP_TMP_DIRS="$_T584/t" bash -c "$_sw"'
+say() { echo "$*"; }; user_exists() { getent passwd "$1" >/dev/null; }
+_sweep_build_tmp "$1"; _sweep_build_tmp root' _ "$_nb" 2>&1)"
+    [ ! -e "$_T584/t/xdg-$_nb" ] && [ ! -e "$_T584/t/left" ] || _p="$_p;a build account's /tmp leftovers stay"
+    [ -e "$_T584/t/roots" ] || _p="$_p;the sweep removed what is not the build account's"
+    printf '%s\n' "$_o" | grep -q "^# /tmp: removed 2 thing(s) $_nb left there$" || _p="$_p;the sweep does not say what it removed: $_o"
+    # clean-tmp: the same for what is there already, dry first
+    mkdir "$_T584/t/xdg-$_nb"; chown "$_nb" "$_T584/t/xdg-$_nb"
+    touch -d '2 hours ago' "$_T584/pm/install_files/install_x-1"; touch "$_T584/pm/install_files/install_y-1"
+    _ct="$(sed -n '/^cmd_clean_tmp()/,/^}/p' "$_d584/lfs-helper")"
+    _o="$(PKGUSR_PREFIX="${_nb%"${_nb#??}"}" LFS_SWEEP_TMP_DIRS="$_T584/t" LFS_PM_TMP="$_T584/pm" bash -c "$_ct"'
+say() { echo "$*"; }; ok() { echo "$*"; }; _build_leftovers() { :; }
+cmd_clean_tmp; echo ---; cmd_clean_tmp --run' 2>&1)"
+    printf '%s\n' "$_o" | grep -q '1 install script(s) packagemanager staged' || _p="$_p;clean-tmp does not count the staged scripts: $(printf '%s' "$_o" | tr '\n' ' ')"
+    [ ! -e "$_T584/t/xdg-$_nb" ] || _p="$_p;clean-tmp --run leaves a build account's leftovers"
+    [ ! -e "$_T584/pm/install_files/install_x-1" ] && [ -e "$_T584/pm/install_files/install_y-1" ] \
+        || _p="$_p;clean-tmp removes the wrong staged scripts"
+    [ -e "$_T584/t/roots" ] || _p="$_p;clean-tmp removed what is not a build account's"
+fi
+grep -q '        _sweep_build_tmp "$owner"' "$_d584/lfs-helper" || _p="$_p;a build does not sweep up after itself"
+# packagemanager: an installed package's staged script goes, nothing else
+mkdir -p "$_T584/pmt"; touch "$_T584/pmt/install_a-1" "$_T584/elsewhere"
+_o="$(PKGUSR_CONFIG=/dev/null python3 - "$_d584/packagemanager" "$_T584" 2>&1 <<'PY584B'
+import sys, os, types
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+t = sys.argv[2]
+m.TMP_DIR = t + "/pmt"
+m._drop_staged_script(t + "/pmt/install_a-1")
+m._drop_staged_script(t + "/elsewhere")
+print("A", os.path.exists(t + "/pmt/install_a-1"), "E", os.path.exists(t + "/elsewhere"))
+PY584B
+)"
+printf '%s\n' "$_o" | grep -qxF "A False E True" || _p="$_p;staged scripts: $(printf '%s' "$_o" | grep -m1 -E '^A |Error')"
+sed -n '/^def run_pm_install/,/^def /p' "$_d584/packagemanager" | grep -q '_drop_staged_script(path)' || _p="$_p;an install does not drop its staged script"
+rm -rf "$_T584"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "the backup's rest after the build; systemctl starts skipped with their chain; builds leave /tmp clean"
+fi
+
+# ---- export-groups exports the system as it is  (1.14.585) ----------------- #
+# "is it possible that the lfs-helper export-groups is haluzinating groups?
+# ... the export groups should export the groups of the actual system":
+# /usr/include/GLES went out under nimgnu_gles while it is p_libglvnd's own,
+# from the decision map, which keeps every line ever imported.
+_p=""
+_d585="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_T585="$(mktemp -d)"
+mkdir -p "$_T585/usr/include/GLES" "$_T585/usr/include/GL"
+printf 'root:x:0:\nnimgnu_gl:x:90001:p_mesa,p_libglvnd\nnimgnu_cron:x:90002:fcron,p_fcron\nusers:x:999:\n' > "$_T585/group"
+printf '/usr/include/GLES|nimgnu_gles\n/usr/include/GL|%s\n' "$(stat -c %G "$_T585/usr/include/GL")" > "$_T585/map"
+_fn="$(sed -n '/^cmd_export_groups()/,/^}/p; /^_map_not_on_disk()/,/^}/p; /^_dedupe_collector_export()/,/^}/p; /^_export_groups_stale()/,/^}/p' "$_d585/lfs-helper")"
+_o="$(SNAP_ROOT="$_T585" ETC="$_T585" COLLECTOR_MAP="$_T585/map" COLLECTOR_PREFIX=nimgnu PKGUSR_PREFIX=p_ STATE_GROUPS="$_T585" \
+      bash -c "$_fn"'
+ok() { echo "$*"; }; say() { echo "$*"; }; need_root() { :; }
+pkgusr_roots() { echo /usr/src/pkgusr; }
+find() { printf "%s\n" "nimgnu_gl|root|$SNAP_ROOT/usr/include/GL" "nimgnu_cron|fcron|$SNAP_ROOT/var/spool/fcron" \
+                       "nimgnu_x|p_x|$SNAP_ROOT/usr/share/x" "users|root|$SNAP_ROOT/etc"; }
+cmd_export_groups "$SNAP_ROOT/out"; echo ---; cat "$SNAP_ROOT/out"; echo ---
+_export_groups_stale; _export_groups_stale --run; echo ---; cat "$COLLECTOR_MAP"' 2>&1)"
+_x="$(printf '%s\n' "$_o" | sed -n '/^---$/,/^---$/p')"
+printf '%s\n' "$_x" | grep -qxF 'dir|/usr/include/GL|nimgnu_gl' || _p="$_p;a directory in a group on disk is not exported: $(printf '%s' "$_o" | tr '\n' ' ')"
+printf '%s\n' "$_x" | grep -qxF 'dir|/usr/share/x|nimgnu_x' || _p="$_p;a package-owned shared directory is not exported"
+printf '%s\n' "$_x" | grep -q 'GLES' && _p="$_p;a map decision the system does not carry is exported"
+printf '%s\n' "$_x" | grep -q '/var/spool/fcron' && _p="$_p;a service account's own directory is exported"
+printf '%s\n' "$_x" | grep -qxF 'group|nimgnu_gl|p_mesa,p_libglvnd' || _p="$_p;the groups of /etc/group are not exported"
+printf '%s\n' "$_o" | grep -q '/var/spool/fcron (fcron.s own, group nimgnu_cron)' || _p="$_p;what is left out is not said"
+printf '%s\n' "$_o" | grep -q 'left out: 1 decision(s) in the map' || _p="$_p;the stale map lines are not counted"
+printf '%s\n' "$_o" | grep -qF '/usr/include/GLES  ->  nimgnu_gles' || _p="$_p;--stale does not list them"
+printf '%s\n' "$_o" | tail -n 3 | grep -q 'GLES' && _p="$_p;--stale --run leaves them in the map"
+printf '%s\n' "$_o" | tail -n 1 | grep -q '^/usr/include/GL|' || _p="$_p;--stale --run drops what the system carries"
+[ -f "$_T585/map.bak" ] || _p="$_p;--stale --run keeps no copy of the map"
+# the real find leaves the package homes out
+sed -n '/^cmd_export_groups()/,/^}/p' "$_d585/lfs-helper" | grep -q 'done < <(pkgusr_roots)' || _p="$_p;package homes are exported"
+rm -rf "$_T585"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "export-groups writes what the system carries; --stale lists and drops the rest of the map"
+fi
+
+# ---- a decided directory's newer version takes its group  (1.14.586) ------ #
+# "paths with a version in them (perl5/5.44, python3.14, xsl-stylesheets-
+# nons-1.79.2) only match while those versions are installed ... can we
+# somehow properly handle it, so we also apply it if its a newer version".
+_p=""
+_d586="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_T586="$(mktemp -d)"
+mkdir -p "$_T586/r/usr/lib/perl5/5.46" "$_T586/r/usr/lib/gtk-3.0" "$_T586/r/usr/lib/gtk-4.0"
+[ "$(id -u)" = 0 ] && chown 65534 "$_T586/r/usr/lib/gtk-3.0"
+cat > "$_T586/imp" <<'IMP586'
+dir|/usr/lib/perl5/5.44/site_perl|nimgnu_perl
+dir|/usr/lib/python3.14/site-packages|nimgnu_python
+dir|/usr/share/xml/docbook/xsl-stylesheets-nons-1.79.2|nimgnu_xml
+dir|/usr/lib/gtk-3.0/modules|nimgnu_gtk3
+dir|/usr/lib/girepository-1.0|nimgnu_gir
+IMP586
+_fn="$(sed -n '/^_canon_dirs()/,/^}/p; /^_collector_decided()/,/^}/p; /^_collector_decided_newer()/,/^}/p' "$_d586/lfs-helper")"
+_dec() { SNAP_ROOT="$_T586/r" bash -c "$_fn"'; say() { echo "$*"; }; _collector_decided "$1" "$2"' _ "$1" "$_T586/imp" 2>/dev/null; }
+[ "$(_dec /usr/lib/perl5/5.46/site_perl/XML)" = nimgnu_perl ] || _p="$_p;perl 5.46 does not take 5.44's decision"
+[ "$(_dec /usr/lib/python3.15/site-packages)" = nimgnu_python ] || _p="$_p;python3.15 does not take python3.14's decision"
+[ "$(_dec /usr/share/xml/docbook/xsl-stylesheets-nons-1.79.10/html)" = nimgnu_xml ] || _p="$_p;1.79.10 is not newer than 1.79.2"
+[ -z "$(_dec /usr/lib/perl5/5.40/site_perl)" ] || _p="$_p;an OLDER version takes the decision"
+[ "$(_dec /usr/lib/perl5/5.44/site_perl)" = nimgnu_perl ] || _p="$_p;the exact decision is lost"
+if [ "$(id -u)" = 0 ]; then
+    [ -z "$(_dec /usr/lib/gtk-4.0/modules)" ] || _p="$_p;gtk-4.0 (another account's tree) takes gtk-3.0's decision"
+    rmdir "$_T586/r/usr/lib/gtk-3.0"
+    [ "$(_dec /usr/lib/gtk-4.0/modules)" = nimgnu_gtk3 ] || _p="$_p;with the old version gone, the newer one does not take its decision"
+fi
+_o="$(SNAP_ROOT="$_T586/r" bash -c "$_fn"'; say() { echo "$*"; }; _collector_decided /usr/lib/perl5/5.46/site_perl "$1"' _ "$_T586/imp" 2>&1 >/dev/null)"
+printf '%s\n' "$_o" | grep -q '5.44/site_perl was decided as nimgnu_perl -- a newer version' || _p="$_p;the newer-version match is not said: $_o"
+[ -z "$(_dec /usr/lib/rc0.d)" ] || _p="$_p;a path without a version matched"
+rm -rf "$_T586"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a newer version of a decided directory takes its group (perl 5.46, python3.15) -- not an older one, not another account's tree"
+fi
+
+# ---- the backup defaults to /root, and is asked for when none is found  (1.14.587) #
+# "im missing the option to set the backup file to restore" ... "defaults
+# to /root" -- lfs-backup create --run writes it there.
+_p=""
+_d587="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_T587="$(mktemp -d)"
+mkdir -p "$_T587/bk" "$_T587/empty"; echo x > "$_T587/bk/lfs-backup-a.tar.gz"
+_o="$(python3 - "$_d587/lfs" "$_T587" 2>&1 </dev/null <<'PY587'
+import sys, types
+m = types.ModuleType("lfs"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), "lfs", "exec"), m.__dict__)
+t = sys.argv[2]
+print("DEF", m._backup_archive_setting({}), "|", m._backup_archive_setting({"backup_archive": "none"}) or "-",
+      "|", m._backup_archive_setting({"backup_archive": t + "/bk"}) == t + "/bk")
+print("KEYDEF", [d for k, _x, d in m._SESSION_KEYS if k == "backup_archive"])
+m._BACKUP_DEFAULT = t + "/bk"
+print("SRC", m._backup_archive_src(m._backup_archive_setting({})) == t + "/bk/lfs-backup-a.tar.gz")
+print("FOUND", m._run_ask_backup({}, None) == t + "/bk/lfs-backup-a.tar.gz")
+m._BACKUP_DEFAULT = t + "/empty"
+print("NOTTY", m._run_ask_backup({}, None))
+print("NONE", m._run_ask_backup({"backup_archive": "none"}, None))
+PY587
+)"
+printf '%s\n' "$_o" | grep -qxF 'DEF /root | - | True' || _p="$_p;the default is not /root, or none is not none: $(printf '%s' "$_o" | grep -m1 -E 'DEF|Error')"
+printf '%s\n' "$_o" | grep -qxF "KEYDEF ['/root']" || _p="$_p;the session does not offer /root"
+printf '%s\n' "$_o" | grep -qxF 'SRC True' || _p="$_p;the default folder's newest archive is not taken"
+printf '%s\n' "$_o" | grep -qxF 'FOUND True' || _p="$_p;a found backup is not said at the start"
+printf '%s\n' "$_o" | grep -q 'no lfs-backup-\*.tar.gz in' || _p="$_p;a missing backup is not said at the start"
+printf '%s\n' "$_o" | grep -qxF 'NOTTY None' || _p="$_p;without a terminal it does not go on"
+printf '%s\n' "$_o" | grep -q 'backup_archive = none' || _p="$_p;none is not said"
+grep -q '        _run_ask_backup(cfg, lfs_dir)' "$_d587/lfs" || _p="$_p;--setup-system does not settle the backup first"
+grep -q '_bs + '"'"' (default)'"'"'' "$_d587/lfs" || _p="$_p;the fresh-build summary does not show the default"
+rm -rf "$_T587"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "backup_archive defaults to /root; --setup-system says which one, or asks"
+fi
+
+# ---- no question at night; what the backup replaced; mirror  (1.14.588) --- #
+# "WARN WAITING FOR AN ANSWER: append a loop to /etc/profile ... [Y/n]" in
+# setup-system's bootstrap (`install git --run --yes`); "we just should
+# inform at the end maybe or provide a command to see what was overwritten/
+# merged"; "an easy splitscreen command" instead of wl-present + a click.
+_p=""
+_d588="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+awk '/--yes REACHES EVERY HELPER, WHATEVER THE COMMAND/ { f = 1 } f && /os.environ\["LFS_ASSUME_YES"\] = "1"/ { g = 1 } f && /rc = args.func\(args\)/ { exit !g }' "$_d588/packagemanager" \
+    || _p="$_p;packagemanager --yes does not reach the helpers before the command runs"
+sed -n '/^cmd_setup_system()/,/^}/p' "$_d588/lfs-helper" | grep -q 'export LFS_ASSUME_YES=1 PM_YES=1' \
+    || _p="$_p;setup-system --run still lets helpers ask"
+# lfs-backup: merge --auto keeps what it replaces; `merged` says it
+_B="$(mktemp -d)"
+mkdir -p "$_B/old/etc/profile.d" "$_B/new/etc/profile.d" "$_B/old/root" "$_B/new/root"
+for r in old new; do
+    printf 'root:x:0:0::/root:/bin/bash\n' > "$_B/$r/etc/passwd"; printf 'root:x:0:\n' > "$_B/$r/etc/group"
+done
+echo "backup's" > "$_B/old/etc/thing.conf"; echo "fresh one" > "$_B/new/etc/thing.conf"
+printf '[system:x]\n/etc/thing.conf\n' > "$_B/conf"
+LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/old" bash "$_d588/lfs-backup" create --run "$_B/a.tgz" >/dev/null 2>&1
+LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/new" bash "$_d588/lfs-backup" restore "$_B/a.tgz" --run >/dev/null 2>&1
+_o="$(LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/new" bash "$_d588/lfs-backup" merge "$_B/a.tgz" --auto </dev/null 2>&1)"
+[ "$(cat "$_B/new/etc/thing.conf")" = "backup's" ] || _p="$_p;merge --auto did not take the backup's (test setup)"
+_k="$(ls "$_B"/new/var/lib/lfs-backup/merged/*/etc/thing.conf 2>/dev/null | head -n1)"
+[ -n "$_k" ] && [ "$(cat "$_k")" = "fresh one" ] || _p="$_p;the file a merge replaced is not kept"
+printf '%s\n' "$_o" | grep -q 'what it replaced, yours kept beside:  lfs-backup merged' || _p="$_p;merge --auto does not name the command"
+_o="$(LFS_BACKUP_ROOT="$_B/new" bash "$_d588/lfs-backup" merged --diff 2>&1)"
+printf '%s\n' "$_o" | grep -q "took the backup's  /etc/thing.conf   (yours: " || _p="$_p;merged does not list it: $(printf '%s' "$_o" | tr '\n' ' ')"
+printf '%s\n' "$_o" | grep -q '^      -fresh one$' || _p="$_p;merged --diff does not show the change"
+rm -rf "$_B"
+sed -n '/^cmd_setup_system()/,/^}/p' "$_d588/lfs-helper" | grep -c '^ *_ss_merge_summary$' | grep -qx 2 \
+    || _p="$_p;setup-system does not end with what the backup changed"
+# mirror: the screen you are on, full screen on the other, the focus back
+_M="$(mktemp -d)"
+cat > "$_M/swaymsg" <<'SW588'
+#!/bin/bash
+case "$*" in
+  "-t get_outputs -r") echo '[{"name":"eDP-1","active":true,"focused":true,"make":"BOE","model":"x","current_mode":{"width":1920,"height":1200}},{"name":"HDMI-A-1","active":true,"focused":false,"make":"LG","model":"y","current_mode":{"width":1920,"height":1080}}]' ;;
+  "-t get_tree -r") p="$(pgrep -x wl-mirror | head -n1)"; echo "{\"nodes\":[{\"pid\":${p:-0}}]}" ;;
+  *) echo "swaymsg $*" >> "$MIRROR_LOG" ;;
+esac
+SW588
+cat > "$_M/wl-mirror" <<'WM588'
+#!/bin/bash
+echo "wl-mirror $*" >> "$MIRROR_LOG"
+sleep 5
+WM588
+chmod 755 "$_M/swaymsg" "$_M/wl-mirror"
+# (not while a real wl-mirror of this account runs: `mirror off` would stop it)
+if ! pgrep -u "$(id -u)" -x wl-mirror >/dev/null 2>&1; then
+_o="$(PATH="$_M:$PATH" MIRROR_LOG="$_M/log" bash "$_d588/stacks/mytools/mirror" 2>&1)"
+grep -qxF 'wl-mirror --fullscreen-output HDMI-A-1 eDP-1' "$_M/log" 2>/dev/null || _p="$_p;mirror does not show this screen on the other: $(cat "$_M/log" 2>/dev/null | tr '\n' ' ') $_o"
+grep -qxF 'swaymsg focus output eDP-1' "$_M/log" 2>/dev/null || _p="$_p;mirror does not give the focus back"
+printf '%s\n' "$_o" | grep -qxF 'eDP-1 on HDMI-A-1 -- stop it: mirror off' || _p="$_p;mirror does not say what it did: $_o"
+_o="$(PATH="$_M:$PATH" MIRROR_LOG="$_M/log" bash "$_d588/stacks/mytools/mirror" off 2>&1)"
+[ "$_o" = stopped ] || _p="$_p;mirror off: $_o"
+fi
+_o="$(PATH="$_M:$PATH" MIRROR_LOG="$_M/log" bash "$_d588/stacks/mytools/mirror" DP-9 2>&1)"
+printf '%s\n' "$_o" | grep -q "no screen 'DP-9'" || _p="$_p;an unknown screen is not refused"
+rm -rf "$_M"
+grep -q "^'file|mirror|mirror|/usr/bin|'" "$_d588/stacks/mytools/install_mytools" || _p="$_p;mytools does not install mirror"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "--yes and setup-system answer every helper; merges keep what they replace (lfs-backup merged); mirror"
+fi
+
+# ---- the cursor before sway, everywhere; resume= where rEFInd reads it  (1.14.589) #
+# "the cursor is not working as it seems like everything sets its cursor on
+# its own ... set the cursor before sway"; zzz hibernate: "no resume= on the
+# kernel line" after `lfs-kernel boot-entry --run` -- the host boots a
+# refind.conf menuentry with its own options, and its refind_linux.conf was
+# empty and stayed empty.
+_p=""
+_d589="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_T589="$(mktemp -d)"
+# cursor --system: one setting, written where programs read it
+mkdir -p "$_T589/c/usr/share/glib-2.0/schemas" "$_T589/c/usr/share/icons/default"
+touch "$_T589/c/usr/share/glib-2.0/schemas/org.gnome.desktop.interface.gschema.xml"
+printf '[Icon Theme]\nInherits=theirs\n' > "$_T589/c/usr/share/icons/default/index.theme"
+if [ "$(id -u)" = 0 ]; then
+    _o="$(CURSOR_ROOT="$_T589/c" PATH="/nonexistent-589:$PATH" bash "$_d589/stacks/mytools/cursor" --system Adwaita 48 2>&1)"
+    grep -qx 'XCURSOR_SIZE=48' "$_T589/c/etc/sysconfig/cursor" 2>/dev/null || _p="$_p;no one setting: $_o"
+    grep -q 'export XCURSOR_THEME XCURSOR_SIZE' "$_T589/c/etc/profile.d/cursor.sh" 2>/dev/null || _p="$_p;the login does not export it"
+    grep -qx 'cursor-size=48' "$_T589/c/usr/share/glib-2.0/schemas/90_cursor.gschema.override" 2>/dev/null \
+        || _p="$_p;GTK's default is not overridden"
+    grep -qx 'Inherits=theirs' "$_T589/c/usr/share/icons/default/index.theme" || _p="$_p;a default theme of someone else's was overwritten"
+    # the env the login gives
+    _o="$(bash -c '. "$1/etc/sysconfig/cursor"; echo "$XCURSOR_THEME $XCURSOR_SIZE"' _ "$_T589/c")"
+    [ "$_o" = "Adwaita 48" ] || _p="$_p;the setting does not read back: $_o"
+    rm -f "$_T589/c/usr/share/glib-2.0/schemas/org.gnome.desktop.interface.gschema.xml" "$_T589/c/usr/share/glib-2.0/schemas/90_cursor.gschema.override"
+    CURSOR_ROOT="$_T589/c" bash "$_d589/stacks/mytools/cursor" --system Adwaita 32 >/dev/null 2>&1
+    [ ! -e "$_T589/c/usr/share/glib-2.0/schemas/90_cursor.gschema.override" ] || _p="$_p;an override for a schema that is not installed"
+fi
+if [ "$(id -u)" != 0 ]; then
+    _o="$(HOME="$_T589/h" CURSOR_ROOT="$_T589/c" bash "$_d589/stacks/mytools/cursor" --system Adwaita 48 2>&1)"
+    printf '%s\n' "$_o" | grep -q 'needs root' || _p="$_p;--system runs without root"
+fi
+grep -q 'if \[ ! -r /etc/sysconfig/cursor \]; then' "$_d589/packagemanager" || _p="$_p;launchers put the session's old size over the setting"
+# lfs-kernel: an empty refind_linux.conf gets its lines
+mkdir -p "$_T589/esp/EFI/NimGnu" "$_T589/esp/EFI/refind"; : > "$_T589/esp/EFI/NimGnu/refind_linux.conf"
+_fn="$(sed -n '/^_write_refind_linux_conf()/,/^}/p; /^_refind_conf()/,/^}/p; /^_refind_entries()/,/^}/p; /^_refind_conf_resume()/,/^}/p' "$_d589/lfs-kernel")"
+_o="$(bash -c "$_fn"'; _boot_options() { echo "root=PARTUUID=x ro rootfstype=btrfs resume=PARTUUID=s resume_offset=9"; }
+_write_refind_linux_conf "$1" /dev/null' _ "$_T589/esp/EFI/NimGnu" 2>&1)"
+grep -q '^"Boot this system"   "root=PARTUUID=x ro rootfstype=btrfs resume=PARTUUID=s resume_offset=9"$' "$_T589/esp/EFI/NimGnu/refind_linux.conf" \
+    || _p="$_p;an empty refind_linux.conf stays empty: $_o"
+# refind.conf's own entries for this directory get resume=, others not
+cat > "$_T589/esp/EFI/refind/refind.conf" <<'RC589'
+menuentry NimGnu {
+    #options "ro root=/dev/old"
+    loader /EFI/NimGnu/vmlinuz
+    options "ro root=/dev/nvme0n1p7 rootfstype=btrfs fbcon=scrollback:1m"
+}
+menuentry NimGnu_dev {
+    loader /EFI/NimGnu-dev/vmlinuz
+    options "ro root=/dev/nvme0n1p6"
+}
+RC589
+_o="$(LFS_ESP_MOUNT="$_T589/esp" bash -c "$_fn"'; _refind_conf_resume "$1" "resume=PARTUUID=s resume_offset=9" 1' _ "$_T589/esp/EFI/NimGnu" 2>&1)"
+grep -qF 'options "ro root=/dev/nvme0n1p7 rootfstype=btrfs fbcon=scrollback:1m resume=PARTUUID=s resume_offset=9"' "$_T589/esp/EFI/refind/refind.conf" \
+    || _p="$_p;refind.conf's entry for this kernel gets no resume=: $_o"
+grep -qF 'options "ro root=/dev/nvme0n1p6"' "$_T589/esp/EFI/refind/refind.conf" || _p="$_p;another directory's entry was changed"
+grep -qF '#options "ro root=/dev/old"' "$_T589/esp/EFI/refind/refind.conf" || _p="$_p;a commented options line was changed"
+[ -f "$_T589/esp/EFI/refind/refind.conf.bak" ] || _p="$_p;no copy of refind.conf kept"
+_o="$(LFS_ESP_MOUNT="$_T589/esp" bash -c "$_fn"'; _refind_conf_resume "$1" "resume=PARTUUID=s resume_offset=9" 1' _ "$_T589/esp/EFI/NimGnu" 2>&1)"
+[ -z "$_o" ] || _p="$_p;a second run changes it again: $_o"
+sed -n '/if \[ "${_BOOTENTRY:-0}" = 1 \]/,/^fi$/p' "$_d589/lfs-kernel" | grep -q '_bkv="$(_kimg_version "$ESP/$KERNEL_NAME")"' \
+    || _p="$_p;boot-entry judges hibernation by the newest config, not the booting kernel's"
+rm -rf "$_T589"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "cursor: one setting, read at login and by GTK; boot-entry fills an empty refind_linux.conf and sets resume= in refind.conf's own entries"
+fi
+
+# ---- what a stack step writes is not yours; health names its .new  (1.14.590) #
+# After the full run: "/usr/bin/sway-session.new (differs)" -- took the
+# backup: the old system's copy over the one this version's sway-session
+# step had just written; and "1 .new file(s) wait in /etc" with nothing
+# saying which.
+_p=""
+_d590="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_B="$(mktemp -d)"
+mkdir -p "$_B/old/etc/profile.d" "$_B/new/etc/profile.d" "$_B/old/root" "$_B/new/root" \
+         "$_B/old/usr/bin" "$_B/new/usr/bin" "$_B/new/etc/pkgusr/stacks"
+for r in old new; do
+    printf 'root:x:0:0::/root:/bin/bash\n' > "$_B/$r/etc/passwd"; printf 'root:x:0:\n' > "$_B/$r/etc/group"
+done
+echo old > "$_B/old/usr/bin/sway-session"; echo new > "$_B/new/usr/bin/sway-session"
+echo mine > "$_B/old/usr/bin/mytool"
+printf 'cat > /usr/bin/sway-session <<'"'"'X'"'"'\nX\n' > "$_B/new/etc/pkgusr/stacks/sway-session.sh"
+printf '[system:yours]\n/usr/bin/sway-session\n/usr/bin/mytool\n' > "$_B/conf"
+LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/old" bash "$_d590/lfs-backup" create --run "$_B/a.tgz" >/dev/null 2>&1
+_o="$(LFS_BACKUP_CONF="$_B/conf" LFS_BACKUP_ROOT="$_B/new" bash "$_d590/lfs-backup" restore "$_B/a.tgz" --run 2>&1)"
+[ ! -e "$_B/new/usr/bin/sway-session.new" ] && [ "$(cat "$_B/new/usr/bin/sway-session")" = new ] \
+    || _p="$_p;the backup's copy of a step's file comes back"
+[ "$(cat "$_B/new/usr/bin/mytool" 2>/dev/null)" = mine ] || _p="$_p;a file of yours is no longer restored"
+printf '%s\n' "$_o" | grep -q '^left to the stack steps that write them: 1$' || _p="$_p;the restore does not say what it left to the steps: $(printf '%s' "$_o" | tr '\n' '|')"
+# lfs-helper unclaimed: the same, so new archives do not carry it
+_nu="$(sed -n '/^declare -A _STEP_TARGETS=()/p; /^_step_targets_load()/,/^}/p; /^_not_yours()/,/^}/p' "$_d590/lfs-helper")"
+_o="$(SNAP_ROOT="$_B/new" bash -c "$_nu"'; is_never_claimed() { return 1; }
+_not_yours /usr/bin/sway-session && echo STEP; _not_yours /usr/bin/mytool || echo YOURS' 2>&1)"
+[ "$_o" = "STEP
+YOURS" ] || _p="$_p;unclaimed still offers a step's file as yours: $_o"
+rm -rf "$_B"
+sed -n '/^cmd_health()/,/^}/p' "$_d590/lfs-helper" | grep -q 'diff -u <file> <file>.new, keep what you want, rm the .new' \
+    || _p="$_p;health does not say what to do with a .new"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a file a stack step writes stays the step's (restore and unclaimed); health names its .new files"
+fi
+
+# ---- one /etc/bashrc, one writer; boot-entry names one config  (1.14.591) -- #
+# "/etc/bashrc.new" beside /etc/bashrc after the full run -- "which bashrc
+# shall i take?": install-profile wrote a short one in the bootstrap, the
+# shell-env step its full one later beside it.  And boot-entry printed
+# "its config config-7.3.9/boot/efi/EFI/NimGnu-dev/config-7.3.9".
+_p=""
+_d591="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_T591="$(mktemp -d)"
+_fn="$(sed -n '/^_bashrc_text()/,/^}/p; /^_bashrc_short_old()/,/^}/p; /^_write_if_absent()/,/^}/p; /^install_shell_startup_files()/,/^}/p' "$_d591/lfs-helper")"
+_run() { SNAP_ROOT="$_T591" bash -c "$_fn"'
+ok() { :; }; warn() { echo "W $*"; }; detail() { :; }; note() { :; }; say() { :; }
+soft() { local _m="$1"; shift; [ "$1" = -- ] && shift; "$@"; }; real_chmod() { chmod "$@"; }
+install_shell_startup_files' 2>&1; }
+mkdir -p "$_T591/etc"
+bash -c "$(sed -n '/^_bashrc_short_old()/,/^}/p' "$_d591/lfs-helper")"'; _bashrc_short_old' > "$_T591/etc/bashrc"
+_run >/dev/null
+head -n1 "$_T591/etc/bashrc" | grep -qx '# Begin /etc/bashrc' || _p="$_p;the short bashrc of before is not replaced: $(head -n1 "$_T591/etc/bashrc")"
+grep -qx 'complete -A user su sudo passwd chage groups id' "$_T591/etc/bashrc" || _p="$_p;the full bashrc lacks the user-name completion"
+grep -qx '\[ -z "${PS1:-}" \] && return' "$_T591/etc/bashrc" || _p="$_p;the full bashrc runs in non-interactive shells"
+bash -n "$_T591/etc/bashrc" || _p="$_p;the full bashrc is not valid bash"
+echo "# mine" >> "$_T591/etc/bashrc"; cp "$_T591/etc/bashrc" "$_T591/mine"
+_run >/dev/null
+cmp -s "$_T591/etc/bashrc" "$_T591/mine" || _p="$_p;an edited bashrc was replaced"
+[ ! -e "$_T591/etc/bashrc.new" ] || _p="$_p;a .new beside the bashrc"
+grep -q 'lfs-helper install-profile' "$_d591/stacks/shell-env.sh" && ! grep -q "cat > \"\$_dest\" <<'BASHRC'" "$_d591/stacks/shell-env.sh" \
+    || _p="$_p;the shell-env step still writes its own bashrc"
+grep -q "head -n1 \"\$BASHRC\" | grep -q '^# Begin /etc/bashrc'" "$_d591/stacks/app-users.sh" || _p="$_p;app-users no longer knows the bashrc"
+rm -rf "$_T591"
+# boot-entry: the config's name once
+sed -n '/if \[ "${_BOOTENTRY:-0}" = 1 \]/,/^fi$/p' "$_d591/lfs-kernel" | grep -q '${_bcfg:+${_bcfg##\*/}}${_bcfg:-(none)}' \
+    && _p="$_p;boot-entry prints the config twice"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "one /etc/bashrc, written by install-profile (the short one of before replaced, an edited one kept); boot-entry names one config"
 fi
 
 #@@ SUMMARY @@ -- everything below runs whichever blocks were selected

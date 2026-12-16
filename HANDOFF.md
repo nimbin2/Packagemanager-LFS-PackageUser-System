@@ -9,16 +9,16 @@ SysV book (`lfs-sysvbook`: 13.1-sysv); BLFS from the **systemd** stable book
 (13.1-systemd), with the svn book -- the **System V Edition** -- for the
 pages that need SysV commands (media.stack `from-book svn`, elogind).
 
-    all six tools at 1.14.563  (lfs-backup has its own: 1.3.17)
-    lfs               0fee276
-    lfs-helper        b21b3b8
-    packagemanager    d1a74ca
-    blfs              a7c36d4
-    lfs-phases        484713f
-    lfs-kernel        8d747ae   (no version line of its own)
-    lfs-backup        e857127   (1.3.17; replaces lfs-config)
+    all six tools at 1.14.591  (lfs-backup has its own: 1.3.22)
+    lfs               96f8a56
+    lfs-helper        9b56a12
+    packagemanager    4cc0d95
+    blfs              ddd769e
+    lfs-phases        5ef4662
+    lfs-kernel        488af7e   (no version line of its own)
+    lfs-backup        e494cea   (1.3.22; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             907 PASS, 0 FAIL  (make check as root, overlay copy)
+    suite             925 PASS, 0 FAIL  (make check as root, overlay copy)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -130,6 +130,152 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
 4. sway: `exec xdg-runtime-share` in the sway config, or no account can open
    a window.  Where the user's sway config lives is not known (the old
    system's `~/.config/sway` held only backgroundImg.jpg); asked.
+90. Before the first boot: /etc/bashrc.new beside /etc/bashrc -- "which
+   bashrc shall i take?"; boot-entry printed the config's name and path
+   run together.  -> 1.14.591.
+89. The full run: `time lfs run --setup-system` -- exit 0 after 8h 54m.
+   The merge took /usr/bin/sway-session from the backup (the old system's
+   copy over this version's step); health: "1 .new file(s) wait in /etc"
+   with nothing saying which.  "any sanity check i should do?"
+   -> 1.14.590.
+88. "the cursor is not working as it seems like everything sets its cursor
+   on its own ... set the cursor before sway so everything has to use the
+   bigger cursor size"; zzz hibernate "no resume= on the kernel line" after
+   `lfs-kernel boot-entry --run` -- the host boots a refind.conf menuentry
+   (options inline), its refind_linux.conf was empty and stayed empty, and
+   boot-entry read the newest config-* (7.3.8: no hibernation) while the
+   running kernel has it.  -> 1.14.589.
+87. setup-system's bootstrap asked "append a loop to /etc/profile ...
+   [Y/n]" at night; "inform at the end maybe or provide a command to see
+   what was overritten/merged"; the cursor tool (asked before: `cursor`,
+   1.14.562); "an easy splitscreen command" instead of wl-present and a
+   click.  Done by the user: syslog, gitsync `~`, uid 1000 on the host,
+   mpv-extended.  -> 1.14.588.
+86. `lfs run --setup-system` fresh-build summary: "im missing the option to
+   set the backup file to restore" ... "defaults to /root".  -> 1.14.587.
+85. "paths with a version in them ... can we somehow properly handle it,
+   so we also apply it if its a newer version and the package requests
+   it."  -> 1.14.586.
+84. Review of the export: GLES under nimgnu_gles while the directory is
+   p_libglvnd's own -- "is it possible that the lfs-helper export-groups is
+   haluzinating groups? ... should export the groups of the actual system".
+   -> 1.14.585.
+83. "shouldnt we just do the backup apply at the end?"; "is there any
+   reason we leak all the install files into the /tmp/packagemanager dir?";
+   fcron "still crashing" with the systab moved away (systemctl start fcron
+   && fcrontab -z -u systab behind the systemctl shim); "the tmp dir is
+   trashed!!!" (xdg-p_* for every package user).  -> 1.14.584.
+82. "id rather like to pass the path from my host where i have the backup
+   stored, so its an optional field in the config"; "fcron still
+   struggling": configure line 127 /var/spool/fcron/systab.orig
+   Permission denied (root:fcron 600, restored by the backup before fcron
+   was built).  -> 1.14.583.
+81. "add an arg to lfs run so we automatically execute lfs-helper
+   setup-system --run when entering the chroot ... time lfs run ... keep
+   the password in memory from beginning on ... (if bad idea just print a
+   fat reminder at the end)".  -> 1.14.582.
+80. --status clean now; mpv-extended still "does not exist" with the hub
+   there (restored without refs/); "building now: popt" with no run; "we
+   are having an id problem": n76310 is 10316 on the host, 10083 in the
+   chroot, the data partition reads as p_popt's -- "i want the default
+   user to have the id 1000 on host and chroot".  -> 1.14.581.
+79. "the numbers seem off" (sway 1/1, tools 0/0, totals with deps no run
+   builds), "--status ... the last part (to build) is not clear"; the
+   mpv-extended clone: /srv/git/mpv-extended.git not on the new system
+   (dev-sources.conf came from the backup, the hub did not).  -> 1.14.580.
+78. A full run: 7 failed (mpv-extended clone, shadow-pam, app-users,
+   fcron, net-wifi, dmidecode 502, vcam -- the user's code); "the number
+   increases slowly" (deps); "7 failed but i see only fcron"; shadow
+   behind vs info current; "is the system in a happy state?"; a proposal
+   for collector groups before installs.  -> 1.14.579.
+77. "llvm ... current" while llvm compiled (whereis clang: /etc/clang
+   only); the overview showed 0 done and no run during setup-system's
+   llvm build.  -> 1.14.578.
+76. The overview: 22 failed -- 20 app entries (/etc/pam.d/su, before
+   shadow-pam), shadow-pam, app-users, net-wifi, fcron, mpv-extended;
+   errors said only "again: ..." ("idk how we get better logs"); two runs
+   at once.  The user restarts from the chroot_done snapshot.  -> 1.14.577.
+75. "we need extra account for the mini and big version" (the webcam was
+   mini's too); "a nice overview ... which stacks already run (how many
+   installed /failed per stack)"; webkitgtk compiled before sway;
+   mpv-extended failed on mpv.  -> 1.14.576.
+74. "setup-system --run is getting interrupted twice": the passwords
+   (step 2) and the merge (step 4), while the user slept; then the ESP
+   directory question (step 6).  browser-big needs the webcam.  gitsync
+   warns about `~` in [app:homes].  -> 1.14.575.
+73. Stack run (12-12): 124 entries failed from 00:59 on -- /dev/null an
+   empty regular file, right after gdk-pixbuf (its check wrote over it).
+   xcursor-themes and xorg7-font asked for dirs the export names; Xorg
+   Fonts' retry stopped on `mkdir font`.  ffmpeg failed earlier (00:23) on
+   linux-pam: its log is still to read.  mpv-extended (the user's own)
+   replaces umpv, with a dev source.  -> 1.14.574.
+72. Setup-system step 4 (12-11): the fstab screen showed the raw backup
+   diff, the result of m only after m -- "kinda hard to see whats actually
+   getting taken"; the user edited the .new.  The SwBr chat: trigger the
+   critical action on time left (45 W on all cores empties 1 % in ~40 s).
+   util-macros: www.x.org 503, the LFS and conglomeration mirrors 404 ->
+   libglvnd, mesa, xwayland stopped.  -> 1.14.573.
+71. "its not clear how we do power management ... (think powering off is not
+   the best way)".  Asked: power button -> nothing; hibernation yes, swap
+   file 32G; battery 1 % -> hibernate.  SwBr (the user's bar,
+   git.christianimmanuel.de/sway/SwBr) has its own battery levels and an
+   alert_cmd that its advanced example sets to poweroff at 1 %.  Found: the
+   boot entry said root=UUID= to a kernel with no initramfs.  And "why dont
+   we see lfs-helper setup-system --run" on chroot entry -> 1.14.572.
+70. The host's /dev/null: "-rw-rw-rw- 1 root root 43 Dec 11 10:49",
+   "sh: line 1: cmus-remote: command not found".  restart/snapshot restore
+   refuse with the chroot mounted; most likely the old tree was cleared
+   with rm -rf while /mnt/lfs/dev was still a bind mount (my stop advice
+   killed the processes but did not say `lfs build-system chroot unmount
+   --run`).  Advised a reboot.  -> 1.14.571: builds refuse broken /dev.
+69. Fresh build: "parallel jobs for builds: 23" stored MAKEFLAGS=23 ->
+   binutils-pass1 ": invalid option -- '2'"; the failed step tracked 30115
+   files of $LFS/build -> 1.14.570.  User set -j23; binutils passed;
+   gcc-pass1 failed in -fself-test: "/dev/null:1:3: error: expected ...
+   before ':' token" -- the host's /dev/null has content (a regular file?).
+   Asked them to check it.  Next: a /dev sanity check before builds.
+68. Fresh install from the beginning (12-11).  Reviewed the user's two
+   collector exports (host's and last run's); merged into one from the
+   old file: /usr/share/icons and below -> nimgnu_icons (vim kept only
+   vimfiles: p_vim, p_cmake), /etc/rc.d/init.d -> nimgnu_init-d (the
+   bootscripts left nimgnu_systemd), nimnu_gdb and the // and .// lines
+   gone, openssl->ssl, fontconfig->fonts, docbook->xml, perl 5.42 -> 5.44,
+   /opt/rustc-1.93.1 -> /opt/rustc, the 12 directories the last run asked
+   about added, members unioned.  -> 1.14.569.
+67. cui.ilst was 120 NUL bytes then "%GLOBALRES%/adrbook.png"; llvm-config
+   is p_rust's.  Reproduced: `su -c` starts the build in its own session,
+   Ctrl+C kills su's shell only ("Session terminated, killing shell...")
+   and make/ninja go on; the next run builds beside them -> 1.14.568.  The
+   user's listing (12-11) showed one build (opencv), then they killed all
+   in the tree.  Advised: restore a snapshot from before the first Ctrl+C
+   on this tree, with 1.14.568.  The central log rounds stay per round:
+   the repair gate and the swallowed-error check read $log per round.
+66. Step 7 still running (12-11), several entries failed with -k: fcron
+   (configure needs root: `fcrontab -u`), libreoffice ("Cannot parse
+   line .../workdir/UIConfig/cui.ilst:1"), check net-wifi (ran before
+   blfs-bootscripts: no wpa/dhcpcd services; nf_tables), cfg shadow-pam
+   (no /etc/shadow at all -- pwconv made it; no /etc/pam.d/su), app
+   libreoffice.  fcron's setid report compares "-" literally ("still reads
+   '755 root:p_fcron', not '- root:p_fcron'").  "how can i see all the
+   errors ... ctrl+c?" -> 1.14.567.  The log scan given to the user used
+   "!!" in double quotes: interactive bash expanded it to `make install`.
+   Many central logs are 0 or 17 bytes (llvm-all.log 0, elogind-all.log
+   17): something overwrites them after the build -- not yet found.
+65. Step 7 on the tree (12-10): elogind "md5sum check failed" (expected
+   d3b4ee92..., got fa52f19f...) with no fetch line; "u might have
+   interrupted the prev build" -> 1.14.566.  The user's build.env holds
+   their own MAKEFLAGS=-j13 (old laptop, carried by the backup); told how
+   to remove it.
+64. The tree's kernel build (12-10): "why do we have that -j14 here? ...
+   im on newer one now! nproc 24 ... recheck if we somewhere reduce the
+   cores cause of ram or so" -> 1.14.565.  Nothing lowers the count by
+   itself; three numbers were carried from the old laptop.
+63. `packagemanager info` on the old host (12-10): "WARN The BLFS book in
+   use does not match this system's init ... system : systemd" on a SysV
+   machine, then "could not save the answer; it will ask again"; the pip
+   modules and p_pkgusr "not installed"; p_n76310 "$name-1".  And
+   `man lfs‐pkgusr` -> "No manual entry" (the name copied from SEE ALSO,
+   U+2010 hyphens) -> 1.14.564.
 62. Restarted the tree from snapshot at_llvm (chapters 5-6) (12-10): the
    restore refused (dev/proc/sys/run mounted) in a red block, then
    "rm: cannot remove '/mnt/lfs/swap/swapfile': Operation not permitted";
@@ -427,6 +573,560 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.591 -- one /etc/bashrc, one writer
+
+  * lfs-helper: _bashrc_text (BLFS's page: dircolors, ls/grep colour, the
+    red/green prompt, bash-completion, `complete -A user su ...`, with the
+    `[ -z "$PS1" ] && return` guard and readline.sh; first line "# Begin
+    /etc/bashrc", which app-users looks for).  install_shell_startup_files
+    writes it if absent, and replaces _bashrc_short_old -- the short one it
+    wrote before, byte for byte -- an edited file is kept.
+  * stacks/shell-env.sh step 2: `lfs-helper install-profile` instead of
+    its own heredoc (which went to /etc/bashrc.new when one existed).
+  * lfs-kernel boot-entry: "its config config-7.3.9" once (the name and
+    the path were run together); "the running kernel" (in a chroot the
+    host's).
+  * Tests: one new block; the 1.14.97 shell block reads _bashrc_text.
+    937 / 0.
+
+## 1.14.590 -- what a stack step writes is not yours; health names its .new
+
+  * lfs-helper _not_yours: a path a step under /etc/pkgusr/stacks/*.sh
+    writes by name (`> /usr/...` or `/opt/...`, _step_targets_load, read
+    once) is regenerated, not unclaimed -- new archives leave it out.
+  * lfs-backup 1.3.22 restore: the same list from the TARGET's stacks;
+    system entries on it are skipped and listed ("left to the stack steps
+    that write them") -- for archives made before.
+  * lfs-helper health: the .new line names the files (first three) and
+    says diff/keep/rm; the lfs-backup merge hint only when one is outside
+    /etc/pkgusr/stacks (those come from `make install` for an edited
+    stack file).
+  * Tests: one new block; the 1.14.579 health expectation follows.
+    936 / 0.
+
+## 1.14.589 -- the cursor before sway, everywhere; resume= where rEFInd reads it
+
+  * stacks/mytools/cursor: one setting, /etc/sysconfig/cursor
+    (XCURSOR_THEME, XCURSOR_SIZE), written by root (`cursor --system T S`;
+    as a user `cursor <size>` asks root's password through su, a hotkey
+    without a terminal changes sway only) to: /etc/profile.d/cursor.sh
+    (every login, every account, before sway), a GSettings vendor override
+    /usr/share/glib-2.0/schemas/90_cursor.gschema.override (GTK 3/4 on
+    Wayland read org.gnome.desktop.interface; no dconf here, so the
+    schema default was 24 whatever else said) compiled as the owner of
+    gschemas.compiled, and /usr/share/icons/default/index.theme (only
+    ours or none).  Then sway live + the config's seat line as before.
+    The current size: the sway line if there is one, else the setting.
+    CURSOR_ROOT for tests.  Theme default Adwaita when installed.
+  * packagemanager launchers pass XCURSOR_* only when there is no
+    /etc/sysconfig/cursor (the account's login reads it; the session's
+    value would be the old one).  Regenerated with the app accounts.
+  * lfs-kernel boot-entry: the config of $KERNEL_NAME's own version
+    (_kimg_version), not the newest config-*; prints "vmlinuz is X, its
+    config Y; running now: Z".  _write_refind_linux_conf: a file with no
+    option line gets the two default lines (an empty file stayed empty).
+    _refind_conf/_refind_entries/_refind_conf_resume: refind.conf
+    menuentries whose loader is in this ESP directory get resume= and
+    resume_offset= set on their options line (other tokens kept, commented
+    lines and other directories untouched, refind.conf.bak once); dry run
+    says "would set".  LFS_ESP_MOUNT for tests.
+  * Tests: one new block; the 1.14.562 cursor block runs with CURSOR_ROOT.
+    935 / 0.
+
+## 1.14.588 -- no question at night; what the backup replaced; mirror
+
+  * packagemanager: `--yes` on ANY command exports PM_YES and
+    LFS_ASSUME_YES before it runs (only the stack command did) -- the
+    bootstrap's `install git --run --yes` ran install-profile, whose
+    confirm_change asked [Y/n].  lfs-helper setup-system --run exports
+    both for the whole run.
+  * lfs-backup 1.3.21: merge keeps every live file it replaces in
+    /var/lib/lfs-backup/merged/<YYYYmmdd-HHMMSS>/<path> (cp -p, dir 700)
+    and logs `<run>\t<took|merged|kept|left>\t<path>` to
+    /var/lib/lfs-backup/merged.log (600) -- auto and interactive (k, m,
+    take).  New: `lfs-backup merged [--diff]`.  setup-system ends with one
+    line: took / merged / left counts and the command (_ss_merge_summary).
+  * stacks/mytools/mirror (installed by mytools to /usr/bin): `mirror`
+    (focused output full screen on the one other), `mirror <from> [<to>]`,
+    `mirror region [<to>]` (slurp -f '%x,%y %wx%h %o'), `mirror off`,
+    `mirror list`.  wl-mirror --fullscreen-output <to>, started with
+    setsid -f; waits for its window (get_tree, pid), then `swaymsg focus
+    output <from>`.  Needs swaymsg, wl-mirror, jq.
+  * NEXT-TASK: the user's done items moved out.
+  * Tests: one new block.  934 / 0.  A full `make check` now takes longer
+    than 10 minutes here: run it in the background.
+
+## 1.14.587 -- the backup defaults to /root; --setup-system asks for it
+
+  * lfs: _BACKUP_DEFAULT="/root" (where lfs-backup create writes it);
+    _backup_archive_setting(cfg): the setting, /root when unset, '' for
+    'none' (kept as the word: empty means the default).  The session key
+    offers /root; `lfs config backup_archive none` and the prompt's 'none'
+    store "none".  _install_backup_archive copies the default's newest on
+    every entry; a missing one is only an error when set explicitly.
+  * The fresh-build summary shows `backup_archive = /root (default)  ->
+    <file>` or "no lfs-backup-*.tar.gz there".
+  * _run_ask_backup (first in --setup-system, before the passwords): says
+    the one found; none found and a terminal -> asks (file or folder,
+    enter = none), saves the answer; none / no terminal -> says steps 3, 4,
+    8 are skipped.
+  * Tests: one new block.  933 / 0.
+
+## 1.14.586 -- a decided directory's newer version takes its group
+
+  * lfs-helper _collector_decided: when neither the directory nor an
+    ancestor is decided, _collector_decided_newer: per ancestor, a
+    decided path whose components match with each version (first
+    digit.digit on) replaced by * (5.44 -> *, python3.14 -> python*,
+    xsl-stylesheets-nons-1.79.2 -> xsl-stylesheets-nons-*); the first
+    differing component must be NEWER (sort -V), and when both versioned
+    directories exist their owners must match (gtk-3.0 p_gtk3 vs gtk-4.0
+    p_gtk4: two trees).  Says "<old> was decided as <g> -- a newer version
+    of it".  Used by share_new_dir_with_tree_owner ("decided before") and
+    choose_collector_group: only when a package needs the directory.  The
+    new path is then recorded in the map as usual.
+  * Tests: one new block.  932 / 0.
+
+## 1.14.585 -- export-groups: the system as it is
+
+  * cmd_export_groups: dir lines only from disk (group with the prefix),
+    group lines only from /etc/group.  The map is no longer appended --
+    import-groups writes every imported dir line into it, so each export
+    carried every decision ever imported (nimgnu_gles, nimgnu_libav*:
+    25 dir lines with no group on the system).  Left out: package homes
+    (pkgusr_roots: the old p_nimgnu_* accounts' homes) and directories a
+    service account owns (owner not root / PKGUSR_PREFIX / cfg_: fcron's
+    spool), said in the output.  A count of map lines not on disk.
+  * export-groups --stale [--run]: _map_not_on_disk lists them; --run
+    drops them from the map, copy in collector-map.bak.  They still
+    steered "decided before" for a directory created later.
+  * Tests: one new block; the old "filesystem is the authority" grep
+    follows.  931 / 0.
+
+## 1.14.584 -- the backup's rest after the build; systemctl starts; /tmp
+
+  * lfs-helper setup-system: _SS_BEFORE_BUILD="tools,build,dev,boot" --
+    step 3 is `restore --only` those (what 5-7 read: kernel.conf, stack
+    confs, packagemanager.conf, session, groups export, dev hubs, fstab).
+    Step 8: `restore --skip BEFORE [--make-dirs]` (after a failed 7 also
+    --skip init,yours) and `restore --missing-only --only BEFORE
+    [--make-dirs]`, then the merge.  Step names: "the build's settings",
+    "your files".
+  * blfs: _SYSTEMCTL_START_RE + _service_start(): `systemctl
+    [--x] start|restart|reload|try-restart|reload-or-restart|enable --now
+    unit` is skipped like an init.d start, with what is chained to it.
+  * lfs-helper _sweep_build_tmp <acct> (after _stop_build_leftovers in
+    run_phase_as): removes top-level entries of /tmp and /var/tmp the
+    package/config account owns (LFS_SWEEP_TMP_DIRS for tests).  The
+    xdg-p_* dirs come from a login shell's profile (`su -`), likely the
+    user's own /etc/profile restored at step 3.
+  * lfs-helper clean-tmp [--run]: the same for what is there, skipping
+    accounts with a build running; and staged scripts older than an hour
+    in /tmp/packagemanager/{install_files,stack_files} (LFS_PM_TMP).
+  * packagemanager run_pm_install: on success _drop_staged_script(path)
+    removes the copy under TMP_DIR (the package home has its own).
+    /tmp/packagemanager keeps: scripts of packages not installed (a cache:
+    generating them is slow), plans/ and last_run.json (dry run -> --run),
+    make-ca.log, migrations.log.
+  * Tests: one new block; the two setup-system order blocks follow.
+    930 / 0.
+
+## 1.14.583 -- backup_archive on the host; a configuration does not force an existing file
+
+  * lfs: session/config key backup_archive (a file, or a folder: the
+    newest lfs-backup-*.tar.gz; validated by lfs config and the session
+    prompt).  _backup_archive_src, _install_backup_archive: on every
+    chroot entry the archive is copied to $LFS/root (600 root, via .part,
+    not its mtime -- setup-system takes the newest; an identical copy is
+    left).  run --setup-system names it at the start, or says how to set
+    it; the enter hint names `lfs config backup_archive`.
+  * blfs _guard_config_overwrites (config_cmds, last): `cat > F << X` and
+    `cat << X > F` become `pkgusr_config_write F << X` -- not inside a
+    heredoc body, not `>>`, not comments.
+  * lfs-phases pkgusr_config_write: writes when it may (or the file is
+    missing); an existing file it may not write is left alone with a note
+    and the first 20 lines the page would write; returns 0.
+  * lfs-helper script_write_targets knows pkgusr_config_write (the lease
+    still lends elogind's /etc/nsswitch.conf).  NOTE: the awk program
+    there is single-quoted -- no apostrophes in its comments.
+  * Tests: one new block; 1.14.262 and 1.14.572 follow.  929 / 0.
+
+## 1.14.582 -- lfs run --setup-system
+
+  * lfs: `lfs run --setup-system` (and build-system run): every question
+    at the start -- the fresh-build check, then the passwords for root and
+    main_user= the tree has none for (_tree_has_password), asked twice,
+    hashed at once (_pw_hash: openssl passwd -6 -stdin, else crypt; plain
+    only if neither) and kept in the process -- plus a warning when
+    $LFS/root holds no lfs-backup-*.tar.gz.  At the chroot: `bash --login
+    -c 'lfs-helper setup-system --run'`, the passwords on a pipe
+    (os.pipe, pass_fds, LFS_SS_PW_FD=<n>; never argv or env), then
+    "exit N after Xh YYm ZZs" and exit with setup-system's code.
+    cmd_bs_chroot enter takes args.command / args.pw_lines, returns rc.
+  * lfs-helper setup-system: _ss_pw_from_fd reads "<user>\t<e|p>\t<s>",
+    closes the fd, sets _SS_PW_SET (nothing asked again); _set_password
+    takes a third arg (chpasswd -e for a hash).  _ss_pw_reminder: a fat
+    box for root / the main user still without a password, after health
+    at both ends of the run.
+  * Tests: one new block.  928 / 0.
+
+## 1.14.581 -- the main user is 1000; a restored hub is a repository; host processes are no builds
+
+  * lfs-helper: init-accounts makes the main user with uid _main_uid
+    (main_uid= in packagemanager.conf, default 1000) and its own group with
+    the same gid -- useradd took the highest uid + 1, inside the package
+    users' 10000 range.  A taken 1000: warned, next free.
+  * lfs-helper renumber-user [<user>] [--uid N] [--exclude DIR] [--run]:
+    groupmod (its own group only), usermod, then chown/chgrp of every file
+    with the old numbers on each local disk mount (ext*, btrfs, xfs, f2fs
+    ...), each walked alone, other mounts pruned; never $LFS (/mnt/lfs).
+    Dry: counts per disk.  Refuses while the user has processes.
+    LFS_RENUMBER_MOUNTS for tests.  health: "<main> has uid N".
+  * lfs-backup 1.3.20: restore makes refs/, refs/heads, refs/tags,
+    objects/info, objects/pack for every restored git directory (by a
+    restored or identical HEAD), owned and moded like it -- the archive
+    carries files only, and a hub with packed-refs came back without
+    refs/: "fatal: repository '...' does not exist" (reproduced).
+  * packagemanager dev --setup repairs such a hub (_git_dir_missing,
+    _git_dir_repair); lfs-phases passes over a hub without refs/ or
+    objects/ for url= (note), and says so when a clone fails; health
+    counts it as no usable hub.
+  * _builds_now: only processes whose root is ours (/proc/<pid>/root vs
+    /): in the chroot the host's n76310 (10316) read as p_popt, "building
+    now: popt".
+  * Tests: one new block; the 1.14.580 block follows (a hub needs refs/).
+    927 / 0.
+
+## 1.14.580 -- what a stack builds, counted; a clean --status; a dev hub that is not here
+
+  * PACKAGES counts what the stack builds (_stack_pkg_counts): a book
+    package when installed, or when an entry NOT yet done has it in its
+    plan -- recommended deps a done plan skipped (duktape, poetry-core ...)
+    no longer inflate totals; git and tar entries count as one package of
+    their own file (sway read 1/1).  The walk cache keeps every pulling
+    entry per package (_DEP_BY; old 3-field caches still load).  "-" for
+    a file with none.
+  * --status: "entries: x of y done -- next: <entry>" (next judged like
+    the table: done by any stack), "to build: N (...) -- the next run
+    builds them", "behind" with "a run does not update them" and the
+    command, "avoided", then the overview.  Gone: the packages line (the
+    table's total), "to build (missing)" (every unbuilt recommended dep),
+    the state file, the "read from svn" notes.
+  * lfs-phases: a dev source path that is not here is passed over -- the
+    build takes url= with a note.  lfs-helper health names dev sources
+    without their hub.  dev --setup: neither hub nor checkout -> clone the
+    checkout from the stack's url= (as the desktop user), then --hub.
+  * The user's --status paste was from the old host: its "behind" (shadow,
+    linux-pam, gst10-libav, gst10-plugins-ugly, openssh) is real there.
+  * Tests: one new block; 1.14.223 and the status-shape test follow.
+    926 / 0.
+
+## 1.14.579 -- packages per stack, the plan's progress, health; fcron, shadow-pam, the booted kernel
+
+  * packagemanager overview: a PACKAGES column (installed of all the entries
+    pull in, per stack file) from the walk --status keeps
+    (/var/cache/pkgusr/stack-walk-<key>.json: entries, avoid, book, blfs
+    version; _DEP_OWNER = the file whose entry pulled a package first);
+    setup-system primes it in the background at step 7.  The running
+    entry shows "package i of N: <nv>" (install writes PM_STACK_PLAN_FILE
+    = <stack>.plan per step).  Failures from every stack's .failed
+    (_stack_failed_any: diag's dmidecode was in system.failed), named
+    under the table.
+  * One judgement (_pkg_state): an LFS-built package against the LFS book
+    (as `info`), others _book_state; --status's table and "behind" both
+    use it (shadow was "update available" there, "current" in info).
+  * resolve_script asks blfs for unprefix_pkgusr(user): `script fetch
+    shadow` asked for "p_shadow", so shadow-pam never got the Shadow page,
+    /etc/pam.d/su was never written, app-users failed.
+  * blfs _comment_service_starts: `/etc/rc.d/init.d/<x> start|restart|
+    reload` in a configure section is skipped with what is chained to it
+    (fcron started its daemon in the chroot and ran `fcrontab -u systab` as
+    p_fcron; systab is cfg fcron-periodic's).
+  * net-wifi: the nf_tables/ip_tables check reads the config of the kernel
+    this system boots (ESP of kernel.local/kernel.conf, /boot, then
+    /proc/config.gz), not the host's modules: a built-in nf_tables read "no".
+  * lfs-phases: a local dev source that cannot be cloned says not there /
+    not readable by the account (ls -ld, chmod -R a+rX) / git's reason,
+    instead of GitHub's 401 story.
+  * lfs-helper health (and at the end of setup-system, also after a
+    failed step 7): passwords, devices, kernel + boot entry, fstab's /,
+    the stack's failures, collector map conflicts, .new files in /etc.
+  * The user's proposal (pre-create collector dirs, add each package to
+    every collector group, revert on failure) answered in the reply: not
+    taken -- it would give every package write access everywhere shared.
+  * Tests: one new block; 1.14.466/576 follow.  925 / 0.
+
+## 1.14.578 -- a build that has not finished is not installed; what is being built now
+
+  * lfs-helper cmd_pm_install writes <home>/.pkgusr-building (the
+    name_version, the start) after staging install_last; _record_installed
+    removes it when every phase succeeded.  The marker seeding (1.14.273/
+    .433) skips while it is there: a failed attempt's manifest is no
+    earlier install.
+  * packagemanager: User.state is "not installed" while a first build has
+    not finished (no .pkgusr-installed); _install_finished is False while
+    one began; _book_state says "building now" (the account has
+    processes, _builds_now) or "unfinished", INSTALLED being what finished.
+    "llvm 22.1.8 current" while it compiled -- /etc/clang/*.cfg, written
+    before the build, read as installed.
+  * _builds_now(): package accounts with processes, the oldest start;
+    `stack --overview` lists them ("building now: llvm (since 21:05)"),
+    stack run or not, so setup-system's plan shows them too.
+  * Why the overview showed 0 done and no run while llvm built is not
+    known (no stack run had written .current); the building-now line
+    covers it whatever started the build.
+  * Tests: one new block.  924 / 0.
+
+## 1.14.577 -- failed entries name a log and why; app entries wait for PAM; one run at a time
+
+  * packagemanager: cfg/check/app entries run with `run-script --log
+    logs/stacks/<stack>/<kind>-<target>.log` (the last run of each);
+    _stack_failed_note names it ("log: ..."), a git/tar entry names its
+    package's log/.  `errors` prints up to three reason lines from each
+    log (_log_reason: !!, error, not found, failed ...; newest file of a
+    log directory).
+  * One stack run at a time: _stack_runs_alive() reads every
+    progress/stacks/*.current with a live pid; a run refuses while one
+    goes on.
+  * app-users.sh: with APP_USERS_ONLY (an `app` entry) a missing
+    /etc/pam.d/su is a note -- shadow-pam (base.stack) writes it later and
+    cfg app-users still fails on it.  All of sway.stack's app entries had
+    failed on it in a fresh build.
+  * check net-wifi moved from network.stack to services.stack, after
+    cfg bootscripts (it failed on "no wpa service" every fresh build).
+  * lfs-helper _setid_apply / cmd_setid: mode "-" keeps the file's mode
+    (fcrondyn, fcronsighup: "still reads '755 root:p_fcron', not '-
+    root:p_fcron'").
+  * Open, waiting for the next run's logs: why shadow-pam, fcron and
+    mpv-extended failed (12-12 run; the user restarts from the
+    chroot_done snapshot).
+  * Tests: one new block; the 1.14.153 wifi test follows.  923 / 0.
+
+## 1.14.576 -- an overview per stack; the desktop before webkitgtk; two browser accounts
+
+  * packagemanager `stack <name> --overview`: per stack file (entries carry
+    `_file` from the parser) done / failed / left, a total, and the entry a
+    live run is on -- `<stack>.current` (key, pid, time), written at each
+    loop top and removed at the end; a dead pid is no run.  --status prints
+    the same table after "next".  _stack_done_any() shared.
+  * lfs-helper setup-system: `setup-system.running` (step, pid, since) at
+    each _ss_head; the plan marks "running now", shows step 7 per stack,
+    says a run is going on; a second --run is refused.  The table again
+    after step 7.
+  * sway.stack order: wayland; the compositor, its tools, foot, fonts;
+    then media (webkitgtk, mpv, mpv-extended), audio, wf-recorder (after
+    pipewire, 1.14.208's rule), sdl3, your programs, the accounts.  The
+    1.14.223 test now wants media AFTER the compositor.
+  * needs=: a need that failed earlier in the run but is installed now no
+    longer skips the entry (mpv-extended "needs mpv" with mpv there).
+  * sway.stack: u_browser runs browser-mini and google; u_browser-big
+    (new) runs browser-big and duckduckgo with the camera.  Its logins
+    start fresh -- the old profile stays in u_browser's home.
+  * Tests: one new block; three older ones follow.  922 PASS, 0 FAIL.
+
+## 1.14.575 -- setup-system asks first, then runs unattended; ESP_CHROOT; the webcam
+
+  * setup-system asks the passwords before step 1 (_ss_read_password,
+    from /dev/tty, twice) and keeps them unexported until step 2, where
+    cmd_init_accounts sets them with chpasswd (_set_password, _SS_PW_SET);
+    an empty answer is named for later.  Steps 4 and 8 run
+    `lfs-backup merge --auto`; `--ask` brings back one by one.
+  * lfs-backup 1.3.19 `merge --auto`: every .new taken, /etc/fstab as m
+    (fstab_merge), the account databases (ALWAYS_NEW) stay .new, listed.
+  * lfs-kernel: ESP_CHROOT (kernel.conf, default auto = basename of
+    kernel.conf's ESP + -dev) instead of the name question; the question
+    stays for ESP_CHROOT=ask or an unusable name.  _esp_dir_whose: empty /
+    ours / gone (entry's root on no disk: replaced) / host (root= of
+    /proc/cmdline, or _ESP_HOSTDIR: never) / other (only with
+    ESP_CHROOT_REPLACE=yes or --replace-esp).  A gone or allowed kernel
+    in kernel.local's own directory is replaced in place.
+  * sway.stack: browser-big share=display,audio,camera (u_browser joins
+    video; the account's access is the union of its lines).
+  * gitsync (the user's script) parses backup.conf itself and still
+    rejects `~` alone in [app] (lfs-backup takes it as the whole home since
+    1.3.15): a message for the gitsync chat, nothing changed here.
+  * Tests: one new block; setup-system's order test and the 1.14.468/472
+    ESP tests follow.  921 PASS, 0 FAIL.
+
+## 1.14.574 -- a check wrote over /dev/null; created dirs read the file; mpv-extended
+
+  * THE CAUSE of both broken /dev/null (the 43-byte file of 1.14.571 and
+    the empty one that failed 124 entries of one stack run): gdk-pixbuf's
+    expect= ran `gdk-pixbuf-pixdata x.png /dev/null` as root.  It saves
+    through g_file_set_contents -- a new file renamed over the target -- so
+    /dev/null became a regular file, the host's too (the tree's /dev is a
+    bind mount).  It was not an rm -rf; 1.14.571's message said so wrongly.
+    The check now writes into a mktemp -d directory.
+  * packagemanager: _run_probe runs every expect=/when= (the only
+    `bash -c` left); _dev_guard looks at null/zero/random/urandom after it
+    and after each stack entry (loop top for the previous one, and after
+    the last), puts a wrong node back with mknod and names what ran.  A
+    check that did it fails without the rebuild-once; an entry that did it
+    is unmarked done and noted failed (_stack_blame_dev).  _DEV_DIR is the
+    test hook.
+  * lfs-helper _check_dev_nodes and lfs _refuse_broken_dev put the nodes
+    back as root; only a node that cannot be put back stops.
+  * lfs-helper share_new_dir_with_tree_owner (a directory the build
+    CREATES) reads the import file and the map through _collector_decided
+    before asking -- /usr/share/icons/handhelds and /etc/fonts/conf.avail
+    were asked about though the export named them -- and records its
+    answers (_record_collector_dir); export-groups had missed them.
+  * lfs-phases: inside prepare_pkg, mkdir of a directory that is already
+    there is a no-op with a note (Xorg Fonts' retry: "mkdir: cannot create
+    directory 'font': File exists").
+  * mpv-extended replaces umpv: git entry in media.stack (needs=mpv);
+    access kind `player` (umpv accepted), group <prefix>share-player
+    (groupmod -n from share-umpv, _rename_share_umpv); app-users.sh writes
+    MPVX_USER/MPVX_SHARE=group/MPVX_GROUP into the login profile, removes
+    its umpv-shared.lua, and hints `exec mpv-extended -b`.  The video sites
+    use --player /usr/bin/mpv-extended; [mpv] install_after (umpv) and the
+    u_mpv umpv launcher are gone.  Dev source: `packagemanager dev
+    mpv-extended --hub ~/Git/mpv-extended --run`.
+  * Tests: the 571 block tests the repair (root) and the stop (nobody);
+    one new block; the umpv tests follow the rename.  920 PASS, 0 FAIL.
+
+## 1.14.573 -- what m writes; a countdown on time left; X.Org's second home
+
+  * lfs-backup 1.3.18 merge, /etc/fstab: the screen shows the diff of what
+    m writes and the backup's / and swap lines it leaves out; m writes it
+    (no second y/N); d shows the raw live/backup diff.
+  * syswatch: seconds_left (energy now / EMA of the draw, alpha 0.3);
+    the countdown starts at CRITICAL_RESERVE (45) + CRITICAL_GRACE (60)
+    seconds left or at CRITICAL %; it lasts the time left minus the
+    reserve, min(10, GRACE) to GRACE; at most the reserve + 5 s left, or
+    0 %: "now" at once.  Said every 5 s (the loop wakes every 5 s and at
+    the deadline while counting down).  State keeps deadline= (an old
+    pending= is read as its start + 60).
+  * lfs-phases _pp_mirrors_for: www.x.org/pub -> xorg.freedesktop.org
+    archive/ and releases/ (and the other way round for releases/).
+
+## 1.14.572 -- power: a root the kernel finds, hibernation, one place
+
+  * lfs-kernel: _kdev_spec (UUID=/LABEL=//dev -> PARTUUID= via blkid),
+    _root_options uses it; _resume_options (CONFIG_HIBERNATION=y in the
+    kernel's config + a swap line in fstab: resume=PARTUUID=, and for a
+    file resume_offset= from btrfs map-swapfile -r, else
+    /etc/pkgusr/swap-resume ($LFS_SWAP_RESUME), else filefrag on non-btrfs);
+    _boot_options; _write_refind_linux_conf updates an existing entry's
+    root/rootfstype/rootflags/resume/resume_offset in every line, keeps the
+    rest and ro/rw, .bak; _esp_dir_is_ours accepts any spelling of this
+    root.  Row `hibernate` (HIBERNATION=y).  `lfs-kernel boot-entry
+    [--run]` (newest $ESP/config-* decides resume=).
+  * lfs: _ensure_swapfile records file= and resume_offset= in the tree's
+    /etc/pkgusr/swap-resume; the rEFInd stanzas say root=PARTUUID=.  The
+    chroot banner names `lfs-helper setup-system --run` (build-all is its
+    step 1) and reminds of a missing backup archive in $LFS/root.
+  * syswatch: CRITICAL_ACTION default hibernate (conf and DEFAULTS);
+    action() says what will happen (poweroff where hibernation cannot come
+    back) -- the warning and "called off" use it.
+  * mytools `zzz` (suspend | hibernate | status), for the power group.
+  * lid.sh: /etc/elogind/logind.conf.d/50-lfs-pkgusr.conf -- elogind ignores
+    the lid and the power/suspend/hibernate/reboot keys; cfg lid's expect=
+    checks it.  README: "### Power"; BUILD.md: the hibernation steps.
+
+## 1.14.571 -- builds refuse a broken /dev
+
+  * lfs _dev_nodes_broken/_refuse_broken_dev (null 1,3 zero 1,5 random
+    1,8 urandom 1,9): crosschain --run and chroot enter stop with the
+    mknod lines and "a reboot puts /dev back".  lfs-helper
+    _check_dev_nodes [<dir>] at the start of cmd_build (every build and
+    pm-install), exit 2.
+
+## 1.14.570 -- a number is a job count; the build scratch is nobody's
+
+  * lfs _norm_makeflags: "23"/"j23" -> "-j23", else as written;
+    _cfg_makeflags is the one reader (env prefix, chroot, build env,
+    ~lfs/.bashrc); the session question and `lfs config makeflags` store
+    the normalized value.
+  * _snapshot_cmd/_snapshot_dirs_cmd skip $LFS/build; a manifest that
+    recorded paths under it sheds them on the next run of the step.
+
+## 1.14.569 -- collector decisions: one spelling, the parent decides, a check
+
+  * lfs-helper _canon_dirs: realpath -m inside SNAP_ROOT, one call for a
+    whole list (text tidy as the fallback).  _collector_decided <dir>
+    <file>: the import file or the map, both sides canonical, the nearest
+    decided directory at or above <dir> answers.  choose_collector_group
+    asks it for both files; recorded decisions are written canonical.
+  * _check_collector_file, run by `import-groups` without --run (exit 1 on
+    errors; also needs no root now): malformed lines, group without the
+    prefix, one dir under two groups, a dir whose group differs from a
+    decided dir above it; warnings for // and /./ and duplicates (also
+    through links); a note listing groups with no group line.  --run
+    refuses a file with errors.
+
+## 1.14.568 -- a build never outlives its run
+
+  * lfs-helper _build_leftovers/_stop_build_leftovers: a build account's
+    (PKGUSR_PREFIX/CFGUSR_PREFIX, or one named) process with no terminal
+    (tty_nr 0), not a zombie, whose /proc/PID/root is our / -- TERM, then
+    KILL after 3 s.  run_phase_as: swept (all build accounts) before every
+    phase; the su pipeline traps INT/TERM/HUP, sweeps the owner after the
+    build (interrupted or not), and re-raises the signal.
+  * packagemanager and lfs: the same sweep in Python on KeyboardInterrupt
+    (subprocess.run kills its child 0.25 s after Ctrl+C, before the bash
+    side can clean up).  lfs sweeps every non-root, terminal-less process
+    rooted in the tree (never when the tree is /), and the host's lfs user;
+    run_as_lfs sweeps the lfs user before and after each cross step.
+
+## 1.14.567 -- a stack's failures outlast Ctrl+C
+
+  * packagemanager: <stack>.failed beside <stack>.done in
+    /usr/src/lfs-pkgusr/progress/stacks -- one line per entry that failed
+    and has not succeeded since (key, kind, target, time, where: the
+    failing packages' log dirs from the install run, or the --only command
+    for cfg/check/app).  _stack_fail writes it (with or without -k);
+    _stack_mark_done clears the entry.  _STACK_CUR holds the entry the loop
+    is on; the top-level KeyboardInterrupt calls _stack_interrupted (what
+    failed so far, that a re-run carries on).  `packagemanager errors`
+    lists every stack's outstanding failures before the last install run.
+
+## 1.14.566 -- a cut-off download is not the tarball
+
+  * lfs-phases _pp_fetch: downloads to <name>.part (-c resumes it) and
+    renames once wget says it is whole -- an interrupted run had left half
+    of elogind-257.16.tar.gz under its real name, staged next run with no
+    fetch, then "md5sum check failed".  A server that will not resume
+    (wget refuses to truncate) starts that file over.  _pp_is_html takes
+    the name to judge by.
+  * _pp_check_md5: a mismatching file this run did not fetch from the first
+    byte (_PP_FRESH) is fetched once more, whole; a wrong store copy is
+    replaced when writable.  A mismatch on a fresh download says the
+    source itself differs (a GitHub archive generated anew).
+  * lfs, blfs, packagemanager and lfs-kernel already used .part.
+
+## 1.14.565 -- job counts follow the machine
+
+  * kernel.conf ships no JOBS (it shipped -j14: the old laptop's 16 threads
+    less two).  lfs-kernel's _kernel_jobs: a JOBS you set (kernel.conf,
+    kernel.local, environment), else build.env's MAKEFLAGS, else the
+    MAKEFLAGS it runs with, else nproc; the tree row names the source and
+    the machine's count when they differ.
+  * merge-conf <shipped> <yours> [<last-shipped>]: a value of yours still
+    exactly as last shipped is our default and follows the new file.
+    make install and the chroot refresh keep .shipped/kernel.conf.  No
+    record before 1.14.565, so an existing JOBS=-j14 stays until removed.
+  * machine.conf [webkitgtk] `jobs = ram/4G` (was 8): packagemanager
+    _jobs_from -- MemTotal / size, at most nproc, at least 1.
+  * the session's makeflags default is "-j$(nproc)", not the number of the
+    machine it was asked on.
+
+## 1.14.564 -- the init that boots decides; pip's records; man hyphens
+
+  * packagemanager: _system_is_systemd(root) -- systemd when /usr/sbin/init
+    (or /sbin/init) resolves to systemd, else /run/systemd/system exists.
+    One place for the three checks that guessed from systemctl or
+    /usr/lib/systemd/system (BLFS fills that with unit files on a SysV
+    system too).  The book-mismatch question is not asked when the config
+    cannot be written (as a user); it says to answer it once as root.
+  * info: pip's accounts read as installed (the dist-info they own, by
+    uid: `<dist>-<version>`, pip); p_pkgusr is the tools' owner
+    (`lfs-pkgusr-<version>`, tools).  install_mytools records
+    `mytools-1`, not a literal "$name-1".
+  * Makefile: MANESC -- every "-" in a generated page is "\-" (tool pages
+    and guides).  groff printed a bare "-" as U+2010, so a name or option
+    copied from a page did not work.
 
 ## 1.14.563 -- snapshot restore, tagged messages, the guides as pages
 

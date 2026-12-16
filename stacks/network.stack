@@ -1,6 +1,6 @@
 # network.stack -- wired and wireless networking, for a SysV system.
-# stack-version: 1.14.563
-# AI-modified: Claude Opus 5.5 (1.14.490)
+# stack-version: 1.14.591
+# AI-modified: Claude Opus 5.5 (1.14.577)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -132,7 +132,8 @@ git    wireguard-tools url=https://git.zx2c4.com/wireguard-tools ref=latest \
        install="make -C src PREFIX=/usr WITH_BASHCOMPLETION=yes WITH_WGQUICK=yes WITH_SYSTEMDUNITS=no install" \
        expect="command -v wg-quick >/dev/null"
 
-check  net-wifi                 # what is still missing to bring a link up
+# check net-wifi is in services.stack, after the boot scripts it looks
+# for (1.14.577: here it failed on "no wpa service" in every fresh build).
 
 # ---------------------------------------------------------------------------
 # iptables-nft

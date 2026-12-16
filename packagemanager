@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.563)
+# AI-modified: Claude Opus 5.5 (1.14.591)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -189,7 +189,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.563"
+TOOL_VERSION = "1.14.591"
 
 
 def _build_id():
@@ -409,6 +409,75 @@ def pkgusr_kind(name):
     if cpfx and n.startswith(cpfx):
         return "cfg"
     return "pkg"
+
+
+# A BUILD THAT OUTLIVES ITS RUN (1.14.568).  `su -c` gives the build a
+# session of its own with no terminal; Ctrl+C killed su's shell and the
+# tools, while make, ninja and the compilers went on -- and the next run
+# built beside them (LibreOffice's cui.ilst began with 120 NUL bytes; llvm's
+# files became p_rust's).  On Ctrl+C every process of a build account that
+# has no terminal and lives in `root` is stopped.  lfs-helper does the same
+# before and after every build; this covers the quarter second in which
+# subprocess.run kills its child on Ctrl+C, before that child can clean up.
+def _build_leftovers(root="/", uids=None, any_user=False):
+    """pids: no terminal, in `root`, of a uid in `uids` (any non-root uid
+    with any_user)."""
+    try:
+        want = os.stat(root)
+    except OSError:
+        return []
+    out = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) == os.getpid():
+            continue
+        p = "/proc/" + d
+        try:
+            uid = os.stat(p).st_uid
+            if uid == 0 or not (any_user or (uids and uid in uids)):
+                continue
+            st = open(p + "/stat").read()
+            fields = st[st.rindex(")") + 2:].split()
+            if fields[0] == "Z" or fields[4] != "0":   # dead; a person's shell
+                continue
+            r = os.stat(p + "/root")
+            if (r.st_dev, r.st_ino) != (want.st_dev, want.st_ino):
+                continue
+            out.append(int(d))
+        except (OSError, ValueError, IndexError):
+            continue
+    return out
+
+
+def _stop_build_leftovers(root="/", uids=None, any_user=False, say=None):
+    import signal as _sg
+    pids = _build_leftovers(root, uids, any_user)
+    if not pids:
+        return 0
+    if say:
+        say("%d build process(es) still running in %s -- stopping them"
+            % (len(pids), root))
+    for sig in (_sg.SIGTERM, _sg.SIGKILL):
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        for _ in range(6):
+            pids = _build_leftovers(root, uids, any_user)
+            if not pids:
+                return 0
+            time.sleep(0.5)
+    return len(pids)
+
+
+def _build_account_uids():
+    """uids of the package and config-step accounts."""
+    import pwd as _pwd
+    pfx = [x for x in (pkgusr_prefix(), cfguser_prefix()) if x]
+    if not pfx:
+        return set()
+    return {e.pw_uid for e in _pwd.getpwall()
+            if e.pw_uid != 0 and any(e.pw_name.startswith(x) for x in pfx)}
 
 
 def pkgusr_name(name):
@@ -1447,6 +1516,61 @@ def _version_order(installed, book):
     return -1 if na < nb else 1
 
 
+# A PIP MODULE'S RECORD IS PIP'S (1.14.564).  bootstrap installs the book
+# parsers each as its own package user, with pip (pip_install_module): pip
+# writes <dist>-<version>.dist-info, owned by the account, and nothing that
+# this tool reads -- so `info` said "not installed" of requests, idna,
+# certifi, ... on a system whose blfs reads its books with them.
+_PIP_DISTS = {}
+
+
+def _pip_dist_of(account):
+    """(dist, version) of the dist-info the account owns, or None."""
+    if not _PIP_DISTS:
+        import sysconfig
+        _PIP_DISTS[None] = []
+        for key in ("purelib", "platlib"):
+            d = sysconfig.get_paths().get(key)
+            try:
+                entries = os.listdir(d) if d else []
+            except OSError:
+                continue
+            for e in entries:
+                m = re.match(r"^(.+)-([^-]+)\.dist-info$", e)
+                if not m:
+                    continue
+                try:
+                    uid = os.stat(os.path.join(d, e)).st_uid
+                except OSError:
+                    continue
+                _PIP_DISTS.setdefault(uid, []).append((m.group(1), m.group(2)))
+    if pwd is None:
+        return None
+    try:
+        uid = pwd.getpwnam(account).pw_uid
+    except KeyError:
+        return None
+    lst = _PIP_DISTS.get(uid)
+    return lst[0] if lst else None
+
+
+# THE TOOLS' OWNER IS NOT A PACKAGE WITHOUT AN INSTALL (1.14.564).
+# p_pkgusr owns lfs, lfs-helper and the rest inside a built tree; `info`
+# listed it "not installed".
+PKGUSR_TOOLS_ACCOUNT = "pkgusr"
+
+
+def _tools_version():
+    try:
+        for line in open("/usr/bin/lfs-helper", encoding="utf-8", errors="replace"):
+            m = re.match(r'^LFS_HELPER_VERSION="([^"]+)"', line)
+            if m:
+                return m.group(1)
+    except OSError:
+        pass
+    return "?"
+
+
 def read_install_last(home):
     """Parsed vars from /usr/src/<name>/install_last (or install_<name>).
 
@@ -1491,6 +1615,13 @@ def read_install_last(home):
         except OSError:
             return {}
         return _parse_bash_vars(text, _LAST_SCALARS, _LAST_ARRAYS)
+    # ...and the two records that are not ours: pip's, and the tools'
+    account = os.path.basename(home.rstrip("/"))
+    if account == pkgusr_name(PKGUSR_TOOLS_ACCOUNT):
+        return {"name_version": "lfs-pkgusr-%s" % _tools_version(), "_source": "tools"}
+    pd = _pip_dist_of(account)
+    if pd:
+        return {"name_version": "%s-%s" % pd, "_source": "pip"}
     return {}
 
 
@@ -1525,6 +1656,13 @@ class User:
         if not self.home and not self.has_user:
             return "not installed"
         if self.home and self.has_user:
+            # A FIRST BUILD THAT HAS NOT FINISHED IS NO INSTALL (1.14.578):
+            # lfs-helper keeps .pkgusr-building from the start of a build to
+            # its last phase; without a finished one before it, nothing of
+            # this package is installed -- whatever it got to on disk.
+            if _build_started(self.home) and not os.path.isfile(
+                    os.path.join(self.home, ".pkgusr-installed")):
+                return "not installed"
             # install_last says a version was installed -- but if the manifest
             # beside it is mostly gone, the files are not there and the claim
             # is stale.  The manifest wins when there is one.
@@ -2457,7 +2595,11 @@ def resolve_script(user, name_version, script_dir, assume_yes=False,
             _check_script_prereqs(user, cached)
             return cached
 
-    rc, out, err = run_blfs(["script", user, "-o", script_dir])
+    # THE BOOK'S NAME, NOT THE ACCOUNT'S (1.14.579).  `script fetch shadow`
+    # comes here with p_shadow -- "could not find anchor 'p_shadow' in the
+    # book" -- so shadow-pam never got the Shadow page's script, never
+    # wrote /etc/pam.d/su, and app-users failed on it every run.
+    rc, out, err = run_blfs(["script", unprefix_pkgusr(user), "-o", script_dir])
     m = re.search(r"^Created (.+)$", out, re.M)
     if rc != 0 or not m:
         printError(f"{name_version}: blfs script failed -- {(err or out).strip()}")
@@ -2541,6 +2683,34 @@ def _read_conf_section(path, anchor):
         if sect.lower() == anchor.lower():
             return dict(cp[sect])
     return {}
+
+
+# JOBS FROM THE MACHINE (1.14.565).  `jobs = 8` for webkitgtk was the book's
+# "N = RAM / 4 GiB" worked out on a 32 GiB laptop and written down as a
+# number -- on 86 GiB and 24 threads it still built on 8.  `jobs = ram/4G`
+# says the rule instead: RAM (MemTotal) divided by the size, at most every
+# core, at least 1.  A plain number stays a plain number.
+def _jobs_from(value, meminfo="/proc/meminfo"):
+    """machine.conf `jobs` -> (count as text, how it was worked out)."""
+    v = str(value).strip()
+    m = re.match(r"(?i)^ram\s*/\s*([0-9]+(?:\.[0-9]+)?)\s*([gm])i?b?$", v)
+    if not m:
+        return v.lstrip("-j"), ""
+    per = float(m.group(1)) * (1024 ** 2 if m.group(2).lower() == "g" else 1024)
+    kb = 0
+    try:
+        with open(meminfo) as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    kb = int(line.split()[1])
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+    cpus = os.cpu_count() or 1
+    if not kb:
+        return str(cpus), "%s: RAM unknown, every core" % v
+    n = max(1, min(cpus, int(kb // per)))
+    return str(n), "%s: %d GiB, %d cores" % (v, round(kb / 1024 ** 2), cpus)
 
 
 def _opt_sections(anchor, keys, first_only=False):
@@ -3261,8 +3431,10 @@ def _apply_machine_opts_inner(anchor, script_path):
     # to follow the book's advice short of editing the script by hand, and
     # the failure it prevents arrives hours in, as a killed compiler.
     _jobs = opts.pop("jobs", None)
+    _jwhy = ""
     if _jobs:
-        _n = str(_jobs).lstrip("-j")
+        _n, _jwhy = _jobs_from(_jobs)
+    if _jobs and _n:
         # NINJA IS NOT THE ONLY ONE THAT IGNORES THE ENVIRONMENT.
         #
         # rust's own page says it: the build "can be mostly limited to a
@@ -3291,7 +3463,7 @@ def _apply_machine_opts_inner(anchor, script_path):
             _nb = re.sub(_pat, _rep, body)
             if _nb != body:
                 body = _nb
-                _changed.append(_what % _n)
+                _changed.append(_what % _n + (" (%s)" % _jwhy if _jwhy else ""))
         if _changed:
             with open(script_path, "w") as f:
                 f.write(body)
@@ -3760,6 +3932,10 @@ def assess(u, expected=None, run_cmd=True):
         return "broken", (("no account for the directory %s" % u.home)
                           if u.home else "has a user but no home dir")
     m = u.meta
+    if m.get("_source") == "pip":
+        return "installed", "pip's record: %s.dist-info" % m.get("name_version")
+    if m.get("_source") == "tools":
+        return "installed", "owns the lfs-pkgusr tools"
     if not (m.get("name_version") or u._manifest_has_real_paths()):
         return "not installed", "user + home exist, but nothing installed yet"
 
@@ -4979,7 +5155,23 @@ def run_pm_install(name, path, env, auto_fix=True, max_rounds=4):
                      f"something else is wrong")
     if result.returncode == 0:
         warn_if_nothing_installed(name)
+        _drop_staged_script(path)
     return result
+
+
+def _drop_staged_script(path):
+    """An installed package's script copy in /tmp/packagemanager goes
+    (1.14.584): the install put its copy in the package's home, and that
+    one is used from now on.  "is there any reason we leak all the install
+    files into the /tmp/packagemanager dir?"  A failed one stays -- the
+    error names it."""
+    try:
+        rp = os.path.realpath(path)
+        if TMP_DIR and rp.startswith(os.path.realpath(TMP_DIR) + os.sep) \
+                and os.path.isfile(rp):
+            os.unlink(rp)
+    except OSError:
+        pass
 
 
 def warn_if_nothing_installed(name):
@@ -5483,6 +5675,88 @@ def _explain_not_in_book(target):
         printInfo(f"  Nothing similar found either.  Try: blfs search {target}")
 
 
+def _build_started(home):
+    """The version a build began and has not finished (lfs-helper's
+    .pkgusr-building, 1.14.578), or None."""
+    try:
+        with open(os.path.join(home or "", ".pkgusr-building"),
+                  encoding="utf-8", errors="replace") as f:
+            return (f.readline().strip() or "?")
+    except OSError:
+        return None
+
+
+_BUILDS_NOW = None
+
+
+def _builds_now():
+    """{package: since} of the package accounts with processes now -- what is
+    being built, whoever started it (1.14.578).  "my setup-system is
+    currently installing llvm, but i dont realy know where we are at": a
+    build outside a stack run showed nowhere."""
+    global _BUILDS_NOW
+    if _BUILDS_NOW is not None:
+        return _BUILDS_NOW
+    pre = pkgusr_prefix()
+    out = {}
+    if pwd is None:
+        _BUILDS_NOW = out
+        return out
+    try:
+        btime = next(int(l.split()[1]) for l in open("/proc/stat")
+                     if l.startswith("btime "))
+        hz = os.sysconf("SC_CLK_TCK")
+    except (OSError, StopIteration, ValueError):
+        btime, hz = None, 100
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        pids = []
+    # THIS SYSTEM'S PROCESSES ONLY (1.14.581).  In the chroot /proc shows the
+    # host's too, numbered by the host: its n76310 (10316) read as p_popt
+    # here -- "building now: popt" with nothing running.
+    try:
+        _r = os.stat("/")
+        myroot = (_r.st_dev, _r.st_ino)
+    except OSError:
+        myroot = None
+    for pid in pids:
+        try:
+            uid = os.stat("/proc/" + pid).st_uid
+            if uid == 0:
+                continue
+            name = pwd.getpwuid(uid).pw_name
+            if not pre or not name.startswith(pre):
+                continue
+            if myroot is not None:
+                try:
+                    _r = os.stat("/proc/%s/root" % pid)
+                    if (_r.st_dev, _r.st_ino) != myroot:
+                        continue
+                except PermissionError:
+                    pass        # not root: cannot tell, count it
+            f = open("/proc/%s/stat" % pid).read().rsplit(")", 1)[1].split()
+            if f[0] == "Z":
+                continue
+            since = (btime + int(f[19]) / hz) if btime else 0
+        except (OSError, KeyError, ValueError, IndexError):
+            continue
+        k = name[len(pre):]
+        if k not in out or since < out[k]:
+            out[k] = since
+    _BUILDS_NOW = out
+    return out
+
+
+def _build_label(u):
+    """"building now" / "unfinished" for a package whose last build began
+    and did not finish, else ""."""
+    if not _build_started(getattr(u, "home", "")):
+        return ""
+    return ("building now" if unprefix_pkgusr(u.name or "") in _builds_now()
+            else "unfinished")
+
+
 def _install_finished(u):
     """Positive evidence that an install FINISHED -- not that one started.
 
@@ -5497,6 +5771,10 @@ def _install_finished(u):
     SUCCESSFUL install, is evidence.  A script that was copied in before
     the build is not.
     """
+    # one that began after the last finished install has not finished
+    # (1.14.578) -- whatever its manifest lists
+    if _build_started(getattr(u, "home", "")):
+        return False
     if getattr(u, "pkg_list", None):
         return True
     home = getattr(u, "home", "") or ""
@@ -6503,6 +6781,14 @@ def cmd_install(args, _replanned=False):
     for i, (anchor, nv, reason, path) in enumerate(steps, 1):
         set_status(f"[{i}/{total}] installing {nv}"
                    + (f"  ({errors} error(s))" if errors else ""))
+        # a stack run reads this for its overview (1.14.579): which package
+        # of this entry's plan is being built
+        if os.environ.get("PM_STACK_PLAN_FILE"):
+            try:
+                with open(os.environ["PM_STACK_PLAN_FILE"], "w") as _pf:
+                    _pf.write("%d\t%d\t%s\n" % (i, total, nv))
+            except OSError:
+                pass
         printHeader(f"({i}/{total}) Installing {nv}  ({reason})")
         cleaning = getattr(args, "clean", False)
         old_paths = _pkglist_paths(anchor) if cleaning else None
@@ -7497,6 +7783,29 @@ def _is_repo(p):
         os.path.join(p, "HEAD"))
 
 
+_GIT_EMPTY_DIRS = ("refs", "refs/heads", "refs/tags", "objects", "objects/info",
+                   "objects/pack")
+
+
+def _git_dir_missing(p):
+    """The empty directories git needs that a bare repository `p` lacks
+    (1.14.581): lfs-backup carried files, so a hub whose refs live in
+    packed-refs came back without refs/ -- "repository ... does not exist"."""
+    if not os.path.isfile(os.path.join(p, "HEAD")):
+        return []
+    return [d for d in _GIT_EMPTY_DIRS if not os.path.isdir(os.path.join(p, d))]
+
+
+def _git_dir_repair(p):
+    """Make what _git_dir_missing names, owned and moded like `p`."""
+    st = os.stat(p)
+    for d in _git_dir_missing(p):
+        q = os.path.join(p, d)
+        os.mkdir(q)
+        os.chown(q, st.st_uid, st.st_gid)
+        os.chmod(q, stat.S_IMODE(st.st_mode))
+
+
 def _dev_ungrant(acct, path):
     """Take back what _dev_grant gave for `path` (this account's entries only;
     ACLs another dev account holds on a shared parent stay)."""
@@ -7605,22 +7914,44 @@ def _dev_setup_all(args):
                        " packagemanager dev %s --hub %s --run" % (src, hubdir, name, co))
             rc = 1
             continue
+        gap = _git_dir_missing(src)
+        if gap:
+            if not args.run:
+                printInfo("  would make %s in %s (a restore carries files, not empty"
+                          " directories)" % (", ".join(gap), src))
+            else:
+                _git_dir_repair(src)
+                printInfo("  made %s in %s" % (", ".join(gap), src))
         hub_ok, co_ok = _is_repo(src), os.path.isdir(os.path.join(co, ".git"))
+        url = ""
         if not hub_ok and not co_ok:
-            printError("  neither the hub %s nor the checkout %s is here" % (src, co))
-            rc = 1
-            continue
+            # NEITHER HERE, THE STACK'S url= IS (1.14.580): the new system got
+            # dev-sources.conf from the backup, not the hub or the checkout.
+            # The checkout comes from the published project; what was never
+            # pushed there is on the old system only.
+            url = (_stack_git_entry(name) or {}).get("opts", {}).get("url", "")
+            if not url or not main_user():
+                printError("  neither the hub %s nor the checkout %s is here" % (src, co))
+                rc = 1
+                continue
+            src = url
         if not co_ok:
-            owner = pwd.getpwuid(os.stat(src).st_uid).pw_name
+            owner = main_user() if url else pwd.getpwuid(os.stat(src).st_uid).pw_name
             if owner == "root" and main_user():
                 owner = main_user()
             if not args.run:
-                printInfo("  would clone %s to %s (as %s, remote `local`), then as --hub"
-                          % (src, co, owner))
+                printInfo("  would clone %s to %s (as %s%s), then as --hub%s"
+                          % (src, co, owner, "" if url else ", remote `local`",
+                             "" if not url else
+                             "\n    (neither the hub nor the checkout is here: from the"
+                             " stack's url=;\n     commits never pushed there are on the"
+                             " old system only)"))
                 continue
+            # from url=: the published project stays `origin`, --hub adds `local`
             r = subprocess.run(["su", "-s", "/bin/sh", owner, "-c",
-                                "mkdir -p %s && git clone -q -o local %s %s"
-                                % (shlex.quote(os.path.dirname(co)), shlex.quote(src),
+                                "mkdir -p %s && git clone -q %s %s %s"
+                                % (shlex.quote(os.path.dirname(co)),
+                                   "" if url else "-o local", shlex.quote(src),
                                    shlex.quote(co))],
                                capture_output=True, text=True, cwd="/")
             if r.returncode != 0:
@@ -9370,7 +9701,7 @@ def _systemctl_users(steps):
     package's service was NOT enabled, and only the person can decide whether
     that matters for this package.  So: name them, once, rather than leaving
     the notices to scroll past mid-build."""
-    if os.path.isdir("/usr/lib/systemd/system") or shutil.which("systemctl"):
+    if _system_is_systemd():
         return []                       # this system HAS systemd: nothing to say
     out = []
     for _anchor, name, _iv, _bv, path in steps:
@@ -10604,8 +10935,7 @@ def _expect_rebuild_once(stack_path, entry, target, expect):
     printInfo("  rebuilding it once -- every entry before it is installed now:")
     printInfo("      %s" % " ".join(_rebuild_cmd(target)))
     subprocess.run(_rebuild_cmd(target))
-    erc = subprocess.run(["/bin/bash", "-c", expect], stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL).returncode
+    erc = _run_probe(expect, "book %s" % target).returncode   # only book entries come here
     if erc == 0:
         printSuccess("  %s rebuilt: the check passes now" % target)
         return 0
@@ -10690,9 +11020,8 @@ def cmd_probe(args):
             if args.package and e["target"] not in args.package:
                 continue
             n += 1
-            r = subprocess.run(["/bin/bash", "-c", probe],
-                               stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT)
+            r = _run_probe(probe, "%s %s" % (e["kind"], e["target"]),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             stack_name = os.path.basename(path).replace(".stack", "")
             if r.returncode == 0:
                 ok += 1
@@ -11073,10 +11402,25 @@ def cmd_late_deps(args):
 
 def cmd_errors(args):
     """Show which packages failed in the LAST install/update run, with their log
-    locations.  With --all, show every package's result."""
+    locations.  With --all, show every package's result.  First, every stack
+    entry that failed and has not succeeded since (1.14.567)."""
+    for _sn, _rows in _stack_failed_all():
+        printHeader("stack %s: %d entr%s failed, not fixed since"
+                    % (_sn, len(_rows), "y" if len(_rows) == 1 else "ies"))
+        for r in sorted(_rows, key=lambda r: r["time"]):
+            print("  %-5s %-24s %s" % (r["kind"], r["target"],
+                                       time.strftime("%m-%d %H:%M", time.localtime(r["time"]))))
+            for w in r["where"].split("; "):
+                print("        %s" % w)
+                _lp = w.split(": ", 1)[1] if ": " in w and not w.startswith("again:") else ""
+                for _rl in (_log_reason(_lp) if _lp else []):
+                    print("          %s%s%s" % (colors.red, _rl, colors.normal))
+        print("  run the stack again (finished entries are skipped):"
+              "  packagemanager stack build %s --run --keep-going" % _sn)
     log = read_run_log()
     if not log:
-        printInfo("No install/update run recorded yet.")
+        if not _stack_failed_all():
+            printInfo("No install/update run recorded yet.")
         return
     entries = log.get("entries", [])
     fails = [e for e in entries if not e["ok"]]
@@ -13615,13 +13959,14 @@ def _join_xdg_runtime_group(main, u, access=None, keep=()):
     #            the system group audio (with AUDIO=alsa there is no server:
     #            the sound devices are the way in)
     #   camera   the system group video (/dev/video*)
-    #   umpv     <prefix>share-umpv     on $XDG_RUNTIME_DIR/umpv, the one
-    #            player's directory (1.14.544)
+    #   player   <prefix>share-player   may push links into the main user's
+    #            mpv-extended (1.14.574; was umpv, 1.14.544)
     # The main user is in every socket group (only a member may chgrp to
     # it); an account leaves the ones its list no longer names.
     access = ["display"] if access is None else list(access)
     want, drop = [], []
-    for kind in ("display", "audio", "umpv"):
+    _rename_share_umpv()
+    for kind in ("display", "audio", "player"):
         sg = share_group(kind)
         if not _create_collector_group(sg):
             printWarning(f"  could not create {sg}")
@@ -13673,7 +14018,7 @@ def _leave_session_groups(u, keep=()):
     except ImportError:
         return
     gone = [g for g in (xdg_runtime_group(), share_group("display"),
-                        share_group("audio"), share_group("umpv"), "audio", "video")
+                        share_group("audio"), share_group("player"), "audio", "video")
             if g in _have and g not in set(keep)]
     for g in gone:
         _run(["gpasswd", "-d", u, g])
@@ -14045,10 +14390,12 @@ def _resolve_shared_level(args):
     return args
 
 
-# umpv (1.14.544): the one shared player -- not in `full`, named by the
-# accounts that hand videos to it ("limit the access to umpv to some
+# player (1.14.574, umpv until then -- 1.14.544): the one shared player,
+# mpv-extended -- not in `full`, named by the accounts that hand videos to
+# it ("limit the access to umpv to some
 # accounts like youtube, the doku and mpv")
-_ACCESS_KINDS = ("display", "audio", "camera", "umpv")
+_ACCESS_KINDS = ("display", "audio", "camera", "player")
+_ACCESS_OLD = {"umpv": "player"}     # an older stack line still means it
 
 
 def _parse_access(text):
@@ -14064,6 +14411,7 @@ def _parse_access(text):
     for w in re.split(r"[,\s]+", t):
         if not w:
             continue
+        w = _ACCESS_OLD.get(w, w)
         if w not in _ACCESS_KINDS:
             printError("--access: '%s' is not one of %s (or slim/full/none)"
                        % (w, ", ".join(_ACCESS_KINDS)))
@@ -14079,6 +14427,15 @@ def _parse_access(text):
 def share_group(kind):
     """The group on one shared socket: <prefix>share-display, -audio."""
     return collector_prefix() + "share-" + kind
+
+
+def _rename_share_umpv():
+    """umpv WAS THE PLAYER UNTIL 1.14.574; mpv-extended is.  The group keeps
+    its gid and its members, under the new name."""
+    old, new = share_group("umpv"), share_group("player")
+    if _group_exists(old) and not _group_exists(new):
+        if _run(["groupmod", "-n", new, old]):
+            printInfo(f"  group {old} is {new} now (umpv -> mpv-extended)")
 
 
 def cmd_user_setup(args):
@@ -14401,8 +14758,13 @@ _env="WAYLAND_DISPLAY=$(printf %q "$_wl")"
 # THE CURSOR'S SIZE (1.14.562): sway sets it for what it starts, and `su -`
 # drops it -- a program that draws its own cursor came up at 24 whatever
 # `cursor 48` said.  (One that names the shape gets sway's anyway.)
-[ -n "${XCURSOR_SIZE:-}" ] && _env+=" XCURSOR_SIZE=$(printf %q "$XCURSOR_SIZE")"
-[ -n "${XCURSOR_THEME:-}" ] && _env+=" XCURSOR_THEME=$(printf %q "$XCURSOR_THEME")"
+# (1.14.589) /etc/sysconfig/cursor, through /etc/profile.d/cursor.sh in the
+# account's own login, is the setting now: passing this session's value
+# would put an old one over it until you log in again.
+if [ ! -r /etc/sysconfig/cursor ]; then
+    [ -n "${XCURSOR_SIZE:-}" ] && _env+=" XCURSOR_SIZE=$(printf %q "$XCURSOR_SIZE")"
+    [ -n "${XCURSOR_THEME:-}" ] && _env+=" XCURSOR_THEME=$(printf %q "$XCURSOR_THEME")"
+fi
 RUN="export $_env; exec $(printf '%q ' "${cmd[@]}")"
 # NOTHING STAYS (private=yes).  Each run gets a home of its own in memory,
 # /dev/shm/private-<account>.XXXXXX: profile, cache, cookies, history all go
@@ -15137,7 +15499,7 @@ def cmd_user_purge(args):
         print(f"  edit     : {pam_su} (drop the pam_exec line; backup kept)")
     g = xdg_runtime_group()
     sess_groups = [x for x in (g, share_group("display"), share_group("audio"),
-                               share_group("umpv"))
+                               share_group("player"))
                    if _group_exists(x)]
     for x in sess_groups:
         print(f"  group    : {x} (removed; {main or 'you'} leaves it)")
@@ -17343,6 +17705,8 @@ def _parse_stack_file(path):
     worse than one refused."""
     import shlex
     entries = []
+    _stem = os.path.basename(path)
+    _stem = _stem[:-len(".stack")] if _stem.endswith(".stack") else _stem
     kinds = ("book", "git", "tar", "check", "cfg", "avoid", "include",
              "from-book", "app")
     # `from-book svn`: the book entries of THIS file below it read that book
@@ -17469,7 +17833,8 @@ def _parse_stack_file(path):
                 # reached -- texlive and LibreOffice arrive as RECOMMENDED
                 # dependencies of harfbuzz, three layers down, and a desktop
                 # does not want either
-                entries.append({"kind": "avoid", "target": target, "opts": opts})
+                entries.append({"kind": "avoid", "target": target, "opts": opts,
+                                "_file": _stem})
                 continue
             if kind == "app":
                 _app_entry_check(path, n, target, opts)
@@ -17481,7 +17846,9 @@ def _parse_stack_file(path):
                 opts.setdefault("from-book", _file_book)
             if opts.get("from-book") in ("default", "-"):
                 del opts["from-book"]
-            entries.append({"kind": kind, "target": target, "opts": opts})
+            # the file it is written in: `stack --overview` counts per file
+            entries.append({"kind": kind, "target": target, "opts": opts,
+                            "_file": _stem})
       if not entries:
         raise ValueError("%s: the stack file has no entries" % path)
     finally:
@@ -17730,6 +18097,316 @@ def _stack_state_file(stack_path):
     return os.path.join(d, base + ".done")
 
 
+# WHAT A RUN IS DOING NOW (1.14.575): the entry and the process, so that
+# `stack --overview` from a second terminal -- and setup-system's plan --
+# can say "running: book webkitgtk (since 18:53)".  A dead pid is no run.
+def _stack_current_file(stack_path):
+    f = _stack_state_file(stack_path)
+    return f[:-len(".done")] + ".current"
+
+
+def _stack_current_set(stack_path, e):
+    f = _stack_current_file(stack_path)
+    try:
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        with open(f + ".tmp", "w") as fh:
+            fh.write("%s\t%d\t%.0f\n" % (_entry_key(e), os.getpid(), time.time()))
+        os.replace(f + ".tmp", f)
+    except OSError:
+        pass
+
+
+def _stack_current_clear(stack_path):
+    try:
+        os.unlink(_stack_current_file(stack_path))
+    except OSError:
+        pass
+
+
+def _stack_current_read(stack_path):
+    """(key, since) of the entry a live run is on, or None."""
+    try:
+        key, pid, since = open(_stack_current_file(stack_path)).read().rstrip("\n").split("\t")[:3]
+        os.kill(int(pid), 0)
+        return key, float(since)
+    except (OSError, ValueError):
+        return None
+
+
+def _stack_runs_alive():
+    """[(stack, pid, key)] of the stack runs going on now, other than this one."""
+    d = os.path.dirname(_stack_current_file("x.stack"))
+    out = []
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return out
+    for f in names:
+        if not f.endswith(".current"):
+            continue
+        try:
+            key, pid = open(os.path.join(d, f)).read().split("\t")[:2]
+            pid = int(pid)
+            if pid != os.getpid():
+                os.kill(pid, 0)
+                out.append((f[:-len(".current")], pid, key))
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def _stack_done_any(path):
+    """Entry keys done by any stack: media's entries are built through sway
+    (which includes it) and recorded in sway's cache."""
+    _done_any = set()
+    for _sd in {os.path.dirname(path), "/etc/pkgusr/stacks"}:
+        if os.path.isdir(_sd):
+            for _sf in os.listdir(_sd):
+                if _sf.endswith(".stack"):
+                    _done_any |= _stack_done_set(os.path.join(_sd, _sf))
+    return _done_any
+
+
+def _stack_failed_any():
+    """{key: record} of every stack's failed entries -- an entry is written
+    down in the stack that RAN it (system), and `stack diag --status`
+    looked only in diag's file: "FAILED 0" for a dmidecode that failed."""
+    d = os.path.dirname(_stack_state_file("x.stack"))
+    out = {}
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return out
+    for f in names:
+        if f.endswith(".failed"):
+            for r in _stack_failed_read(os.path.join(d, f[:-len(".failed")] + ".stack")):
+                out.setdefault(r["key"], r)
+    return out
+
+
+def _stack_plan_file(stack_path):
+    f = _stack_state_file(stack_path)
+    return f[:-len(".done")] + ".plan"
+
+
+def _stack_plan_read(stack_path, since):
+    """(i, total, name_version) of the plan the running entry is in -- the
+    packages of its dependency plan, written by `install` -- or None."""
+    f = _stack_plan_file(stack_path)
+    try:
+        if os.path.getmtime(f) < since - 1:
+            return None
+        i, total, nv = open(f).read().rstrip("\n").split("\t")[:3]
+        return int(i), int(total), nv
+    except (OSError, ValueError):
+        return None
+
+
+def _stack_overview(name, path, rows, done_any, avoid=()):
+    """PER STACK FILE: done, failed, left (1.14.575).  "a nice overview so i
+    can see ... which stacks already run (how many installed /failed per
+    stack) and which are missing".  With the packages their entries pull
+    in (1.14.579): installed of all, per file, from the walk --status keeps;
+    the running entry's place in its own plan; the failed entries by name."""
+    failed = _stack_failed_any()
+    cur = _stack_current_read(path)
+    order, cnt, fails = [], {}, []
+    for e, st in rows:
+        if e["kind"] == "avoid":
+            continue
+        f = e.get("_file") or name
+        if f not in cnt:
+            order.append(f)
+            cnt[f] = [0, 0, 0, "", 0, 0]
+        k = _entry_key(e)
+        if cur and k == cur[0]:
+            _pl = _stack_plan_read(path, cur[1])
+            cnt[f][3] = "running: %s (since %s)%s" % (
+                _app_label(e) if e["kind"] == "app" else "%s %s" % (e["kind"], e["target"]),
+                time.strftime("%H:%M", time.localtime(cur[1])),
+                (" -- package %d of %d: %s" % _pl) if _pl else "")
+        if st == "done (stack cache)" or k in done_any:
+            cnt[f][0] += 1
+        elif k in failed:
+            cnt[f][1] += 1
+            fails.append("%s %s" % (e["kind"], _app_label(e) if e["kind"] == "app" else e["target"]))
+        else:
+            cnt[f][2] += 1
+    walk = _stack_walk_load([e for e, _st in rows], avoid)
+    for f, (pi, pt) in _stack_pkg_counts(name, rows, done_any, walk)[0].items():
+        if f not in cnt:
+            order.append(f)
+            cnt[f] = [0, 0, 0, "", 0, 0]
+        cnt[f][4], cnt[f][5] = pi, pt
+    w = max([len("STACK")] + [len(f) for f in order])
+    print(("  %-*s  %5s  %6s  %5s  %9s" % (w, "STACK", "DONE", "FAILED", "LEFT",
+                                          "PACKAGES" if walk else "")).rstrip())
+    tot = [0, 0, 0, 0, 0]
+    for f in order:
+        d, x, l, run, pi, pt = cnt[f]
+        tot = [tot[0] + d, tot[1] + x, tot[2] + l, tot[3] + pi, tot[4] + pt]
+        col = (colors.red if x else colors.green if not l else
+               colors.yellow if d or run else "")
+        print(("  %s%-*s  %5d  %6d  %5d%s  %9s  %s" % (col, w, f, d, x, l,
+               colors.normal if col else "",
+               (("%d/%d" % (pi, pt)) if pt else "-") if walk else "", run)).rstrip())
+    print(("  %-*s  %5d  %6d  %5d  %9s" % (w, "all", tot[0], tot[1], tot[2],
+                                         ("%d/%d" % (tot[3], tot[4])) if walk else "")).rstrip())
+    if walk:
+        print("  PACKAGES: built of all the stack builds -- book, git and tar"
+              " entries and their dependencies")
+    else:
+        print("  packages per stack, dependencies too: once  packagemanager stack %s"
+              " --status  (it walks the book -- minutes)" % name)
+    if not cur:
+        print("  no run of this stack is going on")
+    # WHAT IS BEING BUILT, stack or not (1.14.578): setup-system was on
+    # llvm and this table said nothing
+    for _pk, _since in sorted(_builds_now().items(), key=lambda x: x[1]):
+        print("  building now: %s%s" % (_pk, (" (since %s)" % time.strftime(
+            "%H:%M", time.localtime(_since))) if _since else ""))
+    if fails:
+        print("  failed: %s" % ", ".join(fails))
+        print("  why, from their logs:  packagemanager errors")
+
+
+# WHAT FAILED, KEPT WHERE THE PROGRESS IS (1.14.567).  "how can i see all
+# the errors ... i cancel the install with ctrl+c?" -- the --keep-going list
+# lived in memory and was printed at the very end, and `errors` shows only
+# the last single install.  Ctrl+C lost it, and a reboot lost /tmp with it.
+# <stack>.failed holds one line per entry that failed and has not succeeded
+# since: key, kind, target, when, and where to look.  An entry that gets
+# done leaves it; `packagemanager errors` reads it.
+def _stack_failed_file(stack_path):
+    f = _stack_state_file(stack_path)
+    return f[:-len(".done")] + ".failed"
+
+
+def _stack_failed_read(stack_path):
+    out = []
+    try:
+        for line in open(_stack_failed_file(stack_path), encoding="utf-8"):
+            p = line.rstrip("\n").split("\t")
+            if len(p) >= 5 and p[0]:
+                out.append({"key": p[0], "kind": p[1], "target": p[2],
+                            "time": float(p[3] or 0), "where": p[4]})
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def _stack_failed_write(stack_path, rows):
+    f = _stack_failed_file(stack_path)
+    try:
+        if not rows:
+            if os.path.exists(f):
+                os.unlink(f)
+            return
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        with open(f + ".tmp", "w", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write("\t".join([r["key"], r["kind"], r["target"],
+                                    "%.0f" % r["time"],
+                                    r["where"].replace("\t", " ").replace("\n", " ")])
+                         + "\n")
+        os.replace(f + ".tmp", f)
+    except OSError:
+        pass
+
+
+# EVERY FAILED ENTRY NAMES A LOG (1.14.577).  "idk how we get better
+# logs": cfg, check and app entries said only "again: ... --run" -- their
+# output was on the screen and nowhere else, so 23 failures of one night
+# could not be read the next morning.  Their scripts now write
+# logs/stacks/<stack>/<kind>-<name>.log (the last run of each), a git/tar
+# entry points at its package's log/, and `errors` prints the lines that
+# say why from each.
+def _stack_entry_log(stack_path, e):
+    base = os.path.basename(stack_path)
+    base = base[:-len(".stack")] if base.endswith(".stack") else base
+    return os.path.join(os.environ.get("LFS_PKGUSR_DIR", "/usr/src/lfs-pkgusr"),
+                        "logs", "stacks", base,
+                        "%s-%s.log" % (e["kind"], e["target"]))
+
+
+_REASON_RE = re.compile(r"^(!! |ERROR|FAIL|E: )|\berror[: ]|\bfailed\b|"
+                        r"\bnot found\b|No such file|Permission denied|"
+                        r"cannot |could not ", re.I)
+
+
+def _log_reason(path, n=3):
+    """The last n lines of a log (or the newest file in a log directory)
+    that say why -- !! lines, errors, 'not found' -- with ANSI codes gone."""
+    try:
+        if os.path.isdir(path):
+            fs = [os.path.join(path, f) for f in os.listdir(path)]
+            fs = [f for f in fs if os.path.isfile(f)]
+            if not fs:
+                return []
+            path = max(fs, key=os.path.getmtime)
+        with open(path, errors="replace") as fh:
+            lines = fh.read().splitlines()[-400:]
+    except OSError:
+        return []
+    out = []
+    for l in reversed(lines):
+        l = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", l).rstrip()
+        if l.strip() and _REASON_RE.search(l) and l not in out:
+            out.append(l.strip()[:150])
+            if len(out) == n:
+                break
+    return list(reversed(out))
+
+
+def _stack_failed_note(stack_path, e, since, where=""):
+    """Record entry e as failed; `where` says what to read or run."""
+    kind, target = e["kind"], e["target"]
+    if not where and kind in ("cfg", "check", "app") \
+            and os.path.isfile(_stack_entry_log(stack_path, e)):
+        where = "log: %s" % _stack_entry_log(stack_path, e)
+    if not where and kind in ("git", "tar"):
+        _ld = os.path.join(pkgusr_home(target), "log")
+        if os.path.isdir(_ld):
+            where = "%s: %s" % (target, _ld)
+    if not where and kind == "book":
+        # the install run it started names the package that broke -- a
+        # dependency as often as the entry itself
+        log = read_run_log() or {}
+        if log.get("started", 0) >= since - 1:
+            bad = [x for x in log.get("entries", []) if not x.get("ok")]
+            where = "; ".join("%s: %s" % (x["pkg"], x["log_dir"]) for x in bad)
+    if not where:
+        where = "again: packagemanager stack %s --only %s --run" % (
+            os.path.basename(stack_path)[:-len(".stack")]
+            if stack_path.endswith(".stack") else os.path.basename(stack_path),
+            target)
+    rows = [r for r in _stack_failed_read(stack_path) if r["key"] != e["_key"]]
+    rows.append({"key": e["_key"], "kind": kind, "target": target,
+                 "time": time.time(), "where": where})
+    _stack_failed_write(stack_path, rows)
+
+
+def _stack_failed_clear(stack_path, key):
+    rows = _stack_failed_read(stack_path)
+    if any(r["key"] == key for r in rows):
+        _stack_failed_write(stack_path, [r for r in rows if r["key"] != key])
+
+
+def _stack_failed_all():
+    """Every stack's outstanding failures: [(stack name, rows)]."""
+    d = os.path.dirname(_stack_state_file("x.stack"))
+    out = []
+    try:
+        names = sorted(f[:-len(".failed")] for f in os.listdir(d) if f.endswith(".failed"))
+    except OSError:
+        return out
+    for n in names:
+        rows = _stack_failed_read(os.path.join(d, n + ".stack"))
+        if rows:
+            out.append((n, rows))
+    return out
+
+
 def _stack_done_set(stack_path):
     try:
         return set(l.strip() for l in open(_stack_state_file(stack_path))
@@ -17834,6 +18511,7 @@ def _forget_in_stacks(name):
 
 def _stack_mark_done(stack_path, key, cfg_sum=None):
     f = _stack_state_file(stack_path)
+    _stack_failed_clear(stack_path, key)
     try:
         os.makedirs(os.path.dirname(f), exist_ok=True)
         with open(f, "a") as fh:
@@ -18040,6 +18718,7 @@ _STATE_COLOR = {
     "update available": "cyan", "newer than book": "dim",
     "not installed": "yellow", "not in book": "yellow", "not run": "yellow",
     "failed": "red", "missing script": "red",
+    "building now": "cyan", "unfinished": "red",
     "pending": "cyan", "to check": "dim", "no build tree": "yellow",
     "no install script": "yellow", "no file list": "yellow",
 }
@@ -18153,11 +18832,41 @@ def _book_view(name, vmaps):
     return (i, a, src, s)
 
 
+def _lfs_built(n):
+    script = _install_script_of(n)
+    try:
+        return bool(script) and _is_lfs_book_script(
+            open(script, encoding="utf-8", errors="replace").read(4000))
+    except OSError:
+        return False
+
+
+def _pkg_state(a, v):
+    """(installed, available, state) of a package in a stack's list: one the
+    LFS book built against the LFS book (what `info` says), any other
+    against the book version v."""
+    u = gather_user(a)
+    if u.state == "installed" and not _build_label(u) and _lfs_built(a):
+        rows, _bk = _lfs_versions()
+        row = rows.get(a.lower())
+        if row:
+            have, bv = _nv_version(row[0]), _nv_version(row[1])
+            st = "current" if _same_version(bv, have) else (
+                "newer than book" if _vsort_key(have) > _vsort_key(bv)
+                else "update available")
+            return have, bv, st
+    return _book_state(u, v)
+
+
 def _book_state(u, bnv):
     """(installed, available, state) of package <u> against book name-version
     <bnv> -- the one comparison every list makes."""
     ok = u.state == "installed"
     inst = (_nv_version(u.version) if u.version else "?") if ok else "-"
+    _bl = _build_label(u)
+    if _bl:
+        # what is there is what FINISHED (.pkgusr-installed), or nothing
+        return (inst, _nv_version(bnv) if bnv else "-", _bl)
     if not bnv:
         return (inst, "-", "installed" if ok else "not in book")
     bv = _nv_version(bnv)
@@ -18354,6 +19063,88 @@ def _lfs_core_line():
             % (len(rows), _book, ", ".join(x[0] for x in rows[:6]) + (" ..." if len(rows) > 6 else "")))
 
 
+_DEP_OWNER = {}      # anchor -> the stack file whose entry pulled it in first
+_DEP_BY = {}         # anchor -> the keys of every entry whose plan has it
+
+
+# THE WALK, KEPT (1.14.579).  "i see many programms getting installed while
+# the number there increases slowly ... display the actual amount of all
+# packages (including deps)".  The walk is a `blfs order` per book entry --
+# minutes for a whole system -- so --status keeps its result, keyed on the
+# entries, the avoid list, the book and the generator, and --overview counts
+# from it: packages per stack file, installed of all.
+def _stack_walk_file(entries, avoid):
+    _bf = _default_book_file() or ""
+    try:
+        _st = os.stat(_bf)
+        _bk = "%s:%d:%d" % (_bf, _st.st_size, int(_st.st_mtime))
+    except OSError:
+        _bk = _bf
+    key = json.dumps([[e["kind"], e["target"], e["opts"].get("deps") or "",
+                       e["opts"].get("from-book") or "", e.get("_file") or ""]
+                      for e in entries if e.get("kind") == "book"]
+                     + [sorted(a.lower() for a in avoid), _bk, _blfs_gen_version() or ""])
+    return os.path.join(os.path.dirname(_versions_cache_path()),
+                        "stack-walk-%s.json" % hashlib.md5(key.encode()).hexdigest()[:12])
+
+
+def _stack_walk_save(entries, avoid, pkgs):
+    try:
+        with open(_stack_walk_file(entries, avoid), "w", encoding="utf-8") as f:
+            json.dump([[a, v, _DEP_OWNER.get(a, ""), sorted(_DEP_BY.get(a, ()))]
+                       for a, v in pkgs], f)
+    except OSError:
+        pass
+
+
+def _stack_walk_load(entries, avoid):
+    """[(anchor, name_version, stack file, entry keys or None)] from the last
+    --status, or None."""
+    if not any(e.get("kind") == "book" for e in entries):
+        return None
+    try:
+        with open(_stack_walk_file(entries, avoid), encoding="utf-8") as f:
+            return [(x[0], x[1], x[2], (x[3] if len(x) > 3 else None))
+                    for x in json.load(f)]
+    except Exception:       # no walk kept, or a book that cannot be asked
+        return None
+
+
+def _stack_pkg_counts(name, rows, done_any, walk):
+    """WHAT THE STACK BUILDS, per stack file: {file: [built, all]} and the
+    packages still to build (1.14.580).
+
+    "the numbers seem off": sway showed 1/1 -- its git entries were not
+    counted at all -- and every total carried 34 "missing" packages no run
+    would build: the walk lists every recommended dependency, and the plans
+    of entries already done skipped them.  So: a book package counts when
+    it is installed, or when an entry NOT yet done has it in its plan; a
+    git or tar entry counts as one package of its own file."""
+    cnt, todo = {}, []
+    if not walk:
+        return cnt, todo
+    _done = {_entry_key(e) for e, st in rows
+             if st == "done (stack cache)" or _entry_key(e) in done_any}
+    for a, v, f, keys in walk:
+        f = f or name
+        if "not installed" not in install_tag(a, v):
+            c = cnt.setdefault(f, [0, 0])
+            c[0] += 1
+            c[1] += 1
+        elif keys is None or any(k not in _done for k in keys):
+            cnt.setdefault(f, [0, 0])[1] += 1
+            todo.append(a)
+    for e, _st in rows:
+        if e["kind"] in ("git", "tar"):
+            c = cnt.setdefault(e.get("_file") or name, [0, 0])
+            c[1] += 1
+            if _entry_key(e) in _done:
+                c[0] += 1
+            else:
+                todo.append(e["target"])
+    return cnt, todo
+
+
 def _stack_dep_packages(entries, avoid):
     """THE PACKAGES A STACK'S BOOK ENTRIES PULL IN: [(anchor, name_version)]
     in build order, and the names the avoid list kept out.  The walk the
@@ -18371,6 +19162,8 @@ def _stack_dep_packages(entries, avoid):
         except SystemExit:
             continue
         for anchor, nv, _kind, _parent in order:
+            _DEP_OWNER.setdefault(anchor, e.get("_file") or "")
+            _DEP_BY.setdefault(anchor, set()).add(_entry_key(e))
             # the entry itself is built even when avoided elsewhere: a
             # package the stack NAMES is built, as on the command line
             if (anchor.lower() != e["target"].lower()
@@ -18671,9 +19464,133 @@ def _stack_row_view(e, state):
 _STACK_ROW_FMT = "  %-6s %-26s %-12s %-12s %-14s %s"
 
 
+_STACK_CUR = {}      # the entry the stack loop is on: path, e, since, failed
+
+
+def _stack_interrupted():
+    """CTRL+C SAYS WHAT IT LEAVES (1.14.567): the failures so far (kept for
+    `packagemanager errors` as well), and that a re-run carries on."""
+    if not _STACK_CUR:
+        return
+    _cur = _STACK_CUR.get("e")
+    print()
+    printWarning("interrupted%s -- that entry is not done; a re-run starts it again"
+                 % (" at %s %s" % (_cur["kind"], _cur["target"]) if _cur else ""))
+    for kind, target in _STACK_CUR.get("failed") or []:
+        printError("    failed earlier in this run:  %-5s %s" % (kind, target))
+    printInfo("  every failure not fixed since:  packagemanager errors")
+    printInfo("  carry on later with the same command -- finished entries are skipped")
+    try:
+        os.unlink(os.environ.pop("PM_STACK_FAILED_FILE", ""))
+    except OSError:
+        pass
+    _STACK_CUR.clear()
+
+
+# A CHECK RUN AS ROOT WROTE A FILE OVER /dev/null (1.14.574).
+#
+# gdk-pixbuf's expect= ran `gdk-pixbuf-pixdata x.png /dev/null`.  That
+# program saves through g_file_set_contents: a new file, renamed over the
+# target.  As root the rename succeeds, /dev/null became a regular file,
+# and every build after it stopped on "the build needs these device nodes"
+# -- 124 entries of one stack run.  The tree's /dev is the host's, so the
+# host lost it too (the 43-byte /dev/null of 1.14.571 was this, not an
+# rm -rf).  Whatever runs as root here -- a check, a cfg step, an entry --
+# is followed by a look at the four nodes; a node that is not its device
+# is put back at once, and what ran last is named.
+_DEV_NODES = (("null", 1, 3), ("zero", 1, 5), ("random", 1, 8), ("urandom", 1, 9))
+_DEV_DIR = "/dev"
+
+
+def _dev_nodes_broken(dev=None):
+    """[(path, what is there)] for each node that is not its device."""
+    dev = dev or _DEV_DIR
+    bad = []
+    for name, major, minor in _DEV_NODES:
+        p = os.path.join(dev, name)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            bad.append((p, "missing"))
+            continue
+        if not stat.S_ISCHR(st.st_mode) or os.major(st.st_rdev) != major \
+                or os.minor(st.st_rdev) != minor:
+            bad.append((p, "a regular file of %d bytes" % st.st_size
+                        if stat.S_ISREG(st.st_mode)
+                        else "not the device %d,%d" % (major, minor)))
+    return bad
+
+
+def _dev_guard(who, dev=None):
+    """True when a node was not its device after `who` ran; it is put back
+    (as root), and both are said."""
+    dev = dev or _DEV_DIR
+    bad = _dev_nodes_broken(dev)
+    if not bad:
+        return False
+    printError("%s left device nodes that are not devices:" % who)
+    nodes = {os.path.join(dev, n): (n, ma, mi) for n, ma, mi in _DEV_NODES}
+    for p, what in bad:
+        n, ma, mi = nodes[p]
+        try:
+            if os.path.lexists(p):
+                os.unlink(p)
+            os.mknod(p, 0o666 | stat.S_IFCHR, os.makedev(ma, mi))
+            os.chmod(p, 0o666)
+            printWarning("    %s was %s -- put the device back" % (p, what))
+        except OSError as ex:
+            printError("    %s is %s, and could not be put back (%s)" % (p, what, ex.strerror))
+            printInfo("      as root:  rm -f %s && mknod -m 666 %s c %d %d" % (p, p, ma, mi))
+    printInfo("  A program run as root that saves by renaming a new file over its")
+    printInfo("  output does this when the output is /dev/null.")
+    return True
+
+
+def _run_probe(cmd, who, **kw):
+    """A stack's shell check (expect=, when=), run as root.  Its result; a
+    check that broke /dev fails, with .broke_dev set."""
+    kw.setdefault("stdout", subprocess.DEVNULL)
+    kw.setdefault("stderr", subprocess.DEVNULL)
+    r = subprocess.run(["/bin/bash", "-c", cmd], **kw)
+    r.broke_dev = _dev_guard("the check of %s (%s)" % (who, cmd))
+    if r.broke_dev:
+        r.returncode = r.returncode or 1
+    return r
+
+
+def _stack_unmark_done(stack_path, key):
+    f = _stack_state_file(stack_path)
+    try:
+        lines = open(f).read().splitlines()
+        keep = [l for l in lines if l.strip() != key]
+        if len(keep) != len(lines):
+            with open(f, "w") as fh:
+                fh.write("".join(l + "\n" for l in keep))
+    except OSError:
+        pass
+
+
+def _stack_blame_dev(args, failed, ran):
+    """The entry that ran last broke /dev (already put back): failed."""
+    path, e, since = ran
+    _stack_unmark_done(path, e["_key"])
+    _stack_failed_note(path, e, since,
+                       where="it left /dev/null (or zero/random/urandom) a file"
+                             " -- see the stack run's output")
+    if not getattr(args, "keep_going", False):
+        sys.exit(1)
+    if (e["kind"], e["target"]) not in failed:
+        printError("%s %s FAILED -- going on (--keep-going); it is listed at the end"
+                   % (e["kind"], e["target"]))
+        failed.append((e["kind"], e["target"]))
+
+
 def _stack_fail(args, failed, kind, target):
     """A stack entry failed (its message is already out).  Without
-    --keep-going: stop, as always.  With it: note it, and the loop goes on."""
+    --keep-going: stop, as always.  With it: note it, and the loop goes on.
+    Either way it is written down first (packagemanager errors)."""
+    if _STACK_CUR.get("e") is not None:
+        _stack_failed_note(_STACK_CUR["path"], _STACK_CUR["e"], _STACK_CUR["since"])
     if not getattr(args, "keep_going", False):
         sys.exit(1)
     printError("%s %s FAILED -- going on (--keep-going); it is listed at the end"
@@ -18711,7 +19628,7 @@ def _stack_keep_going_report(args, failed, total):
         printError("    %-5s %s" % (kind, target))
     if pk:
         printInfo("  the packages that failed: %s" % ", ".join(pk))
-        printInfo("  their logs:  packagemanager errors")
+    printInfo("  this list, with the logs, later too:  packagemanager errors")
     printInfo("  Fix them, then run the stack again -- finished entries are"
               " skipped:")
     printInfo("      packagemanager stack build %s --run --keep-going" % args.name)
@@ -18773,6 +19690,10 @@ def _stack_verb(args):
 
 
 def cmd_stack(args):
+    if getattr(args, "overview", False):
+        args.status = True          # the rows without their lines
+    if getattr(args, "status", False):
+        _QUIET_BOOK_NOTES[0] = True # a view: not which book each page came from
     if not args.name:
         return _list_stacks()
     if args.name in _STACK_VERBS:
@@ -19104,9 +20025,7 @@ def cmd_stack(args):
     _kept = []
     for e in entries:
         _w = e["opts"].get("when")
-        if _w and subprocess.run(["/bin/bash", "-c", _w],
-                                 stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL).returncode != 0:
+        if _w and _run_probe(_w, "%s %s" % (e["kind"], e["target"])).returncode != 0:
             _when_out.append((e["target"], _w))
             continue
         _kept.append(e)
@@ -19133,9 +20052,8 @@ def cmd_stack(args):
         # true; when that no longer holds, the cache is wrong, not the check.
         if (e["_key"] in donekeys and e["kind"] == "cfg"
                 and e["opts"].get("expect")
-                and subprocess.run(["/bin/bash", "-c", e["opts"]["expect"]],
-                                   stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL).returncode != 0):
+                and _run_probe(e["opts"]["expect"],
+                               "cfg %s" % e["target"]).returncode != 0):
             donekeys.discard(e["_key"])
             if not getattr(args, "status", False):
                 printWarning("  cfg %s is cached as done, but its check fails"
@@ -19307,6 +20225,10 @@ def cmd_stack(args):
         printError("\nmissing root script(s) beside the stack: "
                    + ", ".join("%s.sh" % m for m in missing))
         sys.exit(1)
+    if getattr(args, "overview", False):
+        printHeader("stack %s" % args.name)
+        _stack_overview(args.name, path, rows, _stack_done_any(path), avoid)
+        return 0
     if getattr(args, "status", False):
         # WHERE ARE WE IN THE TREE?
         #
@@ -19321,63 +20243,58 @@ def cmd_stack(args):
         # that skips qt6, okular, LibreOffice ...).  One walk, shared with
         # `stack update` (1.14.514).
         pkgs, skipped_by_avoid = _stack_dep_packages([e for e, _st in rows], avoid)
+        _stack_walk_save([e for e, _st in rows], avoid, pkgs)
         done_pkgs = [(a, v) for a, v in pkgs if "not installed" not in install_tag(a, v)]
         todo = [(a, v) for a, v in pkgs if (a, v) not in set(done_pkgs)]
         # DONE BY ANY STACK: media's entries are built through sway, which
         # includes it, and recorded in sway's cache -- "1 of 19 done" with
         # 189 of 215 packages installed.
-        _done_any = set()
-        for _sd in {os.path.dirname(path), "/etc/pkgusr/stacks"}:
-            if os.path.isdir(_sd):
-                for _sf in os.listdir(_sd):
-                    if _sf.endswith(".stack"):
-                        _done_any |= _stack_done_set(os.path.join(_sd, _sf))
+        _done_any = _stack_done_any(path)
         done_n = sum(1 for e, st in rows
                      if st == "done (stack cache)" or e.get("_key") in _done_any
                      or _entry_key(e) in _done_any)
-        _tags = {(a, v): install_tag(a, v) for a, v in done_pkgs}
-        behind = [a for (a, v), t in _tags.items() if "book is newer" in t]
+        # BEHIND BY THE SAME JUDGEMENT AS THE TABLE AND `info` (1.14.579):
+        # "we say that shadow needs an update, but the info command says
+        # that its fine" -- this list asked install_tag, the table the BLFS
+        # book, `info` the LFS book shadow was built from.
+        _pstate = {(a, v): _pkg_state(a, v) for a, v in pkgs}
+        behind = [a for (a, v) in done_pkgs if _pstate[(a, v)][2] == "update available"]
+        # ONE SUMMARY, THE TABLE'S NUMBERS (1.14.580).  "the --status output
+        # does not look clean, the last part (to build) is not clear why its
+        # there": a packages line the table repeated, "next" by another rule
+        # than the table's done, and 34 "missing" packages no run builds.
+        _nxt = next((_app_label(e) if e["kind"] == "app" else e["target"]
+                     for e, st in rows
+                     if not (st == "done (stack cache)" or _entry_key(e) in _done_any)), None)
+        _walk = [(a, v, _DEP_OWNER.get(a, ""), sorted(_DEP_BY.get(a, ()))) for a, v in pkgs]
+        _cnt, _todo = _stack_pkg_counts(args.name, rows, _done_any, _walk)
         printHeader("stack %s" % args.name)
-        print("  entries : %d of %d done" % (done_n, len(rows)))
-        if pkgs:
-            print("  packages: %d of %d installed" % (len(done_pkgs), len(pkgs)))
+        print("  entries  : %d of %d done%s" % (done_n, len(rows),
+              ("  -- next: %s" % _nxt) if _nxt else ""))
+        if _todo:
+            print("  to build : %d (%s%s) -- the next run builds them"
+                  % (len(_todo), ", ".join(_todo[:6]), " ..." if len(_todo) > 6 else ""))
         if behind:
             # INSTALLED IS NOT CURRENT, and --run never updates.  Say how many,
             # and the one command that does.
-            print("  behind  : %d installed older than the book (%s%s)"
+            print("  behind   : %d installed older than the book (%s%s)"
                   % (len(behind), ", ".join(behind[:5]), " ..." if len(behind) > 5 else ""))
-            print("            update them, with what depends on them:  "
-                  "packagemanager stack update %s" % args.name)
+            print("             a run does not update them; this does, with what"
+                  " depends on them:")
+            print("               packagemanager stack update %s" % args.name)
         if skipped_by_avoid:
-            print("  avoided : %d named in the stack (%s%s)"
-                  % (len(skipped_by_avoid),
-                     ", ".join(sorted(skipped_by_avoid)[:5]),
+            print("  avoided  : %d kept out by the avoid list (%s%s)"
+                  % (len(skipped_by_avoid), ", ".join(sorted(skipped_by_avoid)[:5]),
                      " ..." if len(skipped_by_avoid) > 5 else ""))
-        nxt_entry = next((e["target"] for e, st in rows if st != "done (stack cache)"), None)
-        print("  next    : %s" % (nxt_entry or "nothing left to do"))
-        if todo:
-            # SAY WHAT A RUN WOULD DO, because the list above reads like a
-            # plan and is not one.  `--run` builds what is MISSING; it never
-            # updates a package that is installed, however far behind the
-            # book it is.  On a system built from an older book that is half
-            # the tree marked "(update available)", and it looked like
-            # `stack media --run` was about to rebuild glib2.
-            print("  to build (missing): " + ", ".join(a for a, _ in todo[:6])
-                  + (" ..." if len(todo) > 6 else ""))
-            print("    %d missing in total.  Installed packages are NOT"
-                  " touched by --run," % len(todo))
-            print("    whatever the book now carries: \"book is newer\" is a"
-                  " report, not a plan.")
-            print("    one package, deliberately:  packagemanager update"
-                  " <name> --run")
+        print()
+        _stack_overview(args.name, path, rows, _done_any, avoid)
+        if not getattr(args, "full", False):
+            print("  every package, with its version:  --status --full")
         if getattr(args, "full", False):
             print()
             if pkgs:
                 _print_table(("NAME", "INSTALLED", "AVAILABLE", "STATE"),
-                             [[a] + list(_book_state(gather_user(a), v)) for a, v in pkgs])
-        else:
-            print("  (full tree: --status --full)")
-        print("  state   : %s" % _stack_state_file(path))
+                             [[a] + list(_pstate[(a, v)]) for a, v in pkgs])
         return
 
     if not args.run:
@@ -19427,8 +20344,30 @@ def cmd_stack(args):
         _kgf = _tf.NamedTemporaryFile("w", prefix="pm-stack-failed.", delete=False)
         _kgf.close()
         os.environ["PM_STACK_FAILED_FILE"] = _kgf.name
+    # ONE STACK RUN AT A TIME (1.14.577).  Two at once build the same
+    # packages in the same homes; the overview showed one run on
+    # mpv-extended while another failed the app entries.
+    _alive = _stack_runs_alive()
+    if _alive:
+        for _sn, _pid, _k in _alive:
+            printError("stack %s is running already (pid %d, on %s)" % (_sn, _pid, _k))
+        printInfo("  watch it:  packagemanager stack %s --overview" % _alive[0][0])
+        sys.exit(1)
+    _STACK_CUR.update(failed=_kg_failed)
+    _ran = None         # the entry that ran last: did it leave /dev a file?
     for _pos, (e, state) in enumerate(rows, 1):
+        if _ran is not None and _dev_guard("%s %s" % (_ran[1]["kind"], _ran[1]["target"])):
+            _stack_blame_dev(args, _kg_failed, _ran)
+        _ran = None
         kind, target = e["kind"], e["target"]
+        _STACK_CUR.update(path=path, e=e, since=time.time())
+        _stack_current_set(path, e)
+        # where `install` says which package of its plan it is on
+        try:
+            os.unlink(_stack_plan_file(path))
+        except OSError:
+            pass
+        os.environ["PM_STACK_PLAN_FILE"] = _stack_plan_file(path)
         # CHECKED AGAIN WHERE IT WOULD RUN (1.14.529).  The plan judged
         # app-users done before shadow-pam ran -- and shadow-pam rewrote
         # /etc/pam.d/su without app-users' pam_exec line ("services.stack
@@ -19436,9 +20375,8 @@ def cmd_stack(args):
         # cached cfg/check whose check fails NOW runs, whatever the plan said.
         if (state == "done (stack cache)" and kind in ("cfg", "check")
                 and e["opts"].get("expect")
-                and subprocess.run(["/bin/bash", "-c", e["opts"]["expect"]],
-                                   stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL).returncode != 0):
+                and _run_probe(e["opts"]["expect"],
+                               "%s %s" % (kind, target)).returncode != 0):
             printWarning("  %s %s: an earlier step of this run undid it -- running"
                          " it again" % (kind, target))
             state = "run"
@@ -19447,6 +20385,7 @@ def cmd_stack(args):
             continue
         # the entry's place in the file: with --keep-going, done + 1 repeats
         printHeader("stack (%d/%d): %s %s" % (_pos, len(rows), kind, _app_label(e) if kind == "app" else target))
+        _ran = (path, e, _STACK_CUR["since"])
         # A BOOK ENTRY CAN BECOME A CLONE.  elogind is `book ... url=...`,
         # and its kind only turns into "git" when the judging finds it absent
         # from the book -- after the early --no-git filter has run.  So the
@@ -19529,10 +20468,15 @@ def cmd_stack(args):
                 # Makefile's "no OpenCV pkg-config module", a second failure
                 # that said nothing new.  A need that failed in this run skips
                 # the entry, named as the reason.
+                # ...UNLESS IT IS INSTALLED NOW (1.14.576): a need that failed
+                # once and was built later in the run -- by an entry that
+                # depends on it, or a retry -- is there; mpv-extended was
+                # skipped "needs mpv" with mpv installed.
                 _gone = _stack_failed_earlier()
                 _failed_need = [x.strip() for x in
                                 (e["opts"].get("needs") or "").replace(",", " ").split()
-                                if x.strip() and x.strip().lower() in _gone]
+                                if x.strip() and x.strip().lower() in _gone
+                                and gather_user(_resolve_need(x.strip())).state != "installed"]
                 if _failed_need:
                     printError("skipped %s %r: it needs %s, which failed earlier"
                                " in this run" % (kind, target, ", ".join(_failed_need)))
@@ -19660,9 +20604,15 @@ def cmd_stack(args):
                 if os.path.isfile(os.path.join(stack_dir, "app-users.conf")):
                     _cenv.setdefault("APP_USERS_CONF",
                                      os.path.join(stack_dir, "app-users.conf"))
+            _elog = _stack_entry_log(path, e)
+            try:
+                os.makedirs(os.path.dirname(_elog), exist_ok=True)
+            except OSError:
+                pass
             rc = subprocess.run(["lfs-helper", "run-script", "--user", "root",
                                  "--as-root", "--script", sp,
-                                 "--phase", "all", "--name", ""],
+                                 "--phase", "all", "--name", "",
+                                 "--log", _elog],
                                 env=_cenv).returncode
             if rc != 0:
                 printError("stack stopped at %s %r (exit %d, %d of %d done)."
@@ -19691,16 +20641,29 @@ def cmd_stack(args):
         _expect_ok = True
         if _expect:
             printInfo("  checking what %s was built with: %s" % (target, _expect))
-            _erc = subprocess.run(["/bin/bash", "-c", _expect],
-                                  stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL).returncode
-            if _erc != 0 and e["kind"] == "book":
+            _pr = _run_probe(_expect, "%s %s" % (kind, target))
+            _erc = _pr.returncode
+            if _erc != 0 and e["kind"] == "book" and not _pr.broke_dev:
                 _erc = _expect_rebuild_once(path, e, target, _expect)
             if _erc != 0:
                 _expect_ok = False
                 printError("%s installed, but the feature check failed:" % target)
                 printError("    %s" % _expect)
-                if e["kind"] == "cfg":
+                if _pr.broke_dev:
+                    # the CHECK did it, not the package: no rebuild, no
+                    # "missing feature" -- the stack line is what to fix
+                    printWarning("  The check itself is wrong: it wrote over a device"
+                                 " node.  Fix expect= for %s" % target)
+                    printWarning("  in %s; this entry is not recorded as done"
+                                 " until it passes." % path)
+                    _stack_failed_note(path, e, _STACK_CUR["since"],
+                                       where="its expect= wrote over a device node"
+                                             " -- fix the check in the stack file")
+                    if getattr(args, "keep_going", False) \
+                            and (kind, target) not in _kg_failed:
+                        _kg_failed.append((kind, target))
+                    _expect_msg_done = True
+                elif e["kind"] == "cfg":
                     # A cfg STEP HAS NO OPTIONAL DEPENDENCIES.  Its check is
                     # what the step keeps true; after running it, that is
                     # still false -- the step's own output above says why.
@@ -19798,6 +20761,10 @@ def cmd_stack(args):
                              _cfg_sum(e, stack_dir) if kind in ("cfg", "check")
                              else _app_sum(e) if kind == "app" else None)
         done += 1
+    if _ran is not None and _dev_guard("%s %s" % (_ran[1]["kind"], _ran[1]["target"])):
+        _stack_blame_dev(args, _kg_failed, _ran)
+    _stack_current_clear(path)
+    _STACK_CUR.clear()
     if _kg_failed:
         _stack_keep_going_report(args, _kg_failed, len(rows))
     # A SECOND PASS IS PART OF THE JOB, not an afterthought.
@@ -20725,8 +21692,7 @@ def _ov_path(label, path, note=""):
 
 
 def cmd_overview(args):
-    have_systemd = (os.path.isdir("/run/systemd/system")
-                    or bool(shutil.which("systemctl")))
+    have_systemd = _system_is_systemd()
     init = "systemd" if have_systemd else "SysV"
 
     printHeader("tools")
@@ -20806,6 +21772,28 @@ def cmd_overview(args):
               "  lfs-kernel status")
 
 
+def _system_is_systemd(root="/"):
+    """Does systemd boot THIS system?  (1.14.564, one place for the question.)
+
+    Three places asked it, two of them by /usr/lib/systemd/system -- which
+    BLFS packages fill with their unit files on a SysV system too (dbus,
+    cups, bluez, pipewire), so a machine that has booted SysV from its first
+    day was told "system : systemd" and offered the systemd book.  What
+    boots it decides: /usr/sbin/init is systemd's, or it is sysvinit's.  In
+    a chroot that is the tree's init, which is the system being built."""
+    for p in ("usr/sbin/init", "sbin/init"):
+        p = os.path.join(root, p)
+        if os.path.lexists(p):
+            return os.path.basename(os.path.realpath(p)) == "systemd"
+    return os.path.isdir(os.path.join(root, "run/systemd/system"))
+
+
+def _config_writable():
+    if os.path.exists(CONFIG_PATH):
+        return os.access(CONFIG_PATH, os.W_OK)
+    return os.access(os.path.dirname(CONFIG_PATH) or ".", os.W_OK)
+
+
 def _warn_init_mismatch():
     """The BLFS book's init flavour should match the system's.
 
@@ -20816,8 +21804,7 @@ def _warn_init_mismatch():
     reasonable choice -- the SysV book is no longer maintained -- so this is
     asked ONCE and the answer is recorded.  A different mismatch (the pair
     changing direction, or a different book) asks again."""
-    have_systemd = (os.path.isdir("/usr/lib/systemd/system")
-                    or bool(shutil.which("systemctl")))
+    have_systemd = _system_is_systemd()
     book = _current_blfs_book()
     if not book:
         return
@@ -20845,6 +21832,12 @@ def _warn_init_mismatch():
     # check, lfs get-sources -- nobody sees it, and input() waited for an
     # answer to a question that was never shown.  first_run_setup asks the
     # same of both.
+    # AN ANSWER THAT CANNOT BE KEPT IS NOT ASKED FOR (1.14.564): as the user,
+    # "y" ended in "could not save the answer; it will ask again".
+    if not _config_writable():
+        printInfo("To keep this book and stop the warning: run packagemanager once"
+                  " as root and answer y.")
+        return
     if sys.stdin.isatty() and sys.stdout.isatty():
         if ask_yes_no("Keep using this book, and stop this warning?"):
             cfg = load_config()
@@ -21286,6 +22279,9 @@ def _build_parser():
                    help="rebuild git entries even when their program is on PATH")
     p.add_argument("--status", action="store_true",
                    help="how far this stack has got, and what is next")
+    p.add_argument("--overview", action="store_true",
+                   help="per stack file: entries done, failed, left, and the one "
+                        "a run is on now (quick; --status says more)")
     p.add_argument("--no-git", action="store_true",
                    help="skip git and tarball entries (the extras); useful "
                         "before git itself is built")
@@ -21855,6 +22851,13 @@ def main():
     # `service <name> status` on a service that is not running, which is the
     # one command people put in an `if`.  Only a non-zero INT becomes the exit
     # status; a command that returns something else (or nothing) is unchanged.
+    # --yes REACHES EVERY HELPER, WHATEVER THE COMMAND (1.14.588).  Only the
+    # stack command exported it, so `install git --run --yes` (setup-system's
+    # bootstrap) ran `lfs-helper install-profile`, which asked "append a loop
+    # to /etc/profile ... [Y/n]" in the middle of an unattended night.
+    if getattr(args, "yes", False):
+        os.environ["PM_YES"] = "1"
+        os.environ["LFS_ASSUME_YES"] = "1"
     rc = args.func(args)
     if isinstance(rc, int) and not isinstance(rc, bool) and rc != 0:
         sys.exit(rc)
@@ -21864,6 +22867,14 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
+        try:
+            _stop_build_leftovers("/", _build_account_uids(), say=printWarning)
+        except Exception:
+            pass
+        try:
+            _stack_interrupted()
+        except Exception:
+            pass
         sys.exit(130)
     except BrokenPipeError:
         try:

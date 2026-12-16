@@ -1,6 +1,6 @@
 #!/bin/bash
 # net-wifi.sh -- REPORT what is still missing to bring a wireless link up.
-# AI-modified: Claude Opus 5.5 (1.14.547)
+# AI-modified: Claude Opus 5.5 (1.14.579)
 # Builds nothing, and writes nothing unless net-wifi.conf asks for it
 # (WRITE=yes, COPY_WPA=yes, USB_RENAME=yes, DISABLE_MISSING=yes -- all off
 # by default).  Every line names a file or a binary and says whether it is
@@ -489,11 +489,27 @@ if command -v iptables >/dev/null 2>&1; then
         *)           _ipt_kind=unknown ;;
     esac
     note "iptables: $_ipt  -> $_ipt_kind"
-    # what the kernel offers.  /proc/net/nf_tables exists when nf_tables is
-    # loaded or built in; the module names are the fallback.
-    _k_nft=no; _k_legacy=no
+    # WHAT THE KERNEL THIS SYSTEM BOOTS OFFERS -- its config, not the
+    # running one (1.14.579).  In the chroot the running kernel is the
+    # host's, and a built-in nf_tables (=y) has no module and no
+    # /proc/net/nf_tables: "kernel with no nf_tables" for a config that has
+    # it.  The config lfs-kernel installed (its ESP, kernel.local first),
+    # else /boot's, else the running one's; the module scan last.
+    _k_nft=no; _k_legacy=no; _kcf=""
+    _kesp="$(sed -n 's/^ESP=["'"'"']*\([^"'"'"']*\).*/\1/p' \
+             "${PKGUSR_ETC:-/etc/pkgusr}/kernel.local" "${PKGUSR_ETC:-/etc/pkgusr}/kernel.conf" 2>/dev/null | head -n1)"
+    for _c in $(ls -t ${_kesp:+"$_kesp"/config-*} /boot/config-* 2>/dev/null) /proc/config.gz; do
+        [ -r "$_c" ] && { _kcf="$_c"; break; }
+    done
+    if [ -n "$_kcf" ]; then
+        _kct="$(case "$_kcf" in *.gz) zcat "$_kcf" ;; *) cat "$_kcf" ;; esac 2>/dev/null)"
+        printf '%s\n' "$_kct" | grep -qE '^CONFIG_NF_TABLES=[ym]$' && _k_nft=yes
+        printf '%s\n' "$_kct" | grep -qE '^CONFIG_IP_NF_IPTABLES=[ym]$' && _k_legacy=yes
+        note "kernel config: $_kcf"
+    else
     { [ -e /proc/net/nf_tables ]       || grep -qw nf_tables /proc/modules 2>/dev/null       || [ -e "/lib/modules/$(uname -r)/kernel/net/netfilter/nf_tables.ko" ]       || [ -e "/lib/modules/$(uname -r)/kernel/net/netfilter/nf_tables.ko.xz" ]; }         && _k_nft=yes
     { grep -qw ip_tables /proc/modules 2>/dev/null       || [ -e "/lib/modules/$(uname -r)/kernel/net/ipv4/netfilter/ip_tables.ko" ]       || [ -e "/lib/modules/$(uname -r)/kernel/net/ipv4/netfilter/ip_tables.ko.xz" ]       || [ -d /proc/net/ip_tables_names ]       || [ -e /proc/net/ip_tables_names ]; }         && _k_legacy=yes
+    fi
     note "kernel: nf_tables=$_k_nft  ip_tables(legacy)=$_k_legacy"
     if [ "$_ipt_kind" = legacy ] && [ "$_k_legacy" = no ]; then
         warn "a LEGACY iptables on a kernel with no ip_tables: every rule will fail"

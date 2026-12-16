@@ -1,6 +1,6 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.562)
-# cursor -- the mouse cursor's size, on the fly, for every program at once.
+# AI-modified: Claude Opus 5.5 (1.14.589)
+# cursor -- the mouse cursor's size, for every program, from the login on.
 #
 #   cursor                 the size and theme now, and the sizes the theme has
 #   cursor <size>          that size (24, 32, 48, 64, ...)
@@ -8,17 +8,29 @@
 #   cursor reset           back to 24
 #   cursor theme <name>    another cursor theme (cursor theme: the list)
 #
-# SWAY DRAWS THE CURSOR.  `seat * xcursor_theme <theme> <size>` changes it in
-# the compositor, which draws it for itself and for every program that only
-# names the shape it wants (the cursor-shape protocol): GTK 4, GTK 3 from
-# 3.24.49, Qt 6, foot, Chromium and Electron, Firefox.  That is the change
-# "on the fly", and it reaches the programs of every account alike -- the
-# application accounts too.  Sway also passes the size on to what it starts
-# (XCURSOR_SIZE), and the application launchers hand it to their account,
-# for the few programs that still draw their own cursor.
+# ONE PLACE, READ BEFORE SWAY (1.14.589).  "the cursor is not working as it
+# seems like everything sets its cursor on its own ... id like to set the
+# cursor before sway so everything has to use the bigger cursor size".
+# Each kind of program asks somewhere else, so the one setting --
+# /etc/sysconfig/cursor -- is written to every place they ask:
+#   /etc/profile.d/cursor.sh    XCURSOR_THEME/XCURSOR_SIZE at every login,
+#                               every account (the app accounts' `su -`
+#                               too), so sway and all it starts have them:
+#                               Qt, foot, mpv, Xwayland programs
+#   GTK 3 and 4 on Wayland      read org.gnome.desktop.interface, and with
+#                               no dconf that is the schema's default (24)
+#                               whatever else says: a schema override
+#                               makes the default this size, for everyone
+#   /usr/share/icons/default    the theme programs fall back to
+#   sway                        `seat * xcursor_theme`, now and in your
+#                               config: sway's own cursor, and every
+#                               program that only names the shape
+# The system part needs root: run as yourself, it asks for root's password
+# (su).  New programs get the new size; running ones keep theirs until
+# they start again, and sway's environment until the next login.
 #
-# Kept: the same line in your sway config, so the next session starts so.
-# A hotkey in the sway config, if you like:
+# A hotkey in the sway config, if you like (it asks for nothing there:
+# sway's cursor now, the rest at the next `cursor` in a terminal):
 #     bindsym $mod+Shift+plus  exec cursor +
 #     bindsym $mod+Shift+minus exec cursor -
 set -u
@@ -29,13 +41,24 @@ ladder="16 24 32 40 48 56 64 72 80 96 112 128 144 160 192 224 256"
 die()  { echo "cursor: $*" >&2; exit 1; }
 note() { echo "$*"; }
 
-# the size and theme now: the config's line, else sway's environment
+R="${CURSOR_ROOT:-}"           # tests: a tree instead of /
+SYSCONF="$R/etc/sysconfig/cursor"
+
+# the size and theme now: sway's config line, where there is one (a hotkey
+# changes only that one); else the one setting; else the environment
 now_size=""; now_theme=""
 if [ -r "$conf" ]; then
     read -r now_theme now_size < <(awk '$1 == "seat" && $3 == "xcursor_theme" { print $4, $5; exit }' "$conf")
 fi
+if [ -z "$now_size" ] && [ -r "$SYSCONF" ]; then
+    now_theme="$(sed -n 's/^XCURSOR_THEME=//p' "$SYSCONF" | tr -d "\"'" | head -n1)"
+    now_size="$(sed -n 's/^XCURSOR_SIZE=//p' "$SYSCONF" | tr -d "\"'" | head -n1)"
+fi
 now_size="${now_size:-${XCURSOR_SIZE:-24}}"
-now_theme="${now_theme:-${XCURSOR_THEME:-default}}"
+now_theme="${now_theme:-${XCURSOR_THEME:-}}"
+if [ -z "$now_theme" ] || [ "$now_theme" = default ]; then
+    if [ -d "$R/usr/share/icons/Adwaita/cursors" ]; then now_theme=Adwaita; else now_theme=default; fi
+fi
 
 # where a theme's cursors are (a theme without its own follows Inherits=)
 theme_dirs() {
@@ -75,8 +98,63 @@ themes() {
     done < <(theme_dirs) | sort -u
 }
 
+# THE SYSTEM PART (root): every place a program looks, from one setting
+system_apply() {   # <theme> <size>
+    local t="$1" s="$2" sd c owner
+    mkdir -p "$R/etc/sysconfig" "$R/etc/profile.d"
+    printf '# the mouse cursor, for every program and account -- `cursor` writes it\nXCURSOR_THEME=%s\nXCURSOR_SIZE=%s\n' \
+        "$t" "$s" > "$SYSCONF"
+    chmod 644 "$SYSCONF"
+    cat > "$R/etc/profile.d/cursor.sh" <<'PROFILE'
+# the mouse cursor -- written by `cursor`; the setting: /etc/sysconfig/cursor
+if [ -r /etc/sysconfig/cursor ]; then
+    . /etc/sysconfig/cursor
+    export XCURSOR_THEME XCURSOR_SIZE
+fi
+PROFILE
+    chmod 644 "$R/etc/profile.d/cursor.sh"
+    # GTK: the schema's default, for every account (no dconf: nothing else is read)
+    sd="$R/usr/share/glib-2.0/schemas"
+    if [ -f "$sd/org.gnome.desktop.interface.gschema.xml" ]; then
+        printf "# the mouse cursor -- written by \`cursor\`\n[org.gnome.desktop.interface]\ncursor-theme='%s'\ncursor-size=%s\n" \
+            "$t" "$s" > "$sd/90_cursor.gschema.override"
+        chmod 644 "$sd/90_cursor.gschema.override"
+        if command -v glib-compile-schemas >/dev/null 2>&1; then
+            # compiled by whoever owns the compiled file, so it stays theirs
+            c="$sd/gschemas.compiled"
+            owner="$(stat -c %U "$c" 2>/dev/null)"
+            if [ -n "$owner" ] && [ "$owner" != root ] \
+               && su -s /bin/sh "$owner" -c "glib-compile-schemas '$sd'" 2>/dev/null; then :
+            else
+                glib-compile-schemas "$sd" 2>/dev/null || note "  !! glib-compile-schemas failed -- GTK keeps its own size"
+            fi
+        fi
+    fi
+    # the theme a program falls back to -- only a file of ours, or none
+    c="$R/usr/share/icons/default/index.theme"
+    if [ ! -e "$c" ] || grep -q 'written by `cursor`' "$c" 2>/dev/null; then
+        mkdir -p "$(dirname "$c")"
+        printf '# written by `cursor`\n[Icon Theme]\nName=Default\nInherits=%s\n' "$t" > "$c"
+        chmod 644 "$c"
+    fi
+    note "cursor: $s ($t) for every program and account, from the next start on"
+}
+
 apply() {   # <theme> <size>
-    local t="$1" s="$2" live=0
+    local t="$1" s="$2" live=0 me
+    if [ "$(id -u)" = 0 ]; then
+        system_apply "$t" "$s"
+    elif [ -t 0 ]; then
+        me="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+        note "cursor: for every program and account -- root's password:"
+        su root -c "$(printf '%q ' "$me" --system "$t" "$s")" \
+            || note "  not for every program (su failed): sway's own cursor only"
+    else
+        note "cursor: no terminal to ask for root's password -- sway's own cursor only;"
+        note "  for every program: cursor $s, in a terminal"
+    fi
+    # root with no sway of its own: the system part was all
+    [ -n "${SWAYSOCK:-}" ] || [ -f "$conf" ] || [ "$(id -u)" != 0 ] || return 0
     if command -v swaymsg >/dev/null 2>&1 && swaymsg -q seat '*' xcursor_theme "$t" "$s" 2>/dev/null; then
         live=1
     fi
@@ -119,6 +197,11 @@ step() {   # <+|-> -> the next size up or down
 }
 
 case "${1:-}" in
+    --system)
+        # the root part, as `cursor` runs it through su
+        [ "$(id -u)" = 0 ] || die "--system needs root"
+        [ -n "${2:-}" ] && [ -n "${3:-}" ] || die "--system <theme> <size>"
+        system_apply "$2" "$3" ;;
     "")
         sizes="$(theme_sizes "$now_theme" 2>/dev/null)"
         note "cursor: $now_size ($now_theme)"

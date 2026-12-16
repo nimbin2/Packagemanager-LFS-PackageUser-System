@@ -1,7 +1,7 @@
 # apps.stack -- desktop applications: a document viewer, an image viewer, a
 # partition editor, an office suite, a mail client and Signal.
-# stack-version: 1.14.563
-# AI-modified: Claude Opus 5.5 (1.14.539)
+# stack-version: 1.14.591
+# AI-modified: Claude Opus 5.5 (1.14.574)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -33,7 +33,7 @@ include avoid
 #                ...?q={URL} the same; with nothing typed, URL
 #                ~/          the ACCOUNT's home (--download-dir ~/Shared)
 #   share=     what it may reach of YOUR session: display, audio, camera,
-#              umpv (hand videos to the one shared player), comma
+#              player (push links into your mpv-extended), comma
 #              separated; slim = display, full = display,audio,camera, no
 #   dir=       yes: /home/Shared/<Account>, linked as ~/Shared in both
 #              homes.  no: what it downloads stays in the account

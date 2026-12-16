@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.558)
+# AI-modified: Claude Opus 5.5 (1.14.590)
 # lfs-backup -- back up the configuration files you changed, and put them on
 # another system without overwriting anything there.
 #
@@ -24,6 +24,15 @@
 #                                        one: diff, then keep live / take new /
 #                                        take new for all the rest / edit both /
 #                                        skip
+#   lfs-backup merge ARCHIVE --auto      without a question (setup-system):
+#                                        every .new is taken; /etc/fstab gets
+#                                        the backup's mounts with this system's
+#                                        / and swap; the account databases
+#                                        stay .new, listed
+#   lfs-backup merged [--diff]           what the merges did: the files the
+#                                        backup replaced (yours kept beside),
+#                                        fstab merged, .new left; --diff
+#                                        shows each change
 #   lfs-backup sections [ARCHIVE]        the section names to pick from
 #   lfs-backup plan ARCHIVE [FILE]       write a restore plan to edit: one
 #                                        line per file, restore or skip, and
@@ -101,13 +110,16 @@
 # accounts' logins): created 0600, root.
 set -u
 
-VERSION="1.3.17"
+VERSION="1.3.22"
 PROG="lfs-backup"
 CONF="${LFS_BACKUP_CONF:-/etc/pkgusr/backup.conf}"
 # ROOT: the tree to read from (create) and write to (restore).  / on a
 # running system; a mounted new system's root when restoring into it.
 ROOT="${LFS_BACKUP_ROOT:-/}"
 ROOT="${ROOT%/}"
+# what the merges replaced, and the log of it (1.3.21): `lfs-backup merged`
+MERGED_DIR="$ROOT/var/lib/lfs-backup/merged"
+MERGED_LOG="$ROOT/var/lib/lfs-backup/merged.log"
 RUN=0
 PLAN=""
 MISSING_ONLY=0
@@ -115,6 +127,7 @@ MAKE_DIRS=0
 ONLY=""
 SKIP=""
 ACCOUNTS=""
+AUTO=0
 TMPD=""
 trap '[ -n "$TMPD" ] && rm -rf "$TMPD"' EXIT
 
@@ -961,7 +974,7 @@ do_restore() {
 
     local scope name mode owner group link label unit rel target o g planned
     local created=() created_u=() same=() news=() skipped=() modediff=() unselected=0 planskip=0 unplanned=0
-    local nouser=0 nodir=() mergedkeep=0 waited=0 madedirs=() seenlist=() linkleft=()
+    local nouser=0 nodir=() mergedkeep=0 waited=0 madedirs=() seenlist=() linkleft=() gitdirs=()
     local seen; seen="$(seen_file "$a")"
     local have_seen=0; [ -f "$seen" ] && have_seen=1
     [ -n "$PLAN" ] && { load_plan "$PLAN"; note "restoring by plan $PLAN"; }
@@ -1005,10 +1018,24 @@ do_restore() {
         fi
     done < "$tmp/manifest"
 
+    # WHAT A STACK STEP WRITES IS THE STEP'S (1.3.22): an archive made before
+    # lfs-helper knew it carries /usr/bin/sway-session as yours, and the
+    # merge put the old system's over this version's.  Left out here.
+    local -A steps_own=()
+    local sp
+    while IFS= read -r sp; do
+        [ -n "$sp" ] && steps_own[$sp]=1
+    done < <(grep -ohE '>[[:space:]]*"?/(usr|opt)/[A-Za-z0-9._/+@-]+' \
+                  "$ROOT/etc/pkgusr/stacks/"*.sh 2>/dev/null \
+             | sed -E 's/^>[[:space:]]*"?//')
+    local stepsown=()
     while IFS=$'\t' read -r scope name mode owner group link label unit; do
         case "$scope" in ''|\#*) continue ;; esac
         label="${label:-$scope}"
         selected "$scope" "$label" || { unselected=$((unselected + 1)); continue; }
+        if [ "$scope" = system ] && [ -n "${steps_own[$name]:-}" ]; then
+            stepsown+=("$name"); continue
+        fi
         local whole_unit=0
         if [ "${unit#=}" != "${unit:-}" ] && [ "$scope" != app ]; then
             [ "${wh_state[$unit]}" = used ] && continue
@@ -1135,6 +1162,7 @@ do_restore() {
             waited=$((waited + 1))
         elif cmp -s "$src" "$target"; then
             same+=("$target")
+            case "$target" in */HEAD) gitdirs+=("$(dirname "$target")") ;; esac
             [ "$(stat -L -c %a "$target")" = "$mode" ] \
                 || modediff+=("$target is $(stat -L -c %a "$target"), backup had $mode")
             continue
@@ -1165,10 +1193,33 @@ do_restore() {
         fi
         if [ "$dest" = "$target" ]; then
             created+=("$target  ($mode $o:$g)"); created_u+=("${unit:--}")
+            case "$target" in */HEAD) gitdirs+=("$(dirname "$target")") ;; esac
         else
             news+=("$dest  ($why)")
         fi
     done < "$tmp/manifest"
+
+    # A GIT DIRECTORY NEEDS ITS EMPTY DIRECTORIES (1.3.20).  The archive
+    # carries files; a hub whose refs live in packed-refs has refs/heads and
+    # refs/tags empty, so it came back without refs/ -- and git called it
+    #     fatal: repository '/srv/git/mpv-extended.git' does not exist
+    # Made for every restored git directory (bare hub or .git), owned and
+    # moded like it -- also on a second run, for a restore made before this.
+    local gd gx gmade=0
+    for gd in ${gitdirs[@]+"${gitdirs[@]}"}; do
+        [ -d "$gd/objects" ] || [ -f "$gd/packed-refs" ] || continue
+        for gx in refs refs/heads refs/tags objects objects/info objects/pack; do
+            [ -d "$gd/$gx" ] && continue
+            gmade=$((gmade + 1))
+            [ "$RUN" = 1 ] || continue
+            mkdir "$gd/$gx" && chown --reference="$gd" "$gd/$gx" && chmod --reference="$gd" "$gd/$gx" \
+                || warn "cannot create $gd/$gx"
+        done
+    done
+    if [ "$gmade" -gt 0 ]; then
+        say ""
+        say "git directories: $gmade empty director$([ "$gmade" = 1 ] && echo y || echo ies) the archive does not carry (refs/heads ...) $([ "$RUN" = 1 ] && echo made || echo 'would be made')"
+    fi
 
     if [ "$RUN" = 1 ] && [ "${#seenlist[@]}" -gt 0 ]; then
         mkdir -p "$(dirname "$seen")" && chmod 700 "$(dirname "$seen")"
@@ -1246,6 +1297,10 @@ do_restore() {
     done
     [ "$nwu" -gt 0 ] && say "    to take the backup's: move it away (mv DIR DIR.old), then restore again"
     [ "$unselected" -gt 0 ] && say "not selected (--only/--skip): $unselected"
+    if [ "${#stepsown[@]}" -gt 0 ]; then
+        say "left to the stack steps that write them: ${#stepsown[@]}"
+        for target in "${stepsown[@]}"; do say "    $target"; done
+    fi
     [ "$planskip" -gt 0 ] && say "skip in the plan: $planskip"
     [ "$unplanned" -gt 0 ] && say "not in the plan: $unplanned  (left alone)"
     say ""
@@ -1292,6 +1347,8 @@ do_sections() {
 #      swap lines.  An fstab is never taken whole: `a` took the old
 #      system's /swapfile line over this one's /swap/swapfile, and
 #      `swapon -a` failed at boot on a file this system does not have.
+#      The screen shows what m writes, and the backup's lines it leaves
+#      out (1.3.18); m writes it.  d shows the raw diff.
 #   e  edit: vimdiff live .new (MERGE_TOOL overrides), then ask again
 #   s  skip, decide later        q  stop here
 # The account databases (passwd, group, shadow, gshadow) cannot be taken
@@ -1346,8 +1403,27 @@ do_merge() {
     done < "$tmp/manifest"
     [ "${#list[@]}" -gt 0 ] || { note "no .new files from this archive -- nothing to merge"; return 0; }
     local i=0 total="${#list[@]}"
+    # WHAT A MERGE CHANGED IS KEPT (1.3.21).  "as its a fresh system i hope
+    # we automerge ... we just should inform at the end maybe or provide a
+    # command to see what was overwritten/merged".  Every live file a merge
+    # replaces is copied first to $MERGED_DIR/<run>/<path>, and each file's
+    # fate is a line of $MERGED_LOG: `lfs-backup merged` reads them.
+    local mstamp; mstamp="$(date +%Y%m%d-%H%M%S)"
+    _merge_keep() {   # <target> <took|merged|kept|left>
+        local rel="${1#"$ROOT"}"
+        mkdir -p "$(dirname "$MERGED_LOG")" 2>/dev/null
+        if [ -e "$1" ] && { [ "$2" = took ] || [ "$2" = merged ]; }; then
+            mkdir -p "$MERGED_DIR/$mstamp$(dirname "$rel")" 2>/dev/null \
+                && cp -p "$1" "$MERGED_DIR/$mstamp$rel" 2>/dev/null
+            chmod 700 "$MERGED_DIR" 2>/dev/null
+        fi
+        printf '%s\t%s\t%s\n' "$mstamp" "$2" "$rel" 2>/dev/null >> "$MERGED_LOG"
+        chmod 600 "$MERGED_LOG" 2>/dev/null
+        return 0
+    }
     # TAKE: the backup's content into the live file (owner and mode stay)
     _merge_take() {
+        _merge_keep "$1" took
         if [ -e "$1" ]; then
             cat "$1.new" > "$1" || { warn "could not write $1"; return 1; }
         else
@@ -1355,6 +1431,55 @@ do_merge() {
         fi
         rm -f "$1.new"
     }
+    # WITHOUT A QUESTION (1.3.19).  setup-system waited at step 4 -- and
+    # again at 8 -- for a key while the night went by: "auto replace all
+    # files except the fstab file we need to merge as otherwise the wrong
+    # partition will get mounted for root".  fstab gets what m writes; the
+    # account databases cannot be taken whole and stay for a person.
+    local left=() rel
+    if [ "$AUTO" = 1 ]; then
+        for target in "${list[@]}"; do
+            i=$((i + 1))
+            rel="$(printf '%s' "$target" | sed "s#^$ROOT##")"
+            if printf '%s' "$rel" | grep -qE "$ALWAYS_NEW"; then
+                left+=("$target"); _merge_keep "$target" left; continue
+            fi
+            if [ "$rel" = /etc/fstab ]; then
+                [ -e "$target" ] || { left+=("$target"); _merge_keep "$target" left; continue; }
+                local mt; mt="$(mktemp)" || { left+=("$target"); continue; }
+                fstab_merge "$target" "$target.new" > "$mt"
+                if cmp -s "$mt" "$target"; then
+                    rm -f "$target.new"
+                    say "  [$i/$total] $target: the backup has no mount this system lacks -- kept"
+                    kept=$((kept + 1))
+                    _merge_keep "$target" kept
+                elif _merge_keep "$target" merged && cat "$mt" > "$target"; then
+                    rm -f "$target.new"
+                    say "  [$i/$total] $target: the backup's mounts; / and swap stay this system's"
+                    took=$((took + 1))
+                else
+                    warn "could not write $target"; left+=("$target")
+                fi
+                rm -f "$mt"
+                continue
+            fi
+            if _merge_take "$target"; then
+                say "  [$i/$total] took the backup: $target"; took=$((took + 1))
+            else
+                left+=("$target")
+            fi
+        done
+        exec 3<&-
+        say ""
+        note "kept live: $kept   took backup: $took   left for later: ${#left[@]}"
+        if [ "${#left[@]}" -gt 0 ]; then
+            note "these stay .new -- one by one:  $PROG merge $a"
+            for target in "${left[@]}"; do note "    $target"; done
+        fi
+        [ "$took" = 0 ] || note "what it replaced, yours kept beside:  $PROG merged"
+        make_mountpoints
+        return 0
+    fi
     for target in "${list[@]}"; do
         i=$((i + 1))
         local takeable=1 bulk=1 rel fstab=0
@@ -1370,7 +1495,28 @@ do_merge() {
         while :; do
             say ""
             say "=== [$i/$total] $target"
-            if [ ! -e "$target" ]; then
+            if [ "$fstab" = 1 ] && [ -e "$target" ]; then
+                # WHAT [m] WRITES, FIRST (1.3.18).  The raw diff showed the old
+                # system's / and swap lines as if they would be taken -- they
+                # never are -- and the result of m only after m was pressed:
+                # "here its kinda hard to see whats actually getting taken".
+                local mt drop
+                mt="$(mktemp)" || continue
+                fstab_merge "$target" "$target.new" > "$mt"
+                if cmp -s "$mt" "$target"; then
+                    say "    [m] would change nothing: the backup has no mount this system lacks"
+                else
+                    say "    what [m] writes -- the backup's mounts; / and swap stay this system's:"
+                    diff -u --label "now: $target" --label "after m: $target" "$target" "$mt" \
+                        | sed 's/^/    /' | head -n "${MERGE_LINES:-60}"
+                fi
+                drop="$(awk 'FNR == NR { live[$0] = 1; next }
+                             $0 !~ /^[[:space:]]*(#|$)/ && ($2 == "/" || $3 == "swap") && !($0 in live)' \
+                            "$target" "$target.new")"
+                [ -z "$drop" ] || say "    left out of the backup (the old system's / and swap):" \
+                    "$(printf '\n%s' "$drop" | sed 's/^./      &/')"
+                rm -f "$mt"
+            elif [ ! -e "$target" ]; then
                 say "    (no live file: only the .new exists)"
             else
                 diff -u --label "live: $target" --label "backup: $target.new" \
@@ -1379,7 +1525,7 @@ do_merge() {
                 [ "$nl" -gt "${MERGE_LINES:-60}" ] && say "    ... ($nl diff lines; e shows all)"
             fi
             if [ "$fstab" = 1 ] && [ -e "$target" ]; then
-                printf '  [k]eep live  [m] the backup'"'"'s mounts, / and swap from here  [e]dit  [s]kip  [q]uit: '
+                printf '  [m] write that  [k]eep live  [e]dit the .new  [d]iff live/backup  [s]kip  [q]uit: '
             elif [ "$takeable" = 1 ]; then
                 printf '  [k]eep live  [n] take backup  [a] take backup for all the rest  [e]dit  [s]kip  [q]uit: '
             else
@@ -1387,8 +1533,10 @@ do_merge() {
             fi
             read -r ans <&3 || ans=q
             case "$ans" in
-                k)  rm -f "$target.new"; note "kept the live file; removed the .new"; kept=$((kept + 1)); break ;;
+                k)  rm -f "$target.new"; note "kept the live file; removed the .new"; kept=$((kept + 1))
+                    _merge_keep "$target" kept; break ;;
                 m)
+                    # what was shown above is what is written: m is the yes
                     [ "$fstab" = 1 ] && [ -e "$target" ] || continue
                     local mt; mt="$(mktemp)" || continue
                     fstab_merge "$target" "$target.new" > "$mt"
@@ -1397,15 +1545,16 @@ do_merge() {
                         note "the backup has no mount this system lacks -- kept the live file; removed the .new"
                         kept=$((kept + 1)); break
                     fi
-                    diff -u --label "live: $target" --label "merged: $target" "$target" "$mt" | sed 's/^/    /'
-                    printf '  write this? [y/N] '
-                    read -r ans <&3 || ans=n
-                    if [ "$ans" = y ]; then
-                        cat "$mt" > "$target" && rm -f "$target.new" "$mt" \
-                            && { note "took the backup's mounts; / and swap stay this system's"; took=$((took + 1)); break; }
-                        warn "could not write $target"
-                    fi
+                    _merge_keep "$target" merged
+                    cat "$mt" > "$target" && rm -f "$target.new" "$mt" \
+                        && { note "wrote it: the backup's mounts; / and swap stay this system's"; took=$((took + 1)); break; }
+                    warn "could not write $target"
                     rm -f "$mt"
+                    continue ;;
+                d)
+                    [ "$fstab" = 1 ] || continue
+                    diff -u --label "live: $target" --label "backup: $target.new" \
+                        "$target" "$target.new" | sed 's/^/    /'
                     continue ;;
                 n|a)
                     if [ "$fstab" = 1 ]; then
@@ -1511,6 +1660,34 @@ do_clean() {
     return 0
 }
 
+# ---- merged: what the merges did (1.3.21) ----------------------------------
+do_merged() {
+    local diff=0 st what rel last="" n=0
+    [ "${1:-}" = --diff ] && diff=1
+    [ -s "$MERGED_LOG" ] || { note "no merge recorded yet ($MERGED_LOG)"; return 0; }
+    while IFS=$'\t' read -r st what rel; do
+        [ -n "$rel" ] || continue
+        if [ "$st" != "$last" ]; then
+            say ""
+            say "merge of $(printf '%s' "$st" | sed -E 's/^(....)(..)(..)-(..)(..)(..)$/\1-\2-\3 \4:\5:\6/')"
+            last="$st"
+        fi
+        n=$((n + 1))
+        case "$what" in
+            took)   say "  took the backup's  $rel$([ -e "$MERGED_DIR/$st$rel" ] && echo "   (yours: $MERGED_DIR/$st$rel)")" ;;
+            merged) say "  merged             $rel   (before: $MERGED_DIR/$st$rel)" ;;
+            kept)   say "  kept yours         $rel" ;;
+            left)   say "  left .new          $rel$([ -e "$ROOT$rel.new" ] || echo "   (done since)")" ;;
+        esac
+        if [ "$diff" = 1 ] && [ -e "$MERGED_DIR/$st$rel" ] && [ -e "$ROOT$rel" ]; then
+            diff -u --label "before: $rel" --label "now: $rel" "$MERGED_DIR/$st$rel" "$ROOT$rel" \
+                | sed 's/^/      /' | head -n "${MERGE_LINES:-60}"
+        fi
+    done < "$MERGED_LOG"
+    say ""
+    [ "$diff" = 1 ] || note "each change:  $PROG merged --diff   -- one back:  cp -p <yours> <file>"
+}
+
 # ---- main -----------------------------------------------------------------
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 args=()
@@ -1521,6 +1698,7 @@ while [ $# -gt 0 ]; do
         --plan=*) PLAN="${1#--plan=}" ;;
         --missing-only) MISSING_ONLY=1 ;;
         --make-dirs) MAKE_DIRS=1 ;;
+        --auto)   AUTO=1 ;;
         --only)   ONLY="${2:?--only needs section names}"; shift ;;
         --only=*) ONLY="${1#--only=}" ;;
         --skip)   SKIP="${2:?--skip needs section names}"; shift ;;
@@ -1540,6 +1718,7 @@ case "$cmd" in
     clean)            do_clean "${args[@]+"${args[@]}"}" ;;
     plan)             do_plan "${args[@]+"${args[@]}"}" ;;
     merge)            do_merge "${args[@]+"${args[@]}"}" ;;
+    merged)           do_merged "${args[@]+"${args[@]}"}" ;;
     sections)         do_sections "${args[@]+"${args[@]}"}" ;;
     --version|version) say "$PROG $VERSION (build $(md5sum "$0" 2>/dev/null | cut -c1-7))" ;;
     ""|-h|--help|help) usage ;;

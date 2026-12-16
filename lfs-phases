@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.563)
+# AI-modified: Claude Opus 5.5 (1.14.591)
 # lfs-phases -- the shared phase runner sourced by every generated install
 # script.  The script holds what is specific to the package: its variables at
 # the top and its commands in build_pkg / install_pkg / configure_pkg /
@@ -35,7 +35,7 @@
 # scripts are also SOURCED by lfs-helper to read their metadata, and this file
 # comes along -- it must not shadow anything in the sourcing shell.
 
-PKGUSR_LIB_VERSION="1.14.563"
+PKGUSR_LIB_VERSION="1.14.591"
 
 _pp_build_id() {
     local f="${BASH_SOURCE[0]}"
@@ -59,6 +59,30 @@ _pp_dev_source() {
 # ----------------------------------------------------------------- output ----
 _pp_say()  { echo "$*"; }
 _pp_note() { echo "note: $*" >&2; }
+
+# A CONFIGURATION FILE THAT IS THERE IS NOT FORCED (1.14.583).  blfs writes
+# a page's `cat > FILE << X` as `pkgusr_config_write FILE << X`.  Fcron's
+# /var/spool/fcron/systab.orig came back from the backup root:fcron 600
+# before fcron was built, and p_fcron's configure died on it.  Writable (or
+# missing, in a directory it may write): written, as before.  There and not
+# ours to write: left alone, and said -- it is yours, or your backup's.
+pkgusr_config_write() {   # <file>; the content on stdin
+    local f="$1" t
+    if [ -e "$f" ] && [ ! -w "$f" ]; then
+        t="$(mktemp)" || return 1
+        cat > "$t"
+        if [ -r "$f" ] && cmp -s "$t" "$f"; then
+            _pp_say "# $f: already as the page writes it"
+        else
+            _pp_note "$f is $(stat -c %U:%G "$f" 2>/dev/null)'s -- left alone (yours, or"
+            _pp_note "  restored from your backup).  The page would write:"
+            sed -n '1,20s/^/    | /p' "$t" >&2
+        fi
+        rm -f "$t"
+        return 0
+    fi
+    cat > "$f"
+}
 _pp_fail() { echo "!! $*" >&2; }
 
 # ---------------------------------------------------------------- layout ----
@@ -197,6 +221,19 @@ _pp_mirrors_for() {
             printf '%s\n' "https://ftp.gnu.org/gnu/$rest" \
                 "https://mirrors.kernel.org/gnu/$rest" \
                 "https://mirror.csclub.uwaterloo.ca/gnu/$rest" ;;
+        # X.ORG (1.14.573): www.x.org answered util-macros with "503: All
+        # backends failed or unhealthy", the LFS and conglomeration mirrors
+        # with 404 -- and the whole X stack stopped behind it.  The same
+        # tree is served by xorg.freedesktop.org: www.x.org/pub is its
+        # archive/, releases/ is releases/.
+        *://www.x.org/pub/*|*://x.org/pub/*)
+            rest="${u#*x.org/pub/}"
+            printf '%s\n' "https://xorg.freedesktop.org/archive/$rest" \
+                "https://xorg.freedesktop.org/releases/$rest" ;;
+        *://www.x.org/releases/*|*://x.org/releases/*)
+            rest="${u#*x.org/releases/}"
+            printf '%s\n' "https://xorg.freedesktop.org/releases/$rest" \
+                "https://xorg.freedesktop.org/archive/$rest" ;;
     esac
     # the LFS mirror of last resort keeps most BLFS sources by filename
     [ -n "${pkgusr_book_mirror:-}" ] && printf '%s\n' "${pkgusr_book_mirror%/}/$f"
@@ -231,14 +268,14 @@ _pp_mirrors_for() {
 # behind under the tarball's name for the next run to fail on again.  An
 # archive or a patch never starts with an HTML tag, so the first bytes
 # decide.  (Text files the page asks for that ARE html stay allowed.)
-_pp_is_html() {   # <file> -> 0 when it is a web page, not what was asked for
-    local f="$1"
+_pp_is_html() {   # <file> [<name it will have>] -> 0 when it is a web page
+    local f="$1" n="${2:-$1}"
     [ -f "$f" ] || return 1
     # ONLY FOR WHAT CANNOT BE HTML: an archive, a patch, a package file.  A
     # name with no such ending may be a page on purpose -- and refusing one
     # (cdparanoia's wiki link, fetched as ./cdparanoia) failed a build that
     # had never needed it.
-    case "${f##*/}" in
+    case "${n##*/}" in
         *.tar|*.tar.*|*.tgz|*.tbz|*.tbz2|*.txz|*.tlz|*.zip|*.gz|*.bz2|*.xz|*.zst|*.lz|*.lzma|*.7z) ;;
         *.patch|*.diff|*.whl|*.crate|*.jar|*.gem|*.rpm|*.deb|*.iso|*.bin) ;;
         *) return 1 ;;
@@ -253,13 +290,14 @@ _pp_fetch() {
     # and a dot line per 50K.  Now: what is fetched and from where, and what
     # arrived; on a failure wget's own words, the long URLs cut.
     _pp_wget() {
-        local _f="" _a _prev="" _out _rc
+        local _f="" _a _prev="" _out _rc _n
         for _a in "$@"; do [ "$_prev" = -O ] && _f="$_a"; _prev="$_a"; done
         _a="${*: -1}"; [ -n "$_f" ] || _f="${_a##*/}"
-        _pp_say "fetching ${_f##*/} from $(printf '%s' "$_a" | sed -E 's#^[a-z]+://([^/]+).*#\1#')"
+        _n="${_f##*/}"; _n="${_n%.part}"
+        _pp_say "fetching $_n from $(printf '%s' "$_a" | sed -E 's#^[a-z]+://([^/]+).*#\1#')"
         _out="$(wget -nv "$@" 2>&1)"; _rc=$?
         if [ "$_rc" = 0 ]; then
-            _pp_say "  ${_f##*/}: $(du -h "$_f" 2>/dev/null | cut -f1)"
+            _pp_say "  $_n: $(du -h "$_f" 2>/dev/null | cut -f1)"
         else
             printf '%s\n' "$_out" | sed -E 's#https?://[^ ]{80,}#<long url>#g' >&2
         fi
@@ -282,11 +320,29 @@ _pp_fetch() {
             [ -n "$u" ] || continue
             [ "$u" = "$url" ] || _pp_say "trying mirror: $u"
             if [ -n "$out" ]; then
+                # A DOWNLOAD THAT DID NOT FINISH HAS NO REAL NAME (1.14.566).
+                # It went straight into the tarball's name, so a run stopped
+                # mid-download left half of elogind-257.16.tar.gz there; the
+                # next run took it as the tarball -- no fetch at all -- and
+                # stopped on "md5sum check failed".  It arrives as <name>.part
+                # (-c resumes that) and is renamed once wget says it is whole.
                 # a web page left by an earlier try is not a partial download:
                 # -c would "resume" it
-                _pp_is_html "$out" && rm -f "$out"
-                if _pp_wget -4 -c -O "$out" "$u"; then
-                    _pp_is_html "$out" || return 0
+                _pp_is_html "$out.part" "$out" && rm -f "$out.part"
+                _pp_res=""; [ -s "$out.part" ] && _pp_res=1
+                # a server that cannot resume makes wget refuse to truncate
+                # the .part -- start that one again from the first byte
+                if _pp_wget -4 -c -O "$out.part" "$u" \
+                   || { [ -n "$_pp_res" ] && rm -f "$out.part" && _pp_res="" \
+                        && _pp_say "  $(printf '%s' "$u" | sed -E 's#^[a-z]+://([^/]+).*#\1#') would not resume -- from the start" \
+                        && _pp_wget -4 -O "$out.part" "$u"; }; then
+                    mv -f "$out.part" "$out" || return 1
+                    if ! _pp_is_html "$out"; then
+                        # from the first byte, in this run: what the md5
+                        # check may blame on the source itself
+                        [ -n "$_pp_res" ] || _PP_FRESH="${_PP_FRESH:-|}$out|"
+                        return 0
+                    fi
                     _pp_say "$u sent a web page, not ${out##*/} (a bot wall or an"
                     _pp_say "  error page) -- trying the next source"
                     rm -f "$out"
@@ -294,7 +350,7 @@ _pp_fetch() {
                 fi
                 # -O leaves an empty file behind on a 404, and -c would then
                 # "resume" it for ever
-                [ -s "$out" ] || rm -f "$out"
+                [ -s "$out.part" ] || rm -f "$out.part"
             else
                 if _pp_wget -4 -c "$u"; then
                     _pp_is_html "${u##*/}" || return 0
@@ -331,6 +387,32 @@ _pp_check_md5() {
         echo "     $link" >&2
         return 1
     fi
+    # NOT FETCHED BY THIS RUN, FROM THE FIRST BYTE (1.14.566): a file an
+    # earlier run left (an interrupted download, before .part existed), a
+    # store copy, a resumed .part.  None of them says the source changed --
+    # so it is fetched once more, whole, before the check may say so.
+    case "${_PP_FRESH:-}" in *"|$pkg|"*) ;; *)
+        if [ -n "${link:-}" ] && [ -z "${_PP_MD5_REFETCHED:-}" ]; then
+            _PP_MD5_REFETCHED=1
+            local _was _from
+            _was="$(du -h "$pkg" 2>/dev/null | cut -f1)"
+            _from="$(readlink -f "$pkg" 2>/dev/null)"
+            _pp_say "$pkg (${_was:-?}) does not match the book, and this run did not download"
+            _pp_say "  it -- an earlier run's, maybe cut off.  Fetching it again."
+            rm -f "$pkg" "$pkg.part"
+            if _pp_fetch "$link" "$pkg" && [ -f "$pkg" ]; then
+                _pp_check_md5 || return 1
+                # the copy in a store was the wrong one: the right one there too
+                if [ -n "$_from" ] && [ -f "$_from" ] \
+                   && [ "$_from" != "$(readlink -f "$pkg" 2>/dev/null)" ]; then
+                    cp -f "$pkg" "$_from" 2>/dev/null \
+                        && _pp_say "  replaced the copy in ${_from%/*} as well" \
+                        || _pp_say "  the copy in ${_from%/*} still differs -- remove it"
+                fi
+                return 0
+            fi
+        fi ;;
+    esac
     if [ "${PM_SKIP_MD5:-0}" = 1 ]; then
         _pp_fail "md5sum does NOT match, and PM_SKIP_MD5=1 -- continuing anyway"
         return 0
@@ -338,6 +420,10 @@ _pp_check_md5() {
     _pp_fail "md5sum check failed for $pkg"
     echo "   expected $md5_sum" >&2
     echo "   got      $(set -- $(md5sum "$pkg" 2>/dev/null); echo "${1:-<no file>}")" >&2
+    case "${_PP_FRESH:-}" in *"|$pkg|"*)
+        echo "   downloaded whole just now -- the source itself differs from the" >&2
+        echo "   book (a GitHub archive can be generated anew)." >&2 ;;
+    esac
     echo "   To accept a mismatch on purpose:  PM_SKIP_MD5=1 $0 unpack" >&2
     return 1
 }
@@ -349,7 +435,25 @@ _pp_unpack() {
     rm -f "$_pp_dir_marker" "$_pp_cwd_marker"
     case "${pkgusr_stage:-}" in cross|chroot) _pp_link_sources ;; esac
     if declare -F prepare_pkg >/dev/null; then
+        # A RETRY RUNS THE PAGE'S OWN COMMANDS AGAIN (1.14.574).  Xorg
+        # Fonts begins `mkdir font && cd font`; after a grant the retry met
+        # its own first attempt -- "mkdir: cannot create directory 'font':
+        # File exists" -- and the chain stopped before the cd.  A directory
+        # named there that is already a directory is the one to use.
+        mkdir() {
+            local _a _n=0 _all=1
+            for _a in "$@"; do
+                case "$_a" in -*) continue ;; esac
+                _n=$((_n + 1)); [ -d "$_a" ] || _all=0
+            done
+            if [ "$_n" -gt 0 ] && [ "$_all" = 1 ]; then
+                _pp_say "# $* is there from an earlier attempt -- using it"
+                return 0
+            fi
+            command mkdir "$@"
+        }
         prepare_pkg
+        unset -f mkdir
         # WHERE THE PAGE'S OWN COMMANDS LEFT OFF.
         #
         # Xorg Libraries writes lib-7.md5 in the build root, then `mkdir lib
@@ -384,6 +488,27 @@ _pp_unpack() {
         # the .git path, not the work tree.  --no-local: nothing is
         # hardlinked across the two owners.
         _pp_dev="$(_pp_dev_source)"
+        # A DEV SOURCE THAT IS NOT HERE IS NOT A FAILURE (1.14.580).  The new
+        # system got dev-sources.conf from the backup, not the hub it names:
+        #     fatal: repository '/srv/git/mpv-extended.git' does not exist
+        # and the stack stopped, while url= was one clone away.  Build from
+        # url= and say how the checkout comes back.
+        if [ -n "$_pp_dev" ] && [ -n "${link:-}" ] && [ "$_pp_dev" != "$link" ]; then
+            case "$_pp_dev" in /*|file://*)
+                _pp_p="${_pp_dev#file://}"
+                if [ ! -e "$_pp_p" ]; then
+                    _pp_note "dev source $_pp_p is not here -- building from $link"
+                    _pp_note "  your checkout again: packagemanager dev --setup --run"
+                    _pp_dev=""
+                elif [ -r "$_pp_p" ] && [ -x "$_pp_p" ] && [ ! -d "$_pp_p/.git" ] \
+                     && { [ ! -d "$_pp_p/refs" ] || [ ! -d "$_pp_p/objects" ]; }; then
+                    # restored from a backup without its empty refs/ (1.14.581)
+                    _pp_note "dev source $_pp_p is not a whole repository (no refs/ or"
+                    _pp_note "  objects/) -- building from $link; repair: packagemanager dev --setup --run"
+                    _pp_dev=""
+                fi ;;
+            esac
+        fi
         if [ -n "$_pp_dev" ]; then
             link="$_pp_dev"
             _pp_say "# dev source: $link -- its committed state, not the working tree"
@@ -415,6 +540,31 @@ _pp_unpack() {
             [ "${git_submodules:-1}" = 0 ] && _pp_rs=()
             if ! git "${_pp_gc[@]}" clone "${_pp_cl[@]}" "${_pp_rs[@]}" "$link" "$pkg_dir"; then
                 _pp_fail "could not clone $link"
+                # A PATH ON THIS MACHINE IS NOT A URL (1.14.579).
+                # "fatal: repository '/srv/git/mpv-extended.git' does not
+                # exist" came with GitHub's 401 story and "fix url=" -- for
+                # a dev source.  Say which: not there, not readable by this
+                # account, or not a repository.
+                case "$link" in /*|file://*)
+                    _pp_p="${link#file://}"
+                    if [ ! -e "$_pp_p" ]; then
+                        echo "   $_pp_p is not there.  A dev source (packagemanager dev)" >&2
+                        echo "   names it; restored later, or never made on this system?" >&2
+                        echo "     ls -ld $(dirname "$_pp_p")   and   packagemanager dev" >&2
+                    elif [ ! -r "$_pp_p" ] || [ ! -x "$_pp_p" ] || [ ! -r "$_pp_p/HEAD" ]; then
+                        echo "   $_pp_p is there, but $(id -un) cannot read it:" >&2
+                        echo "     $(ls -ld "$_pp_p" 2>&1)" >&2
+                        echo "   as root:  chmod -R a+rX $_pp_p" >&2
+                    elif [ ! -d "$_pp_p/refs" ] || [ ! -d "$_pp_p/objects" ]; then
+                        # a restore carries files: refs/ was empty, so it is gone (1.14.581)
+                        echo "   $_pp_p has no refs/ or objects/ -- git needs them even" >&2
+                        echo "   empty, and a backup carries files only.  As root:" >&2
+                        echo "     packagemanager dev --setup --run" >&2
+                    else
+                        echo "   $_pp_p is there and readable -- git's line above says why." >&2
+                    fi
+                    return 1 ;;
+                esac
                 echo "   git was refused, and was not allowed to ask for a" >&2
                 echo "   password (this is a build).  On a public URL that" >&2
                 echo "   almost always means the PATH IS WRONG: GitHub answers" >&2

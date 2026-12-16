@@ -1,9 +1,11 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.558)
+# AI-modified: Claude Opus 5.5 (1.14.591)
 # lfs-kernel -- build and install a kernel.
 #
 #   lfs-kernel                 what a build would do (nothing is built)
 #   lfs-kernel --run           build and install the configured version
+#     --replace-esp            in a chroot: ESP_CHROOT's directory may hold
+#                              another system's kernel; it is replaced
 #   lfs-kernel load <module> [--boot]
 #                              load it now, and at every boot with --boot
 #   lfs-kernel list            what kernel.org offers right now
@@ -85,10 +87,13 @@ _detect_esp() {
 # taken from anywhere on the line, so `lfs-kernel 7.2.6 --run` and
 # `lfs-kernel --run` both read naturally.
 _RUN=0
+_REPLACE_ESP=0
 _rest=()
 for _a in "$@"; do
     case "$_a" in
         --run) _RUN=1 ;;
+        # ESP_CHROOT_REPLACE=yes for one run (1.14.575)
+        --replace-esp) _REPLACE_ESP=1 ;;
         *) _rest+=("$_a") ;;
     esac
 done
@@ -101,7 +106,12 @@ case "${1:-}" in
         # (multi-line lists included); keys only you have are appended.
         # Exit 2 when yours holds anything but comments and assignments --
         # then a merge could break it, and the caller keeps .new instead.
-        [ -f "${2:-}" ] && [ -f "${3:-}" ] || { echo "usage: lfs-kernel merge-conf <shipped> <yours>" >&2; exit 1; }
+        # <last-shipped> (1.14.565), the copy the previous install shipped:
+        # a value of yours that is still exactly its value was OUR default,
+        # not your choice, so the new shipped value (or none) replaces it.
+        # Without it JOBS=-j14 stayed "yours" after it left the shipped file.
+        [ -f "${2:-}" ] && [ -f "${3:-}" ] || { echo "usage: lfs-kernel merge-conf <shipped> <yours> [<last-shipped>]" >&2; exit 1; }
+        _prev=""; [ -f "${4:-}" ] && _prev="$4"
         awk '
             # an assignment, and the lines its quoted value spans
             function opens(line,   v, q, n) {
@@ -123,9 +133,10 @@ case "${1:-}" in
                     blk[file, key] = $0
                     cont = opens($0)
                     if (file == 1) { order[++n1] = "K" key }
-                    else if (!(key in mine)) { mine[key] = 1; mykeys[++n2] = key }
+                    else if (file == 2 && !(key in mine)) { mine[key] = 1; mykeys[++n2] = key }
                     next
                 }
+                if (file == 3) next
                 if (file == 2) {
                     if ($0 !~ /^[[:space:]]*(#|$)/) bad = 1
                     next
@@ -134,6 +145,10 @@ case "${1:-}" in
             }
             END {
                 if (bad) exit 2
+                for (i = 1; i <= n2; i++)          # our old default, untouched
+                    if ((3, mykeys[i]) in blk && blk[3, mykeys[i]] == blk[2, mykeys[i]]) {
+                        delete blk[2, mykeys[i]]; ours[mykeys[i]] = 1
+                    }
                 for (i = 1; i <= n1; i++) {
                     t = substr(order[i], 1, 1); x = substr(order[i], 2)
                     if (t == "L") { print x; continue }
@@ -142,11 +157,11 @@ case "${1:-}" in
                 }
                 hdr = 0
                 for (i = 1; i <= n2; i++) {
-                    if (mykeys[i] in seen) continue
+                    if (mykeys[i] in seen || mykeys[i] in ours) continue
                     if (!hdr) { print ""; print "# kept from your kernel.conf (not in the shipped one)"; hdr = 1 }
                     print blk[2, mykeys[i]]
                 }
-            }' "$2" "$3"
+            }' "$2" "$3" ${_prev:+"$_prev"}
         exit $? ;;
     list)
         echo "# kernel.org offers:"
@@ -179,6 +194,10 @@ case "${1:-}" in
     promote)
         # the test kernel becomes the default one (vmlinuz_new -> vmlinuz)
         shift; _PROMOTE=1; _PROMOTE_ARG="${1:-}" ;;
+    boot-entry)
+        # the boot entry's options again, no build: root= the kernel can
+        # resolve, resume= for hibernation (after the swap file changed)
+        shift; _BOOTENTRY=1 ;;
     config)
         # the config, without building anything: what it will be made of,
         # what the last two booted kernels used, and the one place this
@@ -353,7 +372,32 @@ fi
     exit 1
 }
 
-: "${PKG:=linux}"; : "${JOBS:=-j$(nproc)}"
+: "${PKG:=linux}"
+# HOW MANY JOBS (1.14.565): this machine's.  kernel.conf shipped JOBS=-j14
+# -- an older laptop's 16 threads less two -- and a 24-thread machine
+# built its kernel on 14.  The rule every build follows: a JOBS you set
+# (kernel.conf, kernel.local, the environment), else build.env's
+# MAKEFLAGS, else the MAKEFLAGS it runs with, else every core.  The tree
+# row says which, so a number carried over from another machine shows.
+_kernel_jobs() {
+    local _n _be="${LFS_BUILD_ENV:-/etc/pkgusr/build.env}"
+    _NCPU="$(nproc 2>/dev/null || echo 1)"
+    _jn() { printf '%s' "$1" | grep -oE -e '-j ?[0-9]+' | grep -oE '[0-9]+' | head -n1; }
+    if [ -n "${JOBS:-}" ]; then
+        if grep -qE '^[[:space:]]*JOBS=' "$LOCAL_CONF" 2>/dev/null; then _JOBS_WHY="JOBS in $LOCAL_CONF"
+        elif grep -qE '^[[:space:]]*JOBS=' "$CONF" 2>/dev/null; then _JOBS_WHY="JOBS in $CONF"
+        else _JOBS_WHY="JOBS from the environment"; fi
+    elif _n="$(_jn "$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}MAKEFLAGS=//p' "$_be" 2>/dev/null | tail -n1)")" \
+         && [ -n "$_n" ]; then
+        JOBS="-j$_n"; _JOBS_WHY="MAKEFLAGS in $_be"
+    elif _n="$(_jn "${MAKEFLAGS:-}")" && [ -n "$_n" ]; then
+        JOBS="-j$_n"; _JOBS_WHY="the MAKEFLAGS it runs with"
+    else
+        JOBS="-j$_NCPU"; _JOBS_WHY="every core"
+    fi
+    [ "$(_jn "$JOBS")" = "$_NCPU" ] || _JOBS_WHY="$_JOBS_WHY; this machine has $_NCPU"
+}
+_kernel_jobs
 : "${CONFIG_FROM:=running}"; : "${V4L2LOOPBACK:=no}"
 : "${KERNEL_NAME:=vmlinuz}"
 
@@ -430,7 +474,7 @@ _no_https_why() {
 if [ "${_VERIFY:-0}" = 1 ] || [ "${_CFGCMD:-0}" = 1 ] \
    || [ "${_ENABLE:-0}" = 1 ] || [ "${_DISABLE:-0}" = 1 ] || [ "${_CHECK:-0}" = 1 ] || [ "${_MODCMD:-0}" = 1 ] \
    || [ "${_STATUS:-0}" = 1 ] || [ -n "${_LOADCMD:-}" ] \
-   || [ "${_PROMOTE:-0}" = 1 ]; then
+   || [ "${_PROMOTE:-0}" = 1 ] || [ "${_BOOTENTRY:-0}" = 1 ]; then
     :
 elif [ "${_FWONLY:-0}" = 1 ] && [ "$VERSION" = latest ]; then
     # A FIRMWARE REPORT IS ABOUT THIS MACHINE, NOT ABOUT KERNEL.ORG.
@@ -469,20 +513,20 @@ acct="p_$PKG"
 if [ "${_VERIFY:-0}" != 1 ] && [ "${_CFGCMD:-0}" != 1 ] \
    && [ "${_ENABLE:-0}" != 1 ] && [ "${_DISABLE:-0}" != 1 ] && [ "${_CHECK:-0}" != 1 ] && [ "${_MODCMD:-0}" != 1 ] \
    && [ "${_STATUS:-0}" != 1 ] && [ -z "${_LOADCMD:-}" ] \
-   && [ "${_PROMOTE:-0}" != 1 ] \
+   && [ "${_PROMOTE:-0}" != 1 ] && [ "${_BOOTENTRY:-0}" != 1 ] \
    && ! id "$acct" >/dev/null 2>&1; then
     packagemanager add-user "$PKG" || { echo "!! could not create $acct"; exit 1; }
 fi
 [ "${_VERIFY:-0}" = 1 ] || [ "${_CFGCMD:-0}" = 1 ] \
     || [ "${_ENABLE:-0}" = 1 ] || [ "${_DISABLE:-0}" = 1 ] || [ "${_CHECK:-0}" = 1 ] || [ "${_MODCMD:-0}" = 1 ] \
     || [ "${_STATUS:-0}" = 1 ] || [ -n "${_LOADCMD:-}" ] \
-    || [ "${_PROMOTE:-0}" = 1 ] \
+    || [ "${_PROMOTE:-0}" = 1 ] || [ "${_BOOTENTRY:-0}" = 1 ] \
     || lfs-helper fix-home "$acct" --run >/dev/null 2>&1 || true
 SRC="$(getent passwd "$acct" 2>/dev/null | cut -d: -f6)/src"
 [ "${_VERIFY:-0}" = 1 ] || [ "${_CFGCMD:-0}" = 1 ] \
     || [ "${_ENABLE:-0}" = 1 ] || [ "${_DISABLE:-0}" = 1 ] || [ "${_CHECK:-0}" = 1 ] || [ "${_MODCMD:-0}" = 1 ] \
     || [ "${_STATUS:-0}" = 1 ] || [ -n "${_LOADCMD:-}" ] \
-    || [ "${_PROMOTE:-0}" = 1 ] \
+    || [ "${_PROMOTE:-0}" = 1 ] || [ "${_BOOTENTRY:-0}" = 1 ] \
     || install -d -o "$acct" -g "$acct" -m 755 "$SRC"
 
 # Everything that touches the tree runs AS THE PACKAGE USER: a root-owned
@@ -698,15 +742,72 @@ _esp_name_bad() {   # <base> <name> [fstab] -> prints why and returns 0 when it 
         *[!A-Za-z0-9._-]*|.*|"") echo "one word: letters, digits, . _ -"; return 0 ;;
     esac
     # A KERNEL IS THERE -- WHOSE?  The boot entry beside it says which root
-    # it boots: this tree's own (an earlier install of this system) is fine.
-    if ls "$1/$2"/vmlinuz* >/dev/null 2>&1 && ! _esp_dir_is_ours "$1/$2" "${3:-/etc/fstab}"; then
-        echo "$1/$2 already holds a kernel -- another system boots from it"; return 0
-    fi
+    # it boots: this tree's own (an earlier install of this system) is fine,
+    # and so is one whose root is on no disk any more (1.14.575: an earlier
+    # install on the partition this one reformatted).  The running system's
+    # never; another system's with ESP_CHROOT_REPLACE=yes / --replace-esp.
+    case "$(_esp_dir_whose "$1/$2" "${3:-/etc/fstab}")" in
+        host)  echo "$1/$2 is the running system's -- its entry boots the root this machine runs on"; return 0 ;;
+        other) _esp_replace_ok && return 1
+               echo "$1/$2 already holds a kernel -- another system boots from it"
+               echo "   (ESP_CHROOT_REPLACE=yes in ${CONF:-kernel.conf}, or --replace-esp, replaces it)"; return 0 ;;
+    esac
     return 1
 }
+_esp_replace_ok() {
+    [ "${_REPLACE_ESP:-0}" = 1 ] && return 0
+    case "${ESP_CHROOT_REPLACE:-no}" in yes|1|true) return 0 ;; esac
+    return 1
+}
+# WHOSE KERNEL IS IN THIS DIRECTORY (1.14.575)?
+#   empty  none           ours   its entry boots this tree's root
+#   gone   its entry's root is on no disk here -- a leftover
+#   host   the running system's: its entry names the root /proc/cmdline
+#          booted (the chroot shares the host's), or it is the directory
+#          this run is moving away from (_ESP_HOSTDIR: the host's ESP= that
+#          a new tree inherits)
+#   other  anything else: another system, or a kernel without an entry
+_esp_dir_whose() {   # <dir> [fstab]
+    local d="$1" f spec dev hspec hdev k=""
+    for k in "$d"/vmlinuz* "$d"/bzImage*; do [ -e "$k" ] && break; k=""; done
+    [ -n "$k" ] || { echo empty; return 0; }
+    _esp_dir_is_ours "$d" "${2:-/etc/fstab}" && { echo ours; return 0; }
+    if [ -n "${_ESP_HOSTDIR:-}" ] \
+       && [ "$(stat -c %d:%i "$d" 2>/dev/null)" = "$(stat -c %d:%i "$_ESP_HOSTDIR" 2>/dev/null)" ]; then
+        echo host; return 0
+    fi
+    f="$d/refind_linux.conf"
+    spec="$(grep -o 'root=[^ "]*' "$f" 2>/dev/null | head -n1)"; spec="${spec#root=}"
+    [ -n "$spec" ] || { echo other; return 0; }
+    case "$spec" in
+        /dev/*) [ -b "$spec" ] && dev="$(readlink -f "$spec")" ;;
+        *) dev="$(blkid -o device -t "$spec" 2>/dev/null | head -n1)" ;;
+    esac
+    hspec="$(tr ' ' '\n' < "${_PROC_CMDLINE:-/proc/cmdline}" 2>/dev/null | sed -n 's/^root=//p' | head -n1)"
+    if [ -n "$hspec" ]; then
+        [ "$hspec" = "$spec" ] && { echo host; return 0; }
+        case "$hspec" in
+            /dev/*) hdev="$(readlink -f "$hspec" 2>/dev/null)" ;;
+            *) hdev="$(blkid -o device -t "$hspec" 2>/dev/null | head -n1)" ;;
+        esac
+        [ -n "$dev" ] && [ -n "$hdev" ] && [ "$dev" = "$hdev" ] && { echo host; return 0; }
+    fi
+    [ -n "$dev" ] || { echo gone; return 0; }
+    echo other
+}
 _esp_dir_is_ours() {   # <dir> <fstab> -- its refind_linux.conf boots this tree's root
-    local r; r="$(_root_options "$2" | cut -d' ' -f1)"
-    [ -n "$r" ] && [ -f "$1/refind_linux.conf" ] && grep -qF -- "$r " "$1/refind_linux.conf"
+    # any spelling of this root: as fstab writes it (UUID=), as the kernel
+    # needs it (PARTUUID=), the device -- an entry written before 1.14.572
+    # said root=UUID=
+    local f="$1/refind_linux.conf" spec dev k
+    [ -f "$f" ] || return 1
+    spec="$(awk '$1 !~ /^#/ && $2 == "/" {print $1; exit}' "$2" 2>/dev/null)"
+    [ -n "$spec" ] || return 1
+    dev="$(blkid -o device -t "$spec" 2>/dev/null | head -n1)"
+    for k in "$spec" "$(_kdev_spec "$spec")" $dev; do
+        [ -n "$k" ] && grep -qF -- "root=$k " "$f" && return 0
+    done
+    return 1
 }
 _local_set_esp() {   # <dir> -- ESP into kernel.local, the one line it holds
     {
@@ -722,23 +823,196 @@ _local_set_esp() {   # <dir> -- ESP into kernel.local, the one line it holds
 # entry, and nothing of the host's (refind.conf included) is touched.  The
 # root comes from THIS tree's fstab: the line lfs wrote for the partition
 # this system lives on.
-_root_options() {   # <fstab> -> "root=... ro [rootfstype=..] [rootflags=subvol=..]"
-    awk '$1 !~ /^#/ && $2 == "/" {
-            o = "root=" $1 " ro"
-            if ($3 != "" && $3 != "auto") o = o " rootfstype=" $3
-            n = split($4, f, ",")
-            for (i = 1; i <= n; i++) if (f[i] ~ /^subvol=/) o = o " rootflags=" f[i]
-            print o; exit }' "$1" 2>/dev/null
+# A ROOT THE KERNEL CAN FIND (1.14.572).  fstab names the root UUID=...,
+# and that went into the boot entry as root=UUID=... -- which only an
+# initramfs understands.  There is none here: the kernel itself resolves
+# root= and resume=, and it knows /dev/<name>, PARTUUID= and PARTLABEL=,
+# not a filesystem's UUID.  The same partition, by its PARTUUID.
+_kdev_spec() {   # <fstab source> -> that device as the kernel names it
+    local s="$1" dev pu
+    case "$s" in
+        PARTUUID=*|PARTLABEL=*) printf '%s\n' "$s"; return 0 ;;
+        /dev/*) dev="$s" ;;     # a name can move (a second disk); the PARTUUID does not
+        *) dev="$(blkid -o device -t "$s" 2>/dev/null | head -n1)" ;;
+    esac
+    if [ -z "$dev" ]; then
+        echo "!! cannot find the device $s -- the boot entry names it as fstab does" >&2
+        printf '%s\n' "$s"; return 1
+    fi
+    pu="$(blkid -s PARTUUID -o value "$dev" 2>/dev/null)"
+    if [ -n "$pu" ]; then printf 'PARTUUID=%s\n' "$pu"; else printf '%s\n' "$dev"; fi
 }
-_write_refind_linux_conf() {   # <esp-dir> <fstab> -> 0 written, 1 nothing to go on
-    local dir="$1" opts
-    [ -e "$dir/refind_linux.conf" ] && return 0
-    opts="$(_root_options "$2")"
-    [ -n "$opts" ] || return 1
-    printf '"Boot this system"   "%s"\n"Single user"        "%s single"\n' "$opts" "$opts" \
-        > "$dir/refind_linux.conf" || return 1
-    echo "# boot entry: $dir/refind_linux.conf"
+
+# THE BOOT ENTRY'S ROOT.  This tree's fstab: the line lfs wrote for the
+# partition this system lives on.
+_root_options() {   # <fstab> -> "root=... ro [rootfstype=..] [rootflags=subvol=..]"
+    local line k o f
+    line="$(awk '$1 !~ /^#/ && $2 == "/" {print; exit}' "$1" 2>/dev/null)"
+    [ -n "$line" ] || return 0
+    set -- $line
+    k="$(_kdev_spec "$1")"
+    o="root=$k ro"
+    [ -n "${3:-}" ] && [ "$3" != auto ] && o="$o rootfstype=$3"
+    for f in $(printf '%s' "${4:-}" | tr ',' ' '); do
+        case "$f" in subvol=*) o="$o rootflags=$f" ;; esac
+    done
+    printf '%s\n' "$o"
+}
+
+# WHERE TO WAKE FROM (1.14.572).  A kernel built with HIBERNATION writes the
+# RAM to swap and, at the next boot, reads it back from resume= -- for a
+# swap FILE also resume_offset=, the page it starts at.  On btrfs only
+# `btrfs inspect-internal map-swapfile -r` knows that page (filefrag's
+# numbers are btrfs addresses, not disk pages); when btrfs-progs is not in
+# the tree yet, lfs recorded it when it made the file (/etc/pkgusr/swap-resume).
+_swapfile_offset() {   # <file> -> resume_offset
+    local f="$1" o=""
+    if [ "$(stat -f -c %T "$f" 2>/dev/null)" = btrfs ]; then
+        o="$(btrfs inspect-internal map-swapfile -r "$f" 2>/dev/null)"
+        [ -n "$o" ] || o="$(awk -F= -v f="$f" '$1 == "file" {m = ($2 == f)} m && $1 == "resume_offset" {print $2; exit}' \
+                             "${LFS_SWAP_RESUME:-/etc/pkgusr/swap-resume}" 2>/dev/null)"
+    else
+        o="$(filefrag -v "$f" 2>/dev/null | awk '$1 == "0:" { v = $4; sub(/\.\.$/, "", v); print v; exit }')"
+    fi
+    case "$o" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s\n' "$o"
+}
+_resume_options() {   # <fstab> <kernel config> -> "resume=... [resume_offset=N]", or nothing
+    local line src dev off
+    grep -q '^CONFIG_HIBERNATION=y' "${2:-/dev/null}" 2>/dev/null || return 0
+    line="$(awk '$1 !~ /^#/ && $3 == "swap" {print; exit}' "$1" 2>/dev/null)"
+    if [ -z "$line" ]; then
+        echo "# hibernation is built in, but $1 names no swap -- nothing to resume from" >&2
+        return 0
+    fi
+    set -- $line; src="$1"
+    case "$src" in
+        /dev/*|UUID=*|PARTUUID=*|LABEL=*|PARTLABEL=*)
+            printf 'resume=%s\n' "$(_kdev_spec "$src")"; return 0 ;;
+    esac
+    dev="$(findmnt -no SOURCE --target "$src" 2>/dev/null | sed 's/\[.*//')"
+    if [ -z "$dev" ]; then
+        echo "!! no filesystem found for the swap file $src -- no resume= written" >&2; return 0
+    fi
+    if ! off="$(_swapfile_offset "$src")"; then
+        echo "!! the start of $src on disk is unknown (btrfs-progs not installed yet?) -- no resume= yet;" >&2
+        echo "   later:  lfs-kernel boot-entry --run" >&2
+        return 0
+    fi
+    printf 'resume=%s resume_offset=%s\n' "$(_kdev_spec "$dev")" "$off"
+}
+
+# THE BOOT ENTRY FOR A NEW DIRECTORY (1.14.468).  rEFInd lists every vmlinuz*
+# it finds on the ESP and reads the kernel's options from refind_linux.conf
+# beside it -- so one file, in this system's own directory, is the whole
+# entry, and nothing of the host's (refind.conf included) is touched.
+# KEPT UP TO DATE (1.14.572): an entry that is already there has its root=,
+# rootfstype=, rootflags=, resume= and resume_offset= set again in every
+# line; every other option on a line (quiet, yours) stays where it is, and
+# the old file is kept as refind_linux.conf.bak.
+_boot_options() {   # <fstab> [<kernel config>] -> the options this system boots with
+    local r m
+    r="$(_root_options "$1")"; [ -n "$r" ] || return 1
+    m="$(_resume_options "$1" "${2:-}")"
+    printf '%s\n' "$r${m:+ $m}"
+}
+_write_refind_linux_conf() {   # <esp-dir> <fstab> [<kernel config>] -> 0 written or current, 1 nothing to go on
+    local dir="$1" f="$1/refind_linux.conf" opts line pre cur post t keep out="" changed=0
+    opts="$(_boot_options "$2" "${3:-}")" || return 1
+    if [ ! -e "$f" ]; then
+        printf '"Boot this system"   "%s"\n"Single user"        "%s single"\n' "$opts" "$opts" \
+            > "$f" || return 1
+        echo "# boot entry: $f"
+        echo "#     $opts"
+        return 0
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ $line =~ ^([[:space:]]*\"[^\"]*\"[[:space:]]+)\"([^\"]*)\"(.*)$ ]]; then
+            pre="${BASH_REMATCH[1]}"; cur="${BASH_REMATCH[2]}"; post="${BASH_REMATCH[3]}"
+            keep=""
+            for t in $cur; do
+                case "$t" in
+                    root=*|rootfstype=*|rootflags=*|resume=*|resume_offset=*|ro|rw) ;;
+                    *) keep="$keep $t" ;;
+                esac
+            done
+            # ro or rw as the line had it; ro when it had neither
+            t=ro; case " $cur " in *" rw "*) t=rw ;; esac
+            line="$pre\"$(printf '%s' "$opts" | sed "s/ ro / $t /; s/ ro\$/ $t/")$keep\"$post"
+        fi
+        out="$out$line"$'\n'
+    done < "$f"
+    # NO OPTION LINE AT ALL (1.14.589): the host's file was empty, and an
+    # empty file was "updated" into an empty file -- nothing to boot with.
+    # The two lines a new file gets, after whatever else it holds.
+    if ! printf '%s' "$out" | grep -qE '^[[:space:]]*"[^"]*"[[:space:]]+"'; then
+        out="$out$(printf '"Boot this system"   "%s"\n"Single user"        "%s single"' "$opts" "$opts")"$'\n'
+    fi
+    if [ "$out" = "$(cat "$f")"$'\n' ]; then
+        return 0
+    fi
+    cp -p "$f" "$f.bak" && printf '%s' "$out" > "$f" || return 1
+    echo "# boot entry updated: $f   (the old one: refind_linux.conf.bak)"
     echo "#     $opts"
+    return 0
+}
+
+# rEFInd's OWN ENTRIES FOR THIS KERNEL (1.14.589).  A `menuentry` in
+# refind.conf whose loader is in this directory boots with ITS options line
+# -- refind_linux.conf is only read for kernels rEFInd finds by scanning.
+# The host boots "menuentry NimGnu { loader /EFI/NimGnu/vmlinuz; options
+# "ro root=/dev/nvme0n1p7 ..." }": boot-entry wrote resume= into a file
+# that entry never reads, and zzz kept saying "no resume=".
+_refind_conf() {   # <esp-dir> -> the refind.conf that rEFInd reads, if any
+    local m c
+    m="${LFS_ESP_MOUNT:-$(findmnt -no TARGET --target "$1" 2>/dev/null)}"; m="${m:-$(dirname "$(dirname "$1")")}"
+    for c in "$m"/EFI/refind/refind.conf "$m"/EFI/BOOT/refind.conf "$m"/EFI/Boot/refind.conf; do
+        [ -f "$c" ] && { printf '%s\n' "$c"; return 0; }
+    done
+    return 1
+}
+_refind_entries() {   # <refind.conf> <esp-dir> -> "<line>\t<entry>\t<options>" per entry loading from it
+    local m rel
+    m="${LFS_ESP_MOUNT:-$(findmnt -no TARGET --target "$2" 2>/dev/null)}"; m="${m:-$(dirname "$(dirname "$2")")}"
+    rel="${2#"$m"}"
+    awk -v d="$rel" '
+        function low(s) { gsub(/\\/, "/", s); return tolower(s) }
+        /^[[:space:]]*menuentry[[:space:]]/ { name = $2; gsub(/"/, "", name); inm = 1; ld = ""; ol = 0; op = ""; next }
+        inm && /^[[:space:]]*loader[[:space:]]/ { ld = $2 }
+        inm && /^[[:space:]]*options[[:space:]]/ && !ol { ol = NR; op = $0; sub(/^[[:space:]]*options[[:space:]]+/, "", op); gsub(/^"|"$/, "", op) }
+        inm && /^[[:space:]]*}/ {
+            l = low(ld); dd = low(d) "/"
+            if (index(l, dd) == 1 && index(substr(l, length(dd) + 1), "/") == 0 && ol)
+                print ol "\t" name "\t" op
+            inm = 0
+        }' "$1"
+}
+# resume= and resume_offset= on those entries' options lines, set to <resume>
+# (removed nowhere: an entry without hibernation keeps what it had)
+_refind_conf_resume() {   # <esp-dir> <resume opts> <run 0|1>
+    local rc ln name op new t keep changed=0
+    rc="$(_refind_conf "$1")" || return 0
+    while IFS=$'\t' read -r ln name op; do
+        [ -n "$ln" ] || continue
+        keep=""
+        for t in $op; do
+            case "$t" in resume=*|resume_offset=*) ;; *) keep="$keep $t" ;; esac
+        done
+        new="${keep# } $2"
+        [ "$new" = "$op" ] && continue
+        if [ "$changed" = 0 ]; then
+            echo "# $rc has its own entries for this kernel -- they boot with THEIR options:"
+            changed=1
+        fi
+        if [ "$3" = 1 ]; then
+            [ -f "$rc.bak" ] || cp -p "$rc" "$rc.bak"
+            t="$(printf '%s' "$new" | sed 's/[&|\\]/\\&/g')"
+            sed -i "${ln}s|\"[^\"]*\"|\"$t\"|" "$rc" && echo "#   $name: $2  (set; the old file: refind.conf.bak)"
+        else
+            echo "#   $name: would set $2"
+        fi
+    done < <(_refind_entries "$rc" "$1")
+    return 0
 }
 
 _conf_del_var() {   # <KEY> -- the assignment goes, multi-line value and all
@@ -1076,6 +1350,7 @@ mt7925|CFG80211=y MAC80211=y RFKILL=y WLAN_VENDOR_MEDIATEK=y MT7925E=y|mediatek/
 bluetooth-mtk|RFKILL=y BT=m BT_HCIBTUSB=m BT_HCIBTUSB_MTK=y BT_RFCOMM=m BT_BNEP=m|mediatek/mt7925|MediaTek Bluetooth (MT7925), as modules: modprobe btusb
 amd-audio|SOUND=y SND=y SND_HDA_INTEL=y SND_HDA_CODEC_REALTEK=y SND_HDA_CODEC_HDMI=y|-|speakers, headphone jack and HDMI/DP audio (Realtek HDA codec), BUILT IN
 amd-mic|SND_SOC_AMD_ACP_COMMON=m SND_SOC_AMD_ACP_PCI=m SND_AMD_ASOC_ACP70=m SND_SOC_AMD_LEGACY_MACH=m SND_AMD_ACP_CONFIG=y SND_SOC_AMD_ACP63_TOPLEVEL=m SND_SOC_AMD_PS=m SND_SOC_AMD_PS_MACH=m|-|the internal digital microphones (AMD ACP 6.3/7.0/7.1), MODULES -- load/unload to switch the mic
+hibernate|HIBERNATION=y|-|hibernation: the RAM to swap, back at the next boot -- the boot entry gets resume= (and resume_offset= for a swap file)
 amd-laptop|NR_CPUS=64 I2C=y HID=y HWMON=y SUSPEND=y ACPI_BUTTON=y ACPI_BATTERY=y THINKPAD_ACPI=y ACPI_VIDEO=y BACKLIGHT_CLASS_DEVICE=y RFKILL=y AMD_PMC=y AMD_SFH_HID=y SENSORS_K10TEMP=y X86_AMD_PSTATE=y AMD_IOMMU=y PINCTRL_AMD=y I2C_DESIGNWARE_PLATFORM=y I2C_PIIX4=y I2C_HID=y I2C_HID_ACPI=y HID_MULTITOUCH=y USB4=y TYPEC=y USB_ROLE_SWITCH=y TYPEC_UCSI=y UCSI_ACPI=y TCG_TPM=y TCG_CRB=y BLK_SED_OPAL=y|amd-ucode|Ryzen AI laptop platform, BUILT IN: up to 64 CPU threads, suspend + lid button, s2idle (PMC), sensors, touchpad (I2C HID), USB4/Type-C, TPM, Opal SSD, ThinkPad keys/battery/fan, CPU microcode in the image|amd-ucode/microcode_amd_fam1a*
 thinkpad-p14s-gen6-amd|@amdgpu-strix @amd-npu @mt7925 @bluetooth-mtk @amd-audio @amd-mic @amd-laptop @v4l2-usb @nvme|-|ThinkPad P14s Gen 6 AMD, Ryzen AI 9 HX PRO 370: drivers built in; Bluetooth, camera and microphone as modules
 '
@@ -1497,6 +1772,34 @@ _kimg_version() {   # <bzImage> -> its kernel release, or nothing
     dd if="$f" bs=1 skip=$((off + 512)) count=128 2>/dev/null \
         | tr '\0' '\n' | head -n1 | awk '{print $1}'
 }
+if [ "${_BOOTENTRY:-0}" = 1 ]; then
+    [ -n "${ESP:-}" ] || ESP="$(_detect_esp)"
+    [ -d "${ESP:-}" ] || { echo "!! no ESP directory: ${ESP:-(not set, none found)} (is it mounted?)"; exit 1; }
+    # THE CONFIG OF THE KERNEL THAT BOOTS FROM HERE (1.14.589): $KERNEL_NAME's
+    # own version, not the newest config-* -- a newer build lying beside it
+    # said "no hibernation" for a kernel that had it.
+    _bkv="$(_kimg_version "$ESP/$KERNEL_NAME")"
+    _bcfg=""
+    [ -n "$_bkv" ] && [ -f "$ESP/config-$_bkv" ] && _bcfg="$ESP/config-$_bkv"
+    [ -n "$_bcfg" ] || _bcfg="$(ls -1 "$ESP"/config-* 2>/dev/null | sort -V | tail -n1)"
+    _bopts="$(_boot_options /etc/fstab "$_bcfg")" \
+        || { echo "!! no / line in /etc/fstab -- nothing to boot"; exit 1; }
+    echo "# $ESP boots with:"
+    echo "#     $_bopts"
+    echo "#   $KERNEL_NAME is ${_bkv:-(version unknown)}, its config $([ -n "$_bcfg" ] && echo "${_bcfg##*/}" || echo '(none)'); the running kernel: $(uname -r)"
+    [ -n "$_bcfg" ] && ! grep -q '^CONFIG_HIBERNATION=y' "$_bcfg" \
+        && echo "#   (no hibernation in ${_bcfg##*/}:  lfs-kernel enable hibernate, then build)"
+    if [ "$_RUN" = 1 ]; then
+        _write_refind_linux_conf "$ESP" /etc/fstab "$_bcfg" || exit 1
+        echo "# $ESP/refind_linux.conf is current"
+    else
+        echo "# (dry run -- --run writes $ESP/refind_linux.conf)"
+    fi
+    _bres="$(_resume_options /etc/fstab "$_bcfg" 2>/dev/null)"
+    [ -z "$_bres" ] || _refind_conf_resume "$ESP" "$_bres" "$_RUN"
+    exit 0
+fi
+
 if [ "${_PROMOTE:-0}" = 1 ]; then
     _def="vmlinuz"
     [ -n "${ESP:-}" ] || ESP="$(_detect_esp)"
@@ -1826,38 +2129,69 @@ if [ "${_VERIFY:-0}" != 1 ] \
         if [ -n "$_esp_here" ] && [ "$_esp_here" = "$_esp_host" ] \
            && [ -e "$ESP/${KERNEL_NAME:-vmlinuz}" ] \
            && ! _esp_dir_is_ours "$ESP" /etc/fstab; then
-            echo "!! $ESP already holds a kernel that is not this system's --"
-            echo "   the host's, or another system's on the same EFI partition"
-            echo "   (no refind_linux.conf there boots this tree's root)."
-            echo "   Installing would replace $ESP/${KERNEL_NAME:-vmlinuz}."
-            # ASK FOR THE NAME, DO NOT JUST STOP (1.14.468).  "not sure what
-            # to do here so we can continue" -- the message said what to
-            # edit, and then the boot entry was a second puzzle.  With a
-            # terminal: one question, written to kernel.conf, and the entry
-            # is written after the install (refind_linux.conf).
             _base="${ESP%/*}"
-            if [ -t 0 ] && [ -t 1 ]; then
-                _def=LFS; [ -e "$_base/$_def" ] && _def=""
-                echo ""
-                echo "   This system needs its own directory on the ESP.  In use:"
-                ls -1 "$_base" 2>/dev/null | sed 's/^/       /'
-                while :; do
-                    printf '   Name for this system%s: ' "${_def:+ [$_def]}"
-                    read -r _nm || exit 1
-                    _nm="${_nm:-$_def}"
-                    [ -n "$_nm" ] || { echo "   stopped -- nothing changed."; exit 1; }
-                    _why="$(_esp_name_bad "$_base" "$_nm")" || break
-                    echo "   $_why"
-                done
+            _whose="$(_esp_dir_whose "$ESP")"
+            # THIS INSTALLATION'S OWN DIRECTORY, WITH A LEFTOVER (1.14.575).
+            # kernel.local chose it; the kernel there boots a root that is
+            # gone (an earlier install, reformatted since) -- or, with
+            # ESP_CHROOT_REPLACE=yes / --replace-esp, another one.  Replaced.
+            if [ "$_ESP_FROM" = "$LOCAL_CONF" ] && { [ "$_whose" = gone ] \
+                   || { [ "$_whose" = other ] && _esp_replace_ok; }; }; then
+                echo "# $ESP: the kernel there is $([ "$_whose" = gone ] && echo "a leftover -- its entry boots a root that is on no disk" || echo "another system's -- replaced, as ESP_CHROOT_REPLACE / --replace-esp says")"
+            else
+                echo "# $ESP holds another system's kernel (the host's, or one on the"
+                echo "#   same EFI partition): this system's goes into a directory of its own"
+                # THE NAME FROM THE CONFIG, NOT A QUESTION (1.14.575).  The
+                # question stopped an unattended setup-system at step 6.
+                # ESP_CHROOT in kernel.conf: auto = the host's directory + -dev
+                # (EFI/NimGnu -> EFI/NimGnu-dev), a name, or ask.
+                _ESP_HOSTDIR="$ESP"
+                _nm=""
+                case "${ESP_CHROOT:-auto}" in
+                    ask) ;;
+                    auto|"") _nm="$(basename "${_ESP_CONF:-$ESP}")-dev" ;;
+                    *) _nm="$ESP_CHROOT" ;;
+                esac
+                if [ -n "$_nm" ] && _why="$(_esp_name_bad "$_base" "$_nm")"; then
+                    echo "   ESP_CHROOT gives $_base/$_nm -- not usable:"
+                    printf '%s\n' "$_why" | sed 's/^/   /'
+                    _nm=""
+                fi
+                if [ -n "$_nm" ]; then
+                    case "$(_esp_dir_whose "$_base/$_nm")" in
+                        gone)  echo "# $_base/$_nm: a leftover kernel (its entry boots a root that is on no disk) -- replaced" ;;
+                        other) echo "# $_base/$_nm: another system's kernel -- replaced (ESP_CHROOT_REPLACE / --replace-esp)" ;;
+                    esac
+                # ASK FOR THE NAME, DO NOT JUST STOP (1.14.468).  "not sure what
+                # to do here so we can continue" -- the message said what to
+                # edit, and then the boot entry was a second puzzle.  With a
+                # terminal: one question, written to kernel.conf, and the entry
+                # is written after the install (refind_linux.conf).
+                elif [ -t 0 ] && [ -t 1 ]; then
+                    echo "!! Installing into $ESP would replace $ESP/${KERNEL_NAME:-vmlinuz}."
+                    _def=LFS; [ -e "$_base/$_def" ] && _def=""
+                    echo ""
+                    echo "   This system needs its own directory on the ESP.  In use:"
+                    ls -1 "$_base" 2>/dev/null | sed 's/^/       /'
+                    while :; do
+                        printf '   Name for this system%s: ' "${_def:+ [$_def]}"
+                        read -r _nm || exit 1
+                        _nm="${_nm:-$_def}"
+                        [ -n "$_nm" ] || { echo "   stopped -- nothing changed."; exit 1; }
+                        _why="$(_esp_name_bad "$_base" "$_nm")" || break
+                        echo "   $_why"
+                    done
+                else
+                    echo "!! Installing into $ESP would replace $ESP/${KERNEL_NAME:-vmlinuz}."
+                    echo "   Give this system its own directory on the ESP: ESP_CHROOT=<name>"
+                    echo "   in $CONF (or ESP=$_base/<name> in $LOCAL_CONF)."
+                    echo "   (Meant it?  LFS_KERNEL_SHARED_ESP_OK=1)"
+                    exit 1
+                fi
                 ESP="$_base/$_nm"
                 mkdir -p "$ESP" || { echo "!! could not create $ESP"; exit 1; }
                 _local_set_esp "$ESP"
                 echo "# this system's kernel goes to $ESP  (kept in $LOCAL_CONF)"
-            else
-                echo "   Give this system its own directory on the ESP, in $LOCAL_CONF:"
-                echo "       ESP=$_base/<name-for-this-system>"
-                echo "   (run it in a terminal and it asks.  Meant it?  LFS_KERNEL_SHARED_ESP_OK=1)"
-                exit 1
             fi
         fi
     fi
@@ -2839,7 +3173,7 @@ if [ "${_RUN:-0}" != 1 ]; then
 fi
 
 _title "Building linux $VERSION" "$_VER_WHY"
-_row tree "$tree" "$JOBS"
+_row tree "$tree" "$JOBS: $_JOBS_WHY"
 _row installs "$ESP/$KERNEL_NAME"
 
 # --------------------------------------------------------------------------
@@ -3221,12 +3555,12 @@ cp -v "$tree/.config"               "$ESP/config-$VERSION"
 # A NEW SYSTEM IN A CHROOT GETS ITS BOOT ENTRY HERE, beside its kernel.  The
 # host's directory is never given one: it boots already, by whatever means.
 if [ -n "${_realroot:-}" ] && [ -n "${_thisroot:-}" ] && [ "$_realroot" != "$_thisroot" ]; then
-    if _write_refind_linux_conf "$ESP" /etc/fstab; then
+    if _write_refind_linux_conf "$ESP" /etc/fstab "$tree/.config"; then
         _mnt="$(findmnt -no TARGET --target "$ESP" 2>/dev/null)"
         echo "#   rEFInd lists ${ESP#${_mnt:-/boot/efi}}/$KERNEL_NAME with those options."
         echo "#   A refind.conf with 'scanfor manual' needs the entry by hand:"
         echo "#       menuentry \"${ESP##*/}\" { loader ${ESP#${_mnt:-/boot/efi}}/$KERNEL_NAME"
-        echo "#                   options \"$(_root_options /etc/fstab)\" }"
+        echo "#                   options \"$(_boot_options /etc/fstab "$tree/.config" 2>/dev/null)\" }"
     else
         echo "!! no / line in /etc/fstab -- no boot entry written for $ESP"
     fi

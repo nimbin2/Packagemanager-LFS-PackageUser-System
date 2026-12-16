@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.518)
+# AI-modified: Claude Opus 5.5 (1.14.573)
 # syswatch.sh -- the machine-state service: battery alerts and the critical
 # poweroff, the battery and per-process CPU for the bar to show.
 #
@@ -48,12 +48,19 @@ BAT_INTERVAL=10
 # a warning at each level, once on the way down (again after the charge came
 # back above it, or the cable went in)
 ALERT_LEVELS="30 20 10 5"
-# at CRITICAL % while discharging: CRITICAL_ACTION after CRITICAL_GRACE
-# seconds, unless the cable goes in.  poweroff | suspend | hibernate | none
-# (hibernate needs resume= on the kernel line; without it: poweroff)
+# the critical action, while discharging: hibernate | poweroff | suspend | none
+# hibernate keeps the session and needs no power; it needs resume= on the
+# kernel line (lfs-kernel enable hibernate) -- without it: poweroff.
+# suspend keeps the session only while the last percent lasts.
+# The countdown starts when the time left falls to CRITICAL_RESERVE +
+# CRITICAL_GRACE seconds (at full load that is well above 1 %), or at
+# CRITICAL %; it is the time left minus the reserve, 10 to CRITICAL_GRACE s.
 CRITICAL=1
-CRITICAL_ACTION=poweroff
+CRITICAL_ACTION=hibernate
 CRITICAL_GRACE=60
+# seconds hibernating itself needs (writing the RAM to swap): NVMe ~30,
+# SATA SSD ~60
+CRITICAL_RESERVE=45
 
 # CPU per process, every CPU_INTERVAL seconds -> /run/syswatch/cpu  (0: off)
 CPU_INTERVAL=3
@@ -157,7 +164,7 @@ fi
 
 echo
 if [ "$fail" = 0 ]; then
-    echo "# syswatch: battery alerts through swbr, $(. "$CONF"; echo "${CRITICAL_ACTION:-poweroff} at ${CRITICAL:-1} %");"
+    echo "# syswatch: battery alerts through swbr, $(. "$CONF"; echo "${CRITICAL_ACTION:-hibernate} at ${CRITICAL:-1} %");"
     echo "#   the state in /run/syswatch (battery, cpu) for the bar"
 else
     echo "# fix the !! lines above"

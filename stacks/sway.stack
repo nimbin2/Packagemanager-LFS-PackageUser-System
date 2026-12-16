@@ -1,6 +1,6 @@
 # sway.stack -- the Sway desktop: the compositor, its tools, your programs.
-# stack-version: 1.14.563
-# AI-modified: Claude Opus 5.5 (1.14.547)
+# stack-version: 1.14.591
+# AI-modified: Claude Opus 5.5 (1.14.576)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -17,44 +17,13 @@ include avoid
 #   wayland.stack   session, graphics, wayland, GTK4, seatd, wlroots
 #   media.stack     codecs, gstreamer, WebRTC, webkitgtk, mpv, yt-dlp
 #
-# and then does what only a Sway desktop needs.  The applications that used
+# wayland first; then the compositor, its tools, the terminal and the
+# fonts; then media and audio (1.14.576: the desktop before webkitgtk); then
+# your own programs and the browser's accounts.  It does what only a Sway
+# desktop needs.  The applications that used
 # to live here (zathura, imv) are apps.stack now, and jq is in tools.stack:
 # none of them is part of the desktop, and none needs rebuilding with it.
 include wayland
-
-# 6b. the media chain, in its own stack so it can be rebuilt on its own.
-#
-# It sits HERE because webkitgtk needs gtk4, pango and libsoup3 from
-# wayland.stack, and mesa and ffmpeg from further up.
-include media
-
-
-# 7. audio: alsa-lib is wayland.stack's entry 1b (it has to be early);
-#    the server comes after media.stack, so pipewire finds gstreamer.
-#    Installed, not started: AUDIO (sway-session, below) says what runs.
-book   alsa-utils
-book   pipewire
-book   wireplumber
-
-# 8. SDL3 for the Sw* tools -- from git, like SDL_image/ttf/mixer below.
-#
-# The book's SDL3 lags the release and needs a BLFS patch whose URL goes
-# away with the next version (SDL3-3.4.18-upstream_fixes-1.patch: 404).
-# A package a stack builds from git is built from git in EVERY plan that
-# reaches it (ffmpeg's, via sdl2-compat), in the book's order.
-# HAVE_GETRESUID/GID=1: what that BLFS patch is about -- the cmake check
-# misses glibc's getresuid, and the fallback then clashes with unistd.h
-# (fixed upstream on main, c15b6a1; not in 3.4.20).
-#
-# SDL3 dlopens libasound and libwayland-client rather than linking them,
-# so ldd says nothing; the names it will dlopen are in the binary.
-# the glob matters: libSDL3.so.0.<n>, and a bare libSDL3.so only with -devel
-git    sdl3 url=https://github.com/libsdl-org/SDL ref=latest:release-3.* submodules=no \
-       have=/usr/lib/pkgconfig/sdl3.pc \
-       expect="strings /usr/lib/libSDL3.so* 2>/dev/null | grep -q libasound && strings /usr/lib/libSDL3.so* 2>/dev/null | grep -q libwayland-client" \
-       build="cmake -B build -G Ninja -W no-author -D CMAKE_INSTALL_PREFIX=/usr -D CMAKE_BUILD_TYPE=Release -D SDL_TEST_LIBRARY=OFF -D SDL_TESTS=OFF -D SDL_EXAMPLES=OFF -D SDL_STATIC=OFF -D SDL_RPATH=OFF -D HAVE_GETRESUID=1 -D HAVE_GETRESGID=1; ninja -C build" \
-       install="ninja -C build install"
-
 
 # ---------------------------------------------------------------------
 # THE COMPOSITOR AND ITS TOOLS
@@ -110,37 +79,6 @@ git    wl-clipboard url=https://github.com/bugaevc/wl-clipboard ref=latest \
        build="meson setup build --prefix=/usr --buildtype=release; ninja -C build" \
        install="ninja -C build install" \
        expect="wl-paste --version >/dev/null 2>&1"
-
-# wf-recorder: screen recording for a wlroots compositor.  Not in the book.
-#
-# CHECKED against the repo at v0.6.0 (newest tag; master and two feature
-# branches also exist):
-#
-#   * audio is CONDITIONAL.  meson_options.txt has `pulse` and `pipewire`
-#     as auto features and config.h.in has `#mesondefine HAVE_AUDIO`, which
-#     gates src/audio.cpp -- so with neither library found at configure
-#     time you get a recorder that cannot record sound.
-#   * and `--help` lists `-a, --audio` EITHER WAY: that text is not inside
-#     the #ifdef.  So the probe checks what the binary LINKS, which is the
-#     only honest answer to "was audio built in".
-#   * `meson build` (as in the by-hand script) still works, but `meson
-#     setup build` is the spelling meson documents now.
-#
-# Its codecs come from ffmpeg, which is entry 1b, and the default is
-# libx264 -- so gst10-plugins-ugly's x264 is not what it uses; ffmpeg's own
-# libx264 support is.
-#
-# FFMPEG 8 REMOVED AVCodec.pix_fmts / .sample_fmts / .ch_layouts, and v0.6.0
-# (and master, as of 2026-11) still read them:
-#     frame-writer.cpp:195: error: 'const AVCodec' has no member named 'pix_fmts'
-# patches/wf-recorder-0.6.0-ffmpeg8.patch reads the same lists through
-# avcodec_get_supported_config() (FFmpeg >= 7.1), the old fields below that.
-# Applied once: a kept source tree already has it.
-git    wf-recorder url=https://github.com/ammen99/wf-recorder.git \
-       ref=latest prog=wf-recorder \
-       build="grep -q wfr_pix_fmts src/frame-writer.cpp || patch -Np1 -i ${PKGUSR_ETC:-/etc/pkgusr}/stacks/patches/wf-recorder-0.6.0-ffmpeg8.patch; meson setup build --prefix=/usr --buildtype=release; ninja -C build" \
-       install="ninja -C build install" \
-       expect="ldd /usr/bin/wf-recorder 2>/dev/null | grep -qE 'libpulse|libpipewire'"
 
 # light: backlight and keyboard brightness.  Not in the book.
 #
@@ -213,6 +151,77 @@ cfg    fonts
 # DejaVu's releases are on GitHub (tags version_2_37 -> {version} 2.37).
 tar    dejavu-fonts url=https://github.com/dejavu-fonts/dejavu-fonts/releases/download/{tag}/dejavu-fonts-ttf-{version}.tar.bz2 pkg=dejavu-fonts-ttf-{version}.tar.bz2 have=/usr/share/fonts/dejavu build="true" install="install -v -d -m755 /usr/share/fonts/dejavu; install -v -m644 ttf/*.ttf /usr/share/fonts/dejavu; fc-cache /usr/share/fonts/dejavu"
 
+# 6b. the media chain, in its own stack so it can be rebuilt on its own.
+#
+# AFTER THE DESKTOP (1.14.576): "i see webkitgtk getting compiled before
+# sway" -- media.stack holds webkitgtk, the longest build of the lot, and
+# it came before the compositor, the terminal and the fonts.  Those need
+# nothing from it (wf-recorder's ffmpeg and libpulse come with wayland.stack),
+# so the desktop is built first.  Here because webkitgtk needs gtk4, pango
+# and libsoup3 from wayland.stack, and mesa and ffmpeg; and before the
+# browser and the Sw* tools below, which use it.
+include media
+
+# 7. audio: alsa-lib is wayland.stack's entry 1b (it has to be early);
+#    the server comes after media.stack, so pipewire finds gstreamer.
+#    Installed, not started: AUDIO (sway-session, below) says what runs.
+book   alsa-utils
+book   pipewire
+book   wireplumber
+
+# wf-recorder: screen recording for a wlroots compositor.  Not in the book.
+#
+# CHECKED against the repo at v0.6.0 (newest tag; master and two feature
+# branches also exist):
+#
+#   * audio is CONDITIONAL.  meson_options.txt has `pulse` and `pipewire`
+#     as auto features and config.h.in has `#mesondefine HAVE_AUDIO`, which
+#     gates src/audio.cpp -- so with neither library found at configure
+#     time you get a recorder that cannot record sound.
+#   * and `--help` lists `-a, --audio` EITHER WAY: that text is not inside
+#     the #ifdef.  So the probe checks what the binary LINKS, which is the
+#     only honest answer to "was audio built in".
+#   * `meson build` (as in the by-hand script) still works, but `meson
+#     setup build` is the spelling meson documents now.
+#
+# AFTER pipewire (the audio block below media, 1.14.576): its audio is
+# whatever library is there at configure time.
+# Its codecs come from ffmpeg, which is entry 1b, and the default is
+# libx264 -- so gst10-plugins-ugly's x264 is not what it uses; ffmpeg's own
+# libx264 support is.
+#
+# FFMPEG 8 REMOVED AVCodec.pix_fmts / .sample_fmts / .ch_layouts, and v0.6.0
+# (and master, as of 2026-11) still read them:
+#     frame-writer.cpp:195: error: 'const AVCodec' has no member named 'pix_fmts'
+# patches/wf-recorder-0.6.0-ffmpeg8.patch reads the same lists through
+# avcodec_get_supported_config() (FFmpeg >= 7.1), the old fields below that.
+# Applied once: a kept source tree already has it.
+git    wf-recorder url=https://github.com/ammen99/wf-recorder.git \
+       ref=latest prog=wf-recorder \
+       build="grep -q wfr_pix_fmts src/frame-writer.cpp || patch -Np1 -i ${PKGUSR_ETC:-/etc/pkgusr}/stacks/patches/wf-recorder-0.6.0-ffmpeg8.patch; meson setup build --prefix=/usr --buildtype=release; ninja -C build" \
+       install="ninja -C build install" \
+       expect="ldd /usr/bin/wf-recorder 2>/dev/null | grep -qE 'libpulse|libpipewire'"
+
+# 8. SDL3 for the Sw* tools -- from git, like SDL_image/ttf/mixer below.
+#
+# The book's SDL3 lags the release and needs a BLFS patch whose URL goes
+# away with the next version (SDL3-3.4.18-upstream_fixes-1.patch: 404).
+# A package a stack builds from git is built from git in EVERY plan that
+# reaches it (ffmpeg's, via sdl2-compat), in the book's order.
+# HAVE_GETRESUID/GID=1: what that BLFS patch is about -- the cmake check
+# misses glibc's getresuid, and the fallback then clashes with unistd.h
+# (fixed upstream on main, c15b6a1; not in 3.4.20).
+#
+# SDL3 dlopens libasound and libwayland-client rather than linking them,
+# so ldd says nothing; the names it will dlopen are in the binary.
+# the glob matters: libSDL3.so.0.<n>, and a bare libSDL3.so only with -devel
+git    sdl3 url=https://github.com/libsdl-org/SDL ref=latest:release-3.* submodules=no \
+       have=/usr/lib/pkgconfig/sdl3.pc \
+       expect="strings /usr/lib/libSDL3.so* 2>/dev/null | grep -q libasound && strings /usr/lib/libSDL3.so* 2>/dev/null | grep -q libwayland-client" \
+       build="cmake -B build -G Ninja -W no-author -D CMAKE_INSTALL_PREFIX=/usr -D CMAKE_BUILD_TYPE=Release -D SDL_TEST_LIBRARY=OFF -D SDL_TESTS=OFF -D SDL_EXAMPLES=OFF -D SDL_STATIC=OFF -D SDL_RPATH=OFF -D HAVE_GETRESUID=1 -D HAVE_GETRESGID=1; ninja -C build" \
+       install="ninja -C build install"
+
+
 # ---------------------------------------------------------------------
 # YOUR OWN PROGRAMS: the Sw* tools and the browser.  SDL3's image and font
 # libraries are here because only these use them.
@@ -249,10 +258,15 @@ git    gitsync     url=https://git.christianimmanuel.de/web-tools/Git-Server.git
 # with several launchers (browser, dokus) has several lines.  The options
 # are explained at the top of apps.stack.  --app-id gives each window its
 # own id, which is what sway and the taskbar tell them apart by.
-app    browser  name=browser-mini share=display,audio dir=yes run="browser-mini {} --download-dir ~/Shared" icon=-
-app    browser  name=browser-big  share=display,audio dir=yes run="browser-big {} --download-dir ~/Shared" icon=-
-app    browser  name=google       share=display,audio dir=yes run="browser-mini https://www.google.com/search?q={https://www.google.com/} --download-dir ~/Shared"
-app    browser  name=duckduckgo   share=display,audio dir=yes run="browser-big https://duckduckgo.com/?q={https://duckduckgo.com/} --download-dir ~/Shared"
+# TWO ACCOUNTS, MINI AND BIG (1.14.576).  browser-big may use the webcam
+# (camera: the video group) -- and an account's access is the union of its
+# lines, so in one account mini had it too.  u_browser runs browser-mini
+# (and google), u_browser-big runs browser-big (and duckduckgo, which is
+# browser-big).  Each keeps its own logins.
+app    browser     name=browser-mini share=display,audio dir=yes run="browser-mini {} --download-dir ~/Shared" icon=-
+app    browser     name=google       share=display,audio dir=yes run="browser-mini https://www.google.com/search?q={https://www.google.com/} --download-dir ~/Shared"
+app    browser-big                   share=display,audio,camera dir=yes run="browser-big {} --download-dir ~/Shared" icon=-
+app    browser-big name=duckduckgo   share=display,audio,camera dir=yes run="browser-big https://duckduckgo.com/?q={https://duckduckgo.com/} --download-dir ~/Shared"
 # PRIVATE: u_private, and nothing stays.  private=yes gives every run a
 # fresh home in memory (/dev/shm), removed when the window closes: no
 # cache, no cookies, no history, two sessions at once each their own.  The
@@ -283,14 +297,13 @@ app    discord                    share=full          dir=no  run="browser-big -
 # u_youtube had no ~/.config/browser-mini/config, so no player was set and
 # media mode was off.  `--player` sets both, here, in the one place these
 # accounts are declared -- no per-account config to lose or back up.
-# Ctrl+click hands the link to umpv; mpv and yt-dlp play it.  The absolute
-# path: the account's PATH is its own.  umpv runs as the site's account (its
-# own player, not u_mpv's) -- unless the account has share=umpv, as these
-# do: then they join the one player (1.14.544).
-app    youtube                    share=display,audio,umpv dir=no run="browser-mini --app-id youtube --player /usr/bin/umpv https://www.youtube.com/results?search_query={https://www.youtube.com/}"
-app    dokus    name=arte         share=display,audio,umpv dir=no run="browser-mini --app-id arte --player /usr/bin/umpv https://www.arte.tv/de/videos/dokumentationen-und-reportagen/" icon="https://upload.wikimedia.org/wikipedia/commons/3/3b/Arte-Logo.svg"
-app    dokus    name=ard          share=display,audio,umpv dir=no run="browser-mini --app-id ard --player /usr/bin/umpv https://www.ardmediathek.de/dokus" icon="https://upload.wikimedia.org/wikipedia/commons/7/7c/ARD_2019_logo.svg"
-app    dokus    name=zdf          share=display,audio,umpv dir=no run="browser-mini --app-id zdf --player /usr/bin/umpv https://www.zdf.de/dokus" icon=-
+# Ctrl+click hands the link to the player.  The absolute path: the
+# account's PATH is its own.  share=player: the link goes into YOUR
+# mpv-extended, the one player (1.14.574; umpv before) -- media.stack.
+app    youtube                    share=display,audio,player dir=no run="browser-mini --app-id youtube --player /usr/bin/mpv-extended https://www.youtube.com/results?search_query={https://www.youtube.com/}"
+app    dokus    name=arte         share=display,audio,player dir=no run="browser-mini --app-id arte --player /usr/bin/mpv-extended https://www.arte.tv/de/videos/dokumentationen-und-reportagen/" icon="https://upload.wikimedia.org/wikipedia/commons/3/3b/Arte-Logo.svg"
+app    dokus    name=ard          share=display,audio,player dir=no run="browser-mini --app-id ard --player /usr/bin/mpv-extended https://www.ardmediathek.de/dokus" icon="https://upload.wikimedia.org/wikipedia/commons/7/7c/ARD_2019_logo.svg"
+app    dokus    name=zdf          share=display,audio,player dir=no run="browser-mini --app-id zdf --player /usr/bin/mpv-extended https://www.zdf.de/dokus" icon=-
 
 # sway-session also sets the SOUND SERVER: /etc/sysconfig/audio, AUDIO=alsa
 # (default: no server), pipewire or pulse, started by `exec audio-start` in

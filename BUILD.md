@@ -246,6 +246,10 @@ kernel and `stack system` -- in one resumable command:
 lfs-helper setup-system --run
 ```
 
+It asks for the passwords before the first build and nothing after. The
+merge takes your backup (fstab: its mounts, this system's `/` and swap), and
+the kernel goes to `ESP_CHROOT` (`kernel.conf`, default `<host's>-dev`).
+
 `-k` (keep going) builds what does not depend on a failure and lists the
 failures at the end.
 
@@ -269,8 +273,8 @@ so a package built before you set it needs `--regenerate` to pick it up. Any
 line that already names `-j` or `--jobs` is left alone.
 
 `lfs-helper build <pkg> --jobs 13` overrides all of them for one build. A
-named `machine.conf` section beats `[all]`, which is how webkitgtk keeps its
-lower count for RAM.
+named `machine.conf` section beats `[all]`. webkitgtk has `jobs = ram/4G`:
+RAM / 4 GiB, at most every core, worked out on the machine that builds.
 
 **Order matters for autodetected features.** A package built inside another
 package's dependency plan is built in the *book's* order, not the stack's —
@@ -319,7 +323,7 @@ generated, so it can be edited before the first build.
 |---|---|
 | `VERSION` | exact, or `latest` (asks kernel.org). `lfs-kernel list` shows what is there |
 | `ESP`, `KERNEL_NAME` | *which* kernel this is. `vmlinuz_new` lands beside the working one; `vmlinuz` replaces it. Previous file is kept as `_old` |
-| `JOBS` | leave a core free |
+| `JOBS` | unset: build.env's `MAKEFLAGS`, else every core. The plan names the source |
 | `CONFIG_FROM`, `CONFIG_REFRESH` | `running` + `olddefconfig` for unattended; `oldconfig`/`menuconfig` to decide yourself |
 | `CONFIG_SET` | options this machine always wants (`LEGACY_TIOCSTI=n`), applied after the refresh and read back |
 | `FIRMWARE_FROM`, `FIRMWARE_ONLY` | `git` and a short list. A directory name covers a directory; a *driver* asks the loader for a flat path, so Intel wireless needs `iwlwifi-*.ucode` as well as `intel`. Empty means 10 GB |
@@ -416,7 +420,9 @@ Things a first boot commonly still wants:
 - **power:** `halt`, `poweroff`, `reboot` and suspend belong to the
   `<collector_prefix>_power` group; `cfg power` in the services stack sets
   that up, and members must log in again before it counts. Check it with
-  `/etc/rc.d/init.d/power-perms status`.
+  `/etc/rc.d/init.d/power-perms status`. For hibernation: `lfs config
+  lfs_swapfile 32G` before the session, `lfs-kernel enable hibernate`
+  before the kernel; `zzz status` on the booted system.
 - **desktop:** log in on the active tty as the desktop user, run `sway`.
   The seat comes from `/usr/bin/seatd-<user>`, a setuid wrapper `mytools`
   built for that one name. If it fails, the launcher checks the wrapper,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.563)
+# AI-modified: Claude Opus 5.5 (1.14.591)
 # -*- coding: utf-8 -*-
 #
 # lfs -- Linux From Scratch book tool (follow one cached book)
@@ -61,7 +61,7 @@ except ImportError:
         "      packagemanager pip install beautifulsoup4\n")
     sys.exit(2)
 
-LFS_VERSION = "1.14.563"
+LFS_VERSION = "1.14.591"
 
 
 def _build_id():
@@ -1430,7 +1430,7 @@ def _lfs_env_prefix(lfs):
         return ""
     cfg = load_config()
     tgt = cfg.get("lfs_tgt") or "$(uname -m)-lfs-linux-gnu"
-    mkf = cfg.get("makeflags") or "-j$(nproc)"
+    mkf = _cfg_makeflags(cfg)
     return (
         # Book 4.4's ~/.bashrc opens with these two, and run_as_lfs embeds this
         # prefix instead of sourcing that file -- so without them the build
@@ -1486,10 +1486,95 @@ def run_as_lfs(script, lfs=None):
     relying on ~/.bashrc being sourced (it usually isn't, in this non-interactive
     invocation)."""
     import subprocess
+    import pwd as _pwd
     lfs = lfs or _lfs_dir()
     prefix = _lfs_env_prefix(lfs)
-    return subprocess.run(["su", "-", "lfs", "-c", "bash -s"], cwd="/",
-                          input=prefix + script, text=True).returncode
+    # one build at a time: an interrupted step's make is not still running
+    # (1.14.568, see _build_leftovers)
+    try:
+        _uid = {_pwd.getpwnam("lfs").pw_uid}
+    except KeyError:
+        _uid = set()
+    _say = lambda m: warn("lfs user: " + m)
+    _stop_build_leftovers("/", _uid, say=_say)
+    try:
+        return subprocess.run(["su", "-", "lfs", "-c", "bash -s"], cwd="/",
+                              input=prefix + script, text=True).returncode
+    finally:
+        _stop_build_leftovers("/", _uid, say=_say)
+
+
+# A BUILD THAT OUTLIVES ITS RUN (1.14.568).  `su -c` gives the build a
+# session of its own with no terminal; Ctrl+C killed su's shell and the
+# tools, while make, ninja and the compilers went on -- and the next run
+# built beside them (LibreOffice's cui.ilst began with 120 NUL bytes; llvm's
+# files became p_rust's).  On Ctrl+C every process of a build account that
+# has no terminal and lives in `root` is stopped.  lfs-helper does the same
+# before and after every build; this covers the quarter second in which
+# subprocess.run kills its child on Ctrl+C, before that child can clean up.
+def _build_leftovers(root="/", uids=None, any_user=False):
+    """pids: no terminal, in `root`, of a uid in `uids` (any non-root uid
+    with any_user)."""
+    try:
+        want = os.stat(root)
+    except OSError:
+        return []
+    out = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) == os.getpid():
+            continue
+        p = "/proc/" + d
+        try:
+            uid = os.stat(p).st_uid
+            if uid == 0 or not (any_user or (uids and uid in uids)):
+                continue
+            st = open(p + "/stat").read()
+            fields = st[st.rindex(")") + 2:].split()
+            if fields[0] == "Z" or fields[4] != "0":   # dead; a person's shell
+                continue
+            r = os.stat(p + "/root")
+            if (r.st_dev, r.st_ino) != (want.st_dev, want.st_ino):
+                continue
+            out.append(int(d))
+        except (OSError, ValueError, IndexError):
+            continue
+    return out
+
+
+def _stop_build_leftovers(root="/", uids=None, any_user=False, say=None):
+    import signal as _sg
+    pids = _build_leftovers(root, uids, any_user)
+    if not pids:
+        return 0
+    if say:
+        say("%d build process(es) still running in %s -- stopping them"
+            % (len(pids), root))
+    for sig in (_sg.SIGTERM, _sg.SIGKILL):
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        for _ in range(6):
+            pids = _build_leftovers(root, uids, any_user)
+            if not pids:
+                return 0
+            time.sleep(0.5)
+    return len(pids)
+
+
+def _stop_tree_builds():
+    """Ctrl+C: what builds in the tree (any account but root, no terminal),
+    and the lfs user's chapter 5-6 builds on the host."""
+    lfs = _lfs_dir()
+    if lfs and os.path.isdir(lfs) and os.path.realpath(lfs) != "/":
+        _stop_build_leftovers(lfs, any_user=True, say=warn)
+    try:
+        import pwd as _pwd
+        _stop_build_leftovers("/", {_pwd.getpwnam("lfs").pw_uid},
+                              say=lambda m: warn("lfs user: " + m))
+    except (KeyError, OSError):
+        pass
 
 
 def _lfs_dir():
@@ -1712,13 +1797,22 @@ _SESSION_KEYS = [
     # file is copied into the tree).  Blank means "start fresh".
     ("collector_import_file", "collector-group export to import from a previous "
                          "build ('none' for none)", ""),
+    # THE BACKUP COMES FROM THE HOST (1.14.583): "id rather like to pass the
+    # path from my host where i have the backup stored, so its an optional
+    # field in the config".  Copied into the tree's /root on every entry,
+    # where setup-system takes the newest.
+    ("backup_archive",   "your lfs-backup archive on this host, or the folder "
+                         "holding them (the newest is taken) -- setup-system "
+                         "restores it ('none' for none)", "/root"),
     # Asked here rather than left to a default nobody sees.  These end up in
     # the generated chroot scripts, and a wrong locale or triplet only shows
     # up much later -- a mismatched $LFS_TGT means the compiler looks for its
     # headers under a target the headers were never installed under.
     ("lfs_tgt",          "cross-compile target triplet ($LFS_TGT)",
                          "%s-lfs-linux-gnu" % os.uname().machine),
-    ("makeflags",        "parallel jobs for builds", "-j%s" % (os.cpu_count() or 1)),
+    # "-j$(nproc)", not this machine's number: Enter stored "-j16" and a
+    # config carried to a 24-thread machine built on 16 (1.14.565).
+    ("makeflags",        "parallel jobs for builds (a number, or make flags)", "-j$(nproc)"),
     ("hostname",         "hostname for the built system", "lfs"),
     ("target_pkgusr_home",
                          "where package users live on the BUILT system",
@@ -1759,6 +1853,85 @@ _SESSION_KEYS = [
     ("audio",            "sound server of the built desktop: alsa (no server), "
                          "pipewire or pulse", "alsa"),
 ]
+
+
+# A NUMBER IS A JOB COUNT (1.14.570).  "parallel jobs for builds
+# [-j$(nproc)]: 23" was stored as MAKEFLAGS=23, and make read it as the
+# options -2 -3: binutils pass 1 stopped on ": invalid option -- '2'" and a
+# page of make's usage.  23 and j23 mean -j23; anything else is flags as
+# written.  Every reader goes through this, so a value saved before is
+# read right without being asked again.
+# THE DEVICES EVERY BUILD READS (1.14.571).  gcc pass 1 stopped in its
+# self-test on "/dev/null:1:3: error: expected ... before ':' token":
+# /dev/null was a 43-byte FILE, "sh: line 1: cmus-remote: command not
+# found" -- a regular file, written to by the next `2>/dev/null`.  What made
+# it a file was found in 1.14.574: gdk-pixbuf's stack check, run as root
+# inside the tree, whose /dev is a bind mount of this one.
+_DEV_NODES = (("null", 1, 3), ("zero", 1, 5), ("random", 1, 8), ("urandom", 1, 9))
+
+
+def _dev_nodes_broken(dev="/dev"):
+    """[(path, what is there)] for each node that is not the device."""
+    import stat as _st
+    bad = []
+    for name, major, minor in _DEV_NODES:
+        p = os.path.join(dev, name)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            bad.append((p, "missing"))
+            continue
+        if not _st.S_ISCHR(st.st_mode) or os.major(st.st_rdev) != major \
+                or os.minor(st.st_rdev) != minor:
+            kind = "a regular file of %d bytes" % st.st_size if _st.S_ISREG(st.st_mode) \
+                else "not the device %d,%d" % (major, minor)
+            bad.append((p, kind))
+    return bad
+
+
+def _refuse_broken_dev(dev="/dev"):
+    """PUT BACK WHAT CAN BE (1.14.574).  The cause was a stack check run as
+    root that saved its output over /dev/null (gdk-pixbuf-pixdata renames a
+    new file over its target), not a deleted /dev: one mknod mends it."""
+    import stat as _st
+    bad = _dev_nodes_broken(dev)
+    if not bad:
+        return
+    nodes = {os.path.join(dev, n): (n, ma, mi) for n, ma, mi in _DEV_NODES}
+    left = []
+    for p, what in bad:
+        name, major, minor = nodes[p]
+        try:
+            if os.path.lexists(p):
+                os.unlink(p)
+            os.mknod(p, 0o666 | _st.S_IFCHR, os.makedev(major, minor))
+            os.chmod(p, 0o666)
+            warn("%s was %s -- put the device back" % (p, what))
+        except OSError:
+            left.append((p, what))
+    if not left:
+        return
+    fail("\n! the build needs these device nodes, and they are not devices:")
+    for p, what in left:
+        fail("    %s is %s" % (p, what))
+    fail("  As root:")
+    for p, _w in left:
+        name, major, minor = nodes[p]
+        print("      rm -f %s && mknod -m 666 %s c %d %d" % (p, p, major, minor))
+    sys.exit(2)
+
+
+def _norm_makeflags(v):
+    v = (v or "").strip()
+    if re.fullmatch(r"\d+", v):
+        return "-j" + v
+    if re.fullmatch(r"j\s*\d+", v):
+        return "-j" + v[1:].strip()
+    return v
+
+
+def _cfg_makeflags(cfg):
+    return _norm_makeflags(cfg.get("makeflags")) or "-j$(nproc)"
 
 
 def _swapfile_bytes(size):
@@ -1822,13 +1995,25 @@ else
     echo "# made $f ($((want >> 20)) MiB)"
 fi
 chmod 600 "$f"
+# WHERE IT STARTS ON DISK, for resume_offset= (1.14.572): only btrfs-progs
+# can say, and the new tree has none until its system stack -- after the
+# kernel.  Written down here, read by lfs-kernel for the boot entry.
+if [ %(btrfs)d = 1 ]; then
+    o="$(btrfs inspect-internal map-swapfile -r "$f" 2>/dev/null)"
+    case "$o" in
+        ''|*[!0-9]*) ;;
+        *) mkdir -p %(etc)s \
+             && printf 'file=%%s\nresume_offset=%%s\n' %(rel)s "$o" > %(etc)s/swap-resume ;;
+    esac
+fi
 if grep -q "^$f " /proc/swaps; then
     echo "# $f is already in use as swap"
 else
     swapon -v "$f" || echo "! swapon $f failed -- the build runs without it"
 fi
 """ % {"path": shlex.quote(path), "want": want, "mib": want >> 20,
-       "btrfs": 1 if btrfs else 0}
+       "btrfs": 1 if btrfs else 0, "rel": shlex.quote(rel),
+       "etc": shlex.quote(mount.rstrip("/") + "/etc/pkgusr")}
     return _run_bash(script) == 0
 
 
@@ -1855,12 +2040,16 @@ def _prompt_session_config(cfg, force=False):
         if cfg.get(k) and not force:
             continue
         val = input(f"  {desc} [{cur}]: ").strip()
+        raw = val
         # ENTER KEEPS what is in brackets; 'none' empties it.  "blank" was
         # the word the questions used, and typing it was taken as a value.
         if val.lower() in ("none", "blank", "-", "''", '""'):
             val = ""
         elif not val:
             val = cur
+        if k == "makeflags" and val != _norm_makeflags(val):
+            print("    %s -> %s" % (val, _norm_makeflags(val)))
+            val = _norm_makeflags(val)
         if k == "audio":
             while val not in ("alsa", "pipewire", "pulse"):
                 fail("    !! '%s' -- alsa, pipewire or pulse" % val)
@@ -1892,6 +2081,20 @@ def _prompt_session_config(cfg, force=False):
                 fail("    !! '%s' is not a size -- like 16G or 8192M "
                      "(blank for no swap file)" % val)
                 val = input(f"  {desc} [{cur}]: ").strip()
+        if k == "backup_archive":
+            # 'none' is kept as a word: empty means the default, /root
+            if raw.lower() in ("none", "blank", "-", "''", '""'):
+                val = "none"
+            elif val:
+                p = os.path.abspath(os.path.expanduser(val))
+                src = _backup_archive_src(p)
+                if src:
+                    val = p
+                    print("    -> %s" % src)
+                else:
+                    sys.stderr.write("    no lfs-backup-*.tar.gz at %s -- left at the "
+                                     "default (%s)\n" % (val, _BACKUP_DEFAULT))
+                    val = ""
         if k == "collector_import_file" and val:
             # Accepting a path that is not there means the groups silently
             # never get imported and every sharing question comes back.
@@ -2092,7 +2295,7 @@ def _setup_lfs_env(args, run):
                           combined, flags=re.M)
     if _cfg.get("makeflags"):
         combined = re.sub(r"^export MAKEFLAGS=.*$",
-                          "export MAKEFLAGS=%s" % _cfg["makeflags"],
+                          "export MAKEFLAGS=%s" % _cfg_makeflags(_cfg),
                           combined, flags=re.M)
     print("# === 4.4 Setting Up the Environment (writes ~lfs config; does NOT "
           "start it) ===")
@@ -3254,7 +3457,7 @@ CONFIG_SECTIONS = [
     ("building a system", [
         "build_book", "lfs_mount", "lfs_device", "lfs_fstype", "lfs_swap",
         "lfs_swapfile", "lfs_home_device", "lfs_tgt", "makeflags", "bootloader", "esp",
-        "snapshot_dir",
+        "snapshot_dir", "backup_archive",
     ]),
     ("the system being built (its settings, not yours)", [
         "locale", "charmap", "paper_size", "hostname", "network",
@@ -3321,6 +3524,12 @@ CONFIG_KEYS = [
                         "(default) or static. With dhcp no static interface or "
                         "resolv.conf files are generated -- you install a DHCP "
                         "client (dhcpcd) from BLFS afterwards"),
+    ("backup_archive",  "your lfs-backup archive on this host, or the folder "
+                        "holding them (the newest lfs-backup-*.tar.gz is taken; "
+                        "default /root, where lfs-backup writes it; 'none': "
+                        "no backup). "
+                        "Copied into the tree's /root whenever the chroot is "
+                        "entered; setup-system restores it (its steps 3, 4, 8)"),
     ("collector_import_file", "path to a collector-group export (from "
                         "'lfs-helper export-groups'). When set, it is copied "
                         "into the chroot and imported automatically, so a "
@@ -3599,6 +3808,18 @@ def cmd_config(args):
                  "one.\n  A swap partition is a device:  lfs config lfs_swap "
                  "/dev/nvme0n1p3" % args.value)
             sys.exit(2)
+        if args.key == "makeflags":
+            args.value = _norm_makeflags(args.value)
+        if args.key == "backup_archive" and args.value.lower() in ("none", "-"):
+            args.value = "none"
+        elif args.key == "backup_archive" and args.value:
+            args.value = os.path.abspath(os.path.expanduser(args.value))
+            src = _backup_archive_src(args.value)
+            if not src:
+                fail("! no lfs-backup-*.tar.gz at %s -- backup_archive is the "
+                     "archive, or the folder holding them" % args.value)
+                sys.exit(2)
+            print("  -> %s  (the newest; copied into the chroot on entry)" % src)
         cfg[args.key] = args.value
         save_config(cfg)
         print(f"{args.key} = {args.value}")
@@ -3645,7 +3866,7 @@ def cmd_config(args):
     print("\nEffective build environment (what the lfs user gets):")
     lfs = _lfs_dir() or "(unset -- run: lfs build-system session)"
     tgt = cfg.get("lfs_tgt") or f"{os.uname().machine}-lfs-linux-gnu"
-    mk = cfg.get("makeflags") or "-j$(nproc)"
+    mk = _cfg_makeflags(cfg)
     print(f"  LFS         = {lfs}")
     print(f"  LFS_TGT     = {tgt}")
     print(f"  MAKEFLAGS   = {mk}")
@@ -4179,7 +4400,7 @@ def write_chroot_env(lfs, quiet=False):
     Without this a custom triplet silently reverts to the default."""
     cfg = load_config()
     tgt = cfg.get("lfs_tgt") or f"{os.uname().machine}-lfs-linux-gnu"
-    mkf = cfg.get("makeflags") or "-j$(nproc)"
+    mkf = _cfg_makeflags(cfg)
     # config/, because it holds settings; lfs-helper sources it from there.
     d = pkgusr_state(lfs, "config")
     os.makedirs(d, exist_ok=True)
@@ -4620,8 +4841,10 @@ add_lfs_entry() {{
 
     local root_dev root_uuid root_spec kern
     root_dev="$(findmnt -no SOURCE / 2>/dev/null || echo /dev/CHANGE-ME)"
-    root_uuid="$(blkid -s UUID -o value "$root_dev" 2>/dev/null || true)"
-    if [ -n "$root_uuid" ]; then root_spec="UUID=$root_uuid"; else root_spec="$root_dev"; fi
+    # PARTUUID=, not UUID=: with no initramfs the kernel itself reads root=,
+    # and it knows partitions, not filesystem UUIDs (1.14.572)
+    root_uuid="$(blkid -s PARTUUID -o value "$root_dev" 2>/dev/null || true)"
+    if [ -n "$root_uuid" ]; then root_spec="PARTUUID=$root_uuid"; else root_spec="$root_dev"; fi
     kern="$(ls -1 /boot/vmlinuz-* 2>/dev/null | sort -V | tail -n1 || true)"
     kern="${{kern#/boot/}}"
 
@@ -4737,8 +4960,10 @@ fi
 # a manual stanza for this system, appended only once
 if ! grep -q "^menuentry \"LFS\"" "$dest/refind.conf" 2>/dev/null; then
     root_dev="$(findmnt -no SOURCE / 2>/dev/null || echo /dev/CHANGE-ME)"
-    root_uuid="$(blkid -s UUID -o value "$root_dev" 2>/dev/null || true)"
-    if [ -n "$root_uuid" ]; then root_spec="UUID=$root_uuid"; else root_spec="$root_dev"; fi
+    # PARTUUID=, not UUID=: with no initramfs the kernel itself reads root=,
+    # and it knows partitions, not filesystem UUIDs (1.14.572)
+    root_uuid="$(blkid -s PARTUUID -o value "$root_dev" 2>/dev/null || true)"
+    if [ -n "$root_uuid" ]; then root_spec="PARTUUID=$root_uuid"; else root_spec="$root_dev"; fi
     kern="$(ls -1 /boot/vmlinuz-* 2>/dev/null | sort -V | tail -n1 || true)"
     kern="${{kern#/boot/}}"
     cat >> "$dest/refind.conf" <<RENTRY
@@ -4771,6 +4996,66 @@ def _refind_script():
         MARK=CROSSCHAIN_MARK, VER=CROSSCHAIN_SCRIPT_VERSION,
         TS=_t.strftime("%Y-%m-%d %H:%M:%S"),
         ESP=(load_config().get("esp") or "/boot/efi"))
+
+# WHERE lfs-backup PUTS THEM (1.14.587): "defaults to /root".  `lfs-backup
+# create --run` writes the archive to /root, mode 600; unset, that is where
+# it is looked for.  'none' turns it off.
+_BACKUP_DEFAULT = "/root"
+
+
+def _backup_archive_setting(cfg=None):
+    """backup_archive as it applies: the setting, /root when unset, '' for
+    'none'."""
+    v = ((cfg if cfg is not None else load_config()).get("backup_archive") or "").strip()
+    if v.lower() == "none":
+        return ""
+    return v or _BACKUP_DEFAULT
+
+
+def _backup_archive_src(path=None):
+    """The archive backup_archive names: the file, or the newest
+    lfs-backup-*.tar.gz in the folder.  None when there is none."""
+    if path is None:
+        path = _backup_archive_setting()
+    if not path or path.lower() == "none":
+        return None
+    path = os.path.expanduser(path)
+    if os.path.isfile(path):
+        return os.path.abspath(path)
+    import glob as _glob
+    c = [f for f in _glob.glob(os.path.join(path, "lfs-backup-*.tar.gz")) if os.path.isfile(f)]
+    return max(c, key=os.path.getmtime) if c else None
+
+
+def _install_backup_archive(lfs, quiet=False):
+    """Copy the configured backup into the tree's /root (1.14.583), mode 600
+    -- it holds secrets.  Not preserving its time: the copy is the newest
+    there, and setup-system takes the newest.  An identical copy is left."""
+    if not _backup_archive_setting():
+        return None
+    src = _backup_archive_src()
+    if not src:
+        if load_config().get("backup_archive"):
+            fail("! backup_archive is set but %s holds no lfs-backup-*.tar.gz"
+                 % load_config().get("backup_archive"))
+        return None
+    import filecmp, shutil
+    d = os.path.join(lfs, "root")
+    dst = os.path.join(d, os.path.basename(src))
+    if os.path.isfile(dst) and filecmp.cmp(src, dst, shallow=False):
+        return dst
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    tmp = dst + ".part"
+    with open(tmp, "wb") as f:
+        os.fchmod(f.fileno(), 0o600)
+        with open(src, "rb") as g:
+            shutil.copyfileobj(g, f, 1 << 20)
+    os.chown(tmp, 0, 0)
+    os.replace(tmp, dst)
+    if not quiet:
+        print("# your backup: %s -> %s" % (src, dst))
+    return dst
+
 
 def _install_collector_groups(lfs):
     """Copy a collector-group export into the tree so lfs-helper can import it.
@@ -5488,11 +5773,16 @@ def _refresh_chroot_tools(lfs, quiet=False):
             if not _cs:
                 continue
             _cd = os.path.join(lfs, "etc", "pkgusr", _cf)
+            # the copy shipped last time (1.14.565), as make install keeps
+            # it: a value still as we shipped it is our default, not yours
+            _cr = os.path.join(lfs, "etc", "pkgusr", ".shipped", _cf)
+            _shipped = False
             try:
                 os.makedirs(os.path.dirname(_cd), exist_ok=True)
                 if not os.path.exists(_cd):
                     shutil.copy2(_cs, _cd)
                     refreshed_stacks.append(_cf)
+                    _shipped = True
                 elif _md5(_cs) != _md5(_cd):
                     # MERGED, as make install does: `lfs-kernel enable`
                     # wrote the chroot's values into it, so it always
@@ -5501,7 +5791,8 @@ def _refresh_chroot_tools(lfs, quiet=False):
                     _lk = next((p for p in (os.path.join(here, "lfs-kernel"),
                                             "/usr/bin/lfs-kernel")
                                 if os.path.isfile(p)), "")
-                    _mr = subprocess.run(["bash", _lk, "merge-conf", _cs, _cd],
+                    _mr = subprocess.run(["bash", _lk, "merge-conf", _cs, _cd]
+                                         + ([_cr] if os.path.isfile(_cr) else []),
                                          capture_output=True, text=True) if _lk else None
                     if _mr is not None and _mr.returncode == 0 and _mr.stdout:
                         with open(_cd) as _f:
@@ -5513,9 +5804,15 @@ def _refresh_chroot_tools(lfs, quiet=False):
                             refreshed_stacks.append(_cf + " (merged, yours was .bak)")
                         if os.path.exists(_cd + ".new"):
                             os.remove(_cd + ".new")
+                        _shipped = True
                     else:
                         shutil.copy2(_cs, _cd + ".new")
                         refreshed_stacks.append(_cf + ".new (yours kept)")
+                else:
+                    _shipped = True
+                if _shipped and (not os.path.isfile(_cr) or _md5(_cs) != _md5(_cr)):
+                    os.makedirs(os.path.dirname(_cr), exist_ok=True)
+                    shutil.copy2(_cs, _cr)
             except OSError as e:
                 fail("! could not refresh %s: %s" % (_cf, e))
 
@@ -5730,6 +6027,109 @@ def _refresh_chroot_tools(lfs, quiet=False):
     return updated
 
 
+def _tree_has_password(lfs, user):
+    """Has `user` a usable password in the tree's /etc/shadow?"""
+    try:
+        with open(os.path.join(lfs or "/", "etc/shadow"), encoding="utf-8",
+                  errors="replace") as f:
+            for line in f:
+                p = line.split(":")
+                if p[0] == user and len(p) > 1:
+                    return bool(p[1]) and p[1][0] not in "!*"
+    except OSError:
+        pass
+    return False
+
+
+def _pw_hash(pw):
+    """A SHA-512 crypt hash of `pw`, or None: the plain text leaves this
+    process only if nothing here can hash it."""
+    try:
+        r = subprocess.run(["openssl", "passwd", "-6", "-stdin"], input=pw + "\n",
+                           capture_output=True, text=True)
+        h = r.stdout.strip()
+        if r.returncode == 0 and h.startswith("$6$"):
+            return h
+    except OSError:
+        pass
+    try:
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import crypt                    # gone in Python 3.13
+        h = crypt.crypt(pw, crypt.mksalt(crypt.METHOD_SHA512))
+        if h and h.startswith("$6$"):
+            return h
+    except Exception:
+        pass
+    return None
+
+
+def _run_ask_backup(cfg, lfs):
+    """The backup for `lfs run --setup-system`, settled before the build
+    (1.14.587): the one found (default /root) is said; none found is ASKED
+    -- "im missing the option to set the backup file to restore" -- and the
+    answer saved.  Enter = none this time."""
+    import glob as _glob
+    setting = _backup_archive_setting(cfg)
+    src = _backup_archive_src(setting) if setting else None
+    if src:
+        print(f"\nyour backup: {src}")
+        print("  (copied into the chroot when it is entered; another one:"
+              " lfs config backup_archive <file or folder>)")
+        return src
+    if not setting:
+        print("\nno backup (backup_archive = none): setup-system skips steps 3, 4 and 8")
+        return None
+    if lfs and _glob.glob(os.path.join(lfs, "root", "lfs-backup-*.tar.gz")):
+        print(f"\nyour backup: the one in {lfs.rstrip('/')}/root")
+        return None
+    print(f"\nno lfs-backup-*.tar.gz in {setting}")
+    if not sys.stdin.isatty():
+        print("  setup-system skips your backup (steps 3, 4 and 8)")
+        return None
+    while True:
+        a = input("  your backup -- the archive, or its folder (enter = none): ").strip()
+        if not a:
+            print("  none: setup-system skips steps 3, 4 and 8")
+            return None
+        p = os.path.abspath(os.path.expanduser(a))
+        src = _backup_archive_src(p)
+        if src:
+            cfg["backup_archive"] = p
+            save_config(cfg)
+            print(f"    -> {src}  (saved: backup_archive = {p})")
+            return src
+        print(f"    no lfs-backup-*.tar.gz at {p}")
+
+
+def _run_ask_passwords(lfs, cfg):
+    """[(user, "e"|"p", secret)] for `lfs run --setup-system`: asked before
+    the build, for root and the login account if the tree has none yet.
+    Enter = later (setup-system ends with a reminder).  No terminal: []."""
+    if not sys.stdin.isatty():
+        print("\n! no terminal: no passwords asked -- setup-system reminds you at its end")
+        return []
+    import getpass
+    users = [u for u in ("root", cfg.get("main_user") or "") if u
+             and not _tree_has_password(lfs, u)]
+    if not users:
+        return []
+    print("\nThe passwords now -- setup-system sets them, nothing waits for you later:")
+    out = []
+    for u in users:
+        while True:
+            a = getpass.getpass("    %s (enter = later, by hand): " % u)
+            if not a:
+                break
+            if getpass.getpass("    %s, again: " % u) == a:
+                h = _pw_hash(a)
+                out.append((u, "e", h) if h else (u, "p", a))
+                break
+            print("    they differ -- once more")
+    return out
+
+
 def cmd_bs_run(args):
     """Run the whole outside-the-chroot procedure, from wherever it stands.
 
@@ -5758,6 +6158,12 @@ def cmd_bs_run(args):
         print(f"\nFresh build -- nothing is laid out under {lfs_dir} yet.")
         print(f"\n  book             = {ver}")
         for k, _desc, _d in _SESSION_KEYS:
+            if k == "backup_archive":
+                _bs = _backup_archive_setting(cfg)
+                _bf = _backup_archive_src(_bs) if _bs else None
+                print(f"  {k:<16} = {cfg.get(k) or _bs + ' (default)'}"
+                      + (f"  -> {_bf}" if _bf else ("  -> no lfs-backup-*.tar.gz there" if _bs else "")))
+                continue
             print(f"  {k:<16} = {cfg.get(k, '') or '(unset)'}")
         ans = input("\nBuild with this? [Y/n/e(dit)]: ").strip().lower()
         if ans in ("n", "no"):
@@ -5768,6 +6174,18 @@ def cmd_bs_run(args):
             sys.exit(0)
         if ans in ("e", "edit"):
             _prompt_session_config(cfg, force=True)
+
+    # THE WHOLE MACHINE IN ONE COMMAND (1.14.582).  "add an arg to lfs run so
+    # we automatically execute lfs-helper setup-system --run when entering
+    # the chroot ... so i could track how long a build takes with time".
+    # Every question is asked HERE, before the first build: the passwords
+    # (hashed at once, kept in this process, handed over on a pipe).
+    setup = bool(getattr(args, "setup_system", False))
+    pw_lines, t0 = [], time.time()
+    if setup:
+        _run_ask_backup(cfg, lfs_dir)
+        pw_lines = _run_ask_passwords(lfs_dir, cfg)
+        print("\nNothing more to answer -- the run goes on by itself.\n")
 
     def enter_chroot():
         lfs = require_mounted_lfs()
@@ -5782,15 +6200,28 @@ def cmd_bs_run(args):
         print("| %-62s |" % "everything outside the chroot is done")
         print("| %-62s |" % "")
         print("| %-62s |" % "NOW:  entering the chroot")
+        # ONE COMMAND FROM HERE (1.14.572): setup-system's first step IS
+        # build-all, so it covers the build too -- "why dont we see the
+        # command lfs-helper setup-system --run" after the chroot was entered
         if _lfs_build_complete(lfs):
             print("| %-62s |" % "NEXT: lfs-helper setup-system --run   (your machine)")
         else:
-            print("| %-62s |" % "NEXT: lfs-helper next   (inside, to build the system)")
+            print("| %-62s |" % "NEXT: lfs-helper setup-system --run   (the build, then")
+            print("| %-62s |" % "      your machine; lfs-helper next: step by step)")
         print("+" + "-" * 64 + "+")
         print()
-        fake = argparse.Namespace(action="enter", run=False)
-        cmd_bs_chroot(fake)
-        sys.exit(0)
+        if not setup:
+            fake = argparse.Namespace(action="enter", run=False)
+            cmd_bs_chroot(fake)
+            sys.exit(0)
+        fake = argparse.Namespace(action="enter", run=False,
+                                  command="lfs-helper setup-system --run",
+                                  pw_lines=pw_lines)
+        rc = cmd_bs_chroot(fake) or 0
+        m, sec = divmod(int(time.time() - t0), 60)
+        print("# lfs run --setup-system: exit %d after %dh %02dm %02ds"
+              % (rc, m // 60, m % 60, sec))
+        sys.exit(rc)
 
     last_title = None
     for _ in range(30):
@@ -7174,6 +7605,7 @@ def cmd_bs_chroot(args):
         return
 
     if action == "enter":
+        _refuse_broken_dev()        # the tree's /dev is a bind mount of this one
         # same reason as in `run`: entering with a stale lfs-helper means
         # debugging a version that no longer exists out here
         _refresh_chroot_tools(lfs)
@@ -7181,6 +7613,8 @@ def cmd_bs_chroot(args):
         # next build without regenerating the chroot scripts.  It only speaks
         # up when the contents changed.
         _install_collector_groups(lfs)
+        # ...and the backup, from where it lives on the host (1.14.583)
+        _install_backup_archive(lfs)
         # Book 3.1 on every entry, not only on get-sources and restart.
         #
         # The host `lfs` account comes from book 4.3's own useradd, which pins
@@ -7224,7 +7658,7 @@ def cmd_bs_chroot(args):
                 + f"  Run first:  {sudo_prefix()}lfs build-system chroot prepare --run\n")
             sys.exit(2)
         cfg = load_config()
-        mkf = cfg.get("makeflags") or "-j$(nproc)"
+        mkf = _cfg_makeflags(cfg)
         install_helper(lfs, quiet=True)
         write_chroot_env(lfs, quiet=True)
         scripts_dir = pkgusr_state(lfs, "scripts")
@@ -7262,9 +7696,17 @@ def cmd_bs_chroot(args):
             print("#     (no build scripts yet -- leave the chroot and run:")
             print(f"#      {sudo_prefix()}lfs build-system gen-chroot-scripts --run)")
         else:
-            print("#     lfs-helper next        # what to do, step by step")
-            print("#     lfs-helper status      # where the session stands")
-            print("#     lfs-helper list        # all steps + progress")
+            print("#     lfs-helper setup-system --run   # all of it: the build, then your machine")
+            print("#     lfs-helper next                 # or step by step")
+            print("#     lfs-helper status               # where the session stands")
+            print("#     lfs-helper list                 # all steps + progress")
+            # setup-system restores the backup at its step 3: say it now,
+            # while the archive can still be copied in from the host
+            import glob as _glob
+            if not _glob.glob(os.path.join(lfs, "root", "lfs-backup-*.tar.gz")):
+                print("#   your backup: no lfs-backup-*.tar.gz in %s/root -- steps 3, 4 and 8" % lfs.rstrip("/"))
+                print("#   are skipped.  Name it on the host, it is copied in on entry:")
+                print("#       lfs config backup_archive <the archive, or its folder>")
         print("#")
         # SAY that this is the chroot, rather than guessing later.
         #
@@ -7272,16 +7714,28 @@ def cmd_bs_chroot(args):
         # which is true on ANY system these tools built, so a finished host
         # was told it was inside the chroot and refused every build command.
         # The shell that IS the chroot knows it; it says so.
+        # `lfs run --setup-system` (1.14.582): the command instead of a shell,
+        # and the passwords on a pipe -- not argv, not the environment
+        cmd = getattr(args, "command", None)
+        pw = getattr(args, "pw_lines", None)
+        fds, pwvar = (), ""
+        if cmd and pw:
+            r, w = os.pipe()
+            os.write(w, "".join("%s\t%s\t%s\n" % t for t in pw).encode())
+            os.close(w)
+            fds, pwvar = (r,), f"LFS_SS_PW_FD={r} "
         inner = (f'chroot "{lfs}" /usr/bin/env -i '
                  f'HOME=/root TERM="$TERM" PS1="(lfs chroot) \\u:\\w\\$ " '
-                 f'PATH=/usr/bin:/usr/sbin LFS_IN_CHROOT=1 '
+                 f'PATH=/usr/bin:/usr/sbin LFS_IN_CHROOT=1 {pwvar}'
                  f'MAKEFLAGS="{mkf}" TESTSUITEFLAGS="{mkf}" '
-                 f'/bin/bash --login')
+                 f'/bin/bash --login' + (f' -c {shlex.quote(cmd)}' if cmd else ''))
         import subprocess
-        rc = subprocess.run(["bash", "-c", inner], cwd="/").returncode
+        rc = subprocess.run(["bash", "-c", inner], cwd="/", pass_fds=fds).returncode
+        for fd in fds:
+            os.close(fd)
         print(f"# left the chroot (exit {rc}).")
         print(f"# when you're done for now:  {sudo_prefix()}lfs build-system chroot unmount --run")
-        return
+        return rc
 
 
 def cmd_bs_crosschain(args):
@@ -7361,6 +7815,8 @@ def cmd_bs_crosschain(args):
             f"      {sudo_prefix()}lfs build-system crosschain --run\n")
         sys.exit(2)
     lfs = require_mounted_lfs() if args.run else None
+    if args.run:
+        _refuse_broken_dev()        # chapters 5-6 build on the host's /dev
     phase = args.phase or "all"
 
     # ---- resume: skip steps already recorded as built.  The record is a global
@@ -7469,6 +7925,7 @@ def cmd_bs_crosschain(args):
             if phase == "all":       # a fully-built step -- remember it globally
                 _mark_crosschain_done(lfs, ver, name)
     except KeyboardInterrupt:
+        _stop_tree_builds()
         sys.stderr.write(
             "\n\n! interrupted -- progress has been saved. Re-run the same "
             "command to continue from the next step:\n"
@@ -7547,6 +8004,8 @@ def _pkgusr_dir(lfs):
     return os.path.join(lfs, PKGUSR_DIR)
 
 
+# build/ is skipped too (1.14.570): chapters 5-6 unpack there, and a step
+# that failed left 30115 source files "installed by binutils-pass1".
 def _snapshot_cmd(lfs):
     # /usr/src wholesale, not just the state directory inside it: the package
     # users' homes and their build trees are under there too, and lfs-helper's
@@ -7554,6 +8013,7 @@ def _snapshot_cmd(lfs):
     x = "usr/src"
     return (f'find "{lfs}" -xdev \\( -type f -o -type l \\) '
             f'-not -path "{lfs}/sources/*" -not -path "{lfs}/{x}/*" '
+            f'-not -path "{lfs}/build/*" '
             f'-not -path "{lfs}/dev/*" -not -path "{lfs}/proc/*" '
             f'-not -path "{lfs}/sys/*" -not -path "{lfs}/run/*" '
             f'-not -path "{lfs}/tmp/*" 2>/dev/null | sort')
@@ -7563,6 +8023,7 @@ def _snapshot_dirs_cmd(lfs):
     x = "usr/src"
     return (f'find "{lfs}" -xdev -type d '
             f'-not -path "{lfs}/sources/*" -not -path "{lfs}/{x}/*" '
+            f'-not -path "{lfs}/build/*" '
             f'-not -path "{lfs}/dev/*" -not -path "{lfs}/proc/*" '
             f'-not -path "{lfs}/sys/*" -not -path "{lfs}/run/*" '
             f'-not -path "{lfs}/tmp/*" 2>/dev/null | sort')
@@ -7618,7 +8079,10 @@ def _run_tracked(name, script, as_lfs, lfs):
     after_d = _take_snapshot(lfs, dirs=True)
     new_d = after_d - before_d
     mand = os.path.join(d, "manifests", f"{name}.dirs")
-    existing_d = (set(l for l in open(mand).read().splitlines() if l)
+    # a manifest that recorded the build scratch before sheds it
+    _scratch = os.path.join(lfs, "build") + "/"
+    existing_d = (set(l for l in open(mand).read().splitlines()
+                      if l and not l.startswith(_scratch))
                   if os.path.isfile(mand) else set())
     with open(mand, "w") as f:
         tot = sorted(existing_d | new_d)
@@ -7626,7 +8090,8 @@ def _run_tracked(name, script, as_lfs, lfs):
     with open(snapd, "w") as f:
         f.write("\n".join(sorted(after_d)) + "\n")
     man = os.path.join(d, "manifests", f"{name}.files")
-    existing = set(l for l in open(man).read().splitlines() if l) \
+    existing = set(l for l in open(man).read().splitlines()
+                   if l and not l.startswith(_scratch)) \
         if os.path.isfile(man) else set()
     total = sorted(existing | new)
     with open(man, "w") as f:
@@ -9113,6 +9578,9 @@ def main():
 
     q = sub.add_parser("run", help="-> lfs build-system run", description="alias for 'lfs build-system run': do "
                    "everything up to the chroot, then enter it")
+    q.add_argument("--setup-system", action="store_true",
+                   help="in the chroot run `lfs-helper setup-system --run` and leave; "
+                        "every question first (time lfs run --setup-system)")
     q.set_defaults(func=cmd_bs_run)
     p.add_argument("--all", action="store_true",
                    help="show the whole checklist, not just the next step")
@@ -9319,6 +9787,9 @@ def main():
 
     q = bsub.add_parser("run", help="do everything up to the chroot, from "
                         "wherever the build stands, then enter it")
+    q.add_argument("--setup-system", action="store_true",
+                   help="in the chroot run `lfs-helper setup-system --run` and leave; "
+                        "every question first (time lfs run --setup-system)")
     q.set_defaults(func=cmd_bs_run)
 
     q = bsub.add_parser("next", help="where the build stands and what to do next")
@@ -9435,4 +9906,8 @@ if __name__ == "__main__":
     except BrokenPipeError:
         sys.exit(0)
     except KeyboardInterrupt:
+        try:
+            _stop_tree_builds()
+        except Exception:
+            pass
         sys.exit(130)
