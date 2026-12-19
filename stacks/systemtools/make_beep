@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+# AI-modified: Claude Opus 5.5 (1.14.603)
+"""make_beep -- a warm warning sound, for the end of a long command.
+
+  make_beep [length] [pause] [repeat]
+      length   seconds each tone lasts       (default 0.35)
+      pause    seconds between the tones     (default 0.15)
+      repeat   how many tones                (default 3)
+      a number is seconds; 300ms works too
+  make; make_beep          sounds when make is done, however it ended
+  make_beep 1 0.5 2        two long tones
+
+Plays through the desktop's sound server (PipeWire): as the desktop user,
+as root, and as any account that reaches the server.  Without one, ALSA;
+without that, the terminal bell (and exit 1).
+"""
+import math
+import os
+import pwd
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import wave
+
+RATE = 48000
+HZ = 440.0                        # A4 with soft overtones: warm, not shrill
+OVERTONES = ((1, 1.0), (2, 0.28), (3, 0.10), (4, 0.04))
+LOUDNESS = 0.45                   # of full scale
+DEFAULTS = (0.35, 0.15, 3)
+LIMITS = ((0.05, 10.0), (0.0, 10.0), (1, 50))
+DESKTOP_USER_FILE = os.environ.get("MAKE_BEEP_DESKTOP_USER_FILE", "/etc/pkgusr/desktop-user")
+
+
+def die(msg, code=2):
+    print("make_beep: " + msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def seconds(text, what):
+    t = text.strip().lower()
+    scale = 1.0
+    if t.endswith("ms"):
+        t, scale = t[:-2], 0.001
+    elif t.endswith("s"):
+        t = t[:-1]
+    try:
+        v = float(t) * scale
+    except ValueError:
+        die("%s must be seconds (0.3, 300ms), not %r" % (what, text))
+    if not math.isfinite(v):
+        die("%s must be a number, not %r" % (what, text))
+    return v
+
+
+def parse(argv):
+    if argv and argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        sys.exit(0)
+    if len(argv) > 3:
+        die("at most three numbers: length pause repeat (make_beep -h)")
+    length, pause, repeat = DEFAULTS
+    if len(argv) > 0:
+        length = seconds(argv[0], "length")
+    if len(argv) > 1:
+        pause = seconds(argv[1], "pause")
+    if len(argv) > 2:
+        try:
+            repeat = int(argv[2])
+        except ValueError:
+            die("repeat must be a whole number, not %r" % argv[2])
+    for (lo, hi), v, what in zip(LIMITS, (length, pause, repeat), ("length", "pause", "repeat")):
+        if not lo <= v <= hi:
+            die("%s %s is outside %s..%s" % (what, v, lo, hi))
+    return length, pause, repeat
+
+
+def tone(length):
+    """One tone: a soft attack, a slow fade, a gentle end -- no clicks."""
+    n = max(1, int(round(length * RATE)))
+    attack = min(int(0.015 * RATE), n // 3)
+    release = min(int(min(0.08, length * 0.4) * RATE), n // 2)
+    norm = sum(a for _, a in OVERTONES)
+    fade = 0.7 / max(length, 0.3)
+    out = bytearray()
+    for i in range(n):
+        t = i / RATE
+        v = sum(a * math.sin(2 * math.pi * HZ * k * t) for k, a in OVERTONES) / norm
+        env = math.exp(-t * fade)
+        if i < attack:
+            env *= 0.5 - 0.5 * math.cos(math.pi * i / attack)
+        if i >= n - release:
+            env *= 0.5 - 0.5 * math.cos(math.pi * (n - 1 - i) / max(1, release))
+        out += struct.pack("<h", int(round(v * env * LOUDNESS * 32767)))
+    return bytes(out)
+
+
+def write_wav(path, length, pause, repeat):
+    one = tone(length)
+    gap = b"\0\0" * int(round(pause * RATE))
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        for i in range(repeat):
+            w.writeframes(one)
+            if i < repeat - 1:
+                w.writeframes(gap)
+
+
+def reachable(sock):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(1)
+    try:
+        s.connect(sock)
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def runtime_dirs():
+    """Our own session first; then the desktop user's (root, other accounts)."""
+    seen = []
+    for d in (os.environ.get("PIPEWIRE_RUNTIME_DIR"), os.environ.get("XDG_RUNTIME_DIR")):
+        if d and d not in seen:
+            seen.append(d)
+    try:
+        user = open(DESKTOP_USER_FILE).read().split()[0]
+        uid = pwd.getpwnam(user).pw_uid
+        for d in ("/run/user/%d" % uid, "/tmp/xdg-%s" % user, "/tmp/xdg-%d" % uid):
+            if d not in seen:
+                seen.append(d)
+    except (OSError, IndexError, KeyError):
+        pass
+    return seen
+
+
+def players(wav):
+    """(argv, env) to try, best first."""
+    tries = []
+    for d in runtime_dirs():
+        env = dict(os.environ, PIPEWIRE_RUNTIME_DIR=d, XDG_RUNTIME_DIR=d)
+        if shutil.which("pw-play") and reachable(os.path.join(d, "pipewire-0")):
+            env.pop("PIPEWIRE_REMOTE", None)
+            tries.append((["pw-play", wav], env))
+        pulse = os.path.join(d, "pulse", "native")
+        if shutil.which("paplay") and reachable(pulse):
+            tries.append((["paplay", wav], dict(env, PULSE_SERVER="unix:" + pulse)))
+    if shutil.which("aplay"):
+        tries.append((["aplay", "-q", wav], dict(os.environ)))
+    return tries
+
+
+def bell():
+    try:
+        with open("/dev/tty", "w") as t:
+            t.write("\a")
+    except OSError:
+        sys.stderr.write("\a")
+
+
+def main():
+    length, pause, repeat = parse(sys.argv[1:])
+    total = repeat * length + (repeat - 1) * pause
+    keep = os.environ.get("MAKE_BEEP_WAV")          # the sound as a file, not played
+    if keep:
+        write_wav(keep, length, pause, repeat)
+        return 0
+    fd, wav = tempfile.mkstemp(prefix="make_beep.", suffix=".wav")
+    os.close(fd)
+    try:
+        write_wav(wav, length, pause, repeat)
+        os.chmod(wav, 0o644)
+        why = "no sound server or ALSA device to play on"
+        for argv, env in players(wav):
+            try:
+                r = subprocess.run(argv, env=env, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.PIPE, timeout=total + 10)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                why = "%s: %s" % (argv[0], e)
+                continue
+            if r.returncode == 0:
+                return 0
+            why = "%s: %s" % (argv[0], (r.stderr.decode(errors="replace").strip().splitlines() or ["failed"])[-1])
+        bell()
+        print("make_beep: %s -- rang the terminal bell instead" % why, file=sys.stderr)
+        return 1
+    finally:
+        os.unlink(wav)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

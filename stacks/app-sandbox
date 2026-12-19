@@ -1,0 +1,138 @@
+#!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.599)
+# app-sandbox -- an application account's program in namespaces of its own.
+#
+#   app-sandbox [--no-net] -- <command> [args]   run it (the launchers do)
+#   app-sandbox --show [--no-net] [<account>]    what it gets, in words
+#
+# "Namespaces for apps.  As long as the normal functionalities keep working
+# (shared dir, shared desktop and so) and it needs to stay easy clearly
+# configurable".  A separate account already keeps your files and memory
+# from the program.  What every account still shares with every other is
+# what this takes away:
+#
+#   /tmp, /var/tmp, /dev/shm   its own, empty -- and in its /tmp what of the
+#                              real one is shared WITH IT: what it owns (its
+#                              runtime dir), what its groups may reach (files
+#                              you open with it, /tmp/open-<account>; your
+#                              session's sockets -- wayland, pipewire, the
+#                              player -- in your runtime dir)
+#   the system                 read-only.  Writable: its home, and the shared
+#                              directories it may write (/home/Shared/<Name>)
+#   processes                  only its own: a pid namespace, a fresh /proc
+#   System V IPC               its own
+#   the network (--no-net)     none, loopback only -- and with it the abstract
+#                              unix sockets of everyone else
+# Devices stay as they are: GPU, sound, camera -- what its groups allow.
+#
+# OFF for every account at once:  app_sandbox=no  in
+# /etc/pkgusr/packagemanager.conf.  Off for one launcher: sandbox=no on its
+# app line; no network: net=no.  Without bwrap, or where the kernel lets no
+# one make a user namespace, the program runs without, and says so.
+set -u
+
+CONF="${APP_SANDBOX_CONF:-/etc/pkgusr/packagemanager.conf}"
+HUB="${APP_SANDBOX_HUB:-/home/Shared}"
+TMPD="${APP_SANDBOX_TMP:-/tmp}"
+BWRAP="${APP_SANDBOX_BWRAP:-bwrap}"
+ME="$(id -un)"
+
+net=yes show=no acct=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --no-net) net=no ;;
+        --show)   show=yes ;;
+        --)       shift; break ;;
+        -h|--help) sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -*)       echo "app-sandbox: unknown option $1" >&2; exit 2 ;;
+        *)        [ "$show" = yes ] && { acct="$1"; shift; continue; }
+                  break ;;
+    esac
+    shift
+done
+
+# --show for another account: as that account (your su to it needs no password)
+if [ "$show" = yes ] && [ -n "$acct" ] && [ "$acct" != "$ME" ]; then
+    exec su - "$acct" -c "$(printf '%q ' "$0" --show $([ "$net" = no ] && echo --no-net))"
+fi
+
+off() { grep -qE '^app_sandbox=[[:space:]]*no[[:space:]]*$' "$CONF" 2>/dev/null; }
+
+# what of the real /tmp is shared with this account: its own entries, and
+# those of a group it is in.  A link is left out -- where it points decides.
+# One find, not a stat per entry: a launcher starts this every time.
+shared_tmp() {
+    local g w=(-uid "$(id -u)")
+    for g in $(id -G); do w+=(-o -gid "$g"); done
+    find "$TMPD" -mindepth 1 -maxdepth 1 ! -type l \( "${w[@]}" \) \
+         ! -name .X11-unix ! -name .ICE-unix ! -name .font-unix ! -name .XIM-unix \
+         -print 2>/dev/null | sort
+}
+# the shared directories it may write
+shared_dirs() {
+    local d
+    for d in "$HUB"/*; do
+        [ -d "$d" ] && [ ! -L "$d" ] && [ -w "$d" ] && printf '%s\n' "$d"
+    done
+    return 0
+}
+
+args() {
+    local e
+    A=(--ro-bind / / --dev-bind /dev /dev --proc /proc
+       --tmpfs /tmp --tmpfs /dev/shm)
+    [ -d /var/tmp ] && A+=(--tmpfs /var/tmp)
+    A+=(--unshare-pid --unshare-ipc --die-with-parent)
+    [ "$net" = yes ] || A+=(--unshare-net)
+    [ -d "${HOME:-}" ] && A+=(--bind "$HOME" "$HOME")
+    while IFS= read -r e; do A+=(--bind "$e" "$e"); done < <(shared_dirs)
+    while IFS= read -r e; do
+        case "$e" in "$TMPD"/*) A+=(--bind "$e" "/tmp/${e#"$TMPD"/}") ;; esac
+    done < <(shared_tmp)
+    # (the working directory: bwrap keeps it where it can, else $HOME)
+}
+
+
+# why bwrap cannot sandbox here; empty when it can.  Tried with the very
+# arguments of the run: in a container a new /proc can be refused
+# ("Can't mount proc ... Operation not permitted") where a plain bind works.
+cannot() {
+    local out
+    command -v "$BWRAP" >/dev/null 2>&1 || { echo "no bwrap -- packagemanager install bubblewrap --run"; return; }
+    args
+    out="$("$BWRAP" "${A[@]}" -- true 2>&1)" && return
+    printf 'bwrap: %s' "$(printf '%s' "${out:-failed}" | head -n1)"
+}
+
+if [ "$show" = yes ]; then
+    printf 'app-sandbox for %s' "$ME"
+    if off; then printf ' -- OFF for every account (app_sandbox=no in %s)\n' "$CONF"; exit 0; fi
+    printf '\n'
+    printf '  %-12s %s\n' "read-only" "the system"
+    printf '  %-12s %s\n' "writable" "$HOME (its home)"
+    while IFS= read -r e; do printf '  %-12s %s\n' "" "$e"; done < <(shared_dirs)
+    printf '  %-12s %s\n' "its own" "/tmp, /var/tmp, /dev/shm, processes, System V IPC"
+    while IFS= read -r e; do
+        printf '  %-12s %s  (%s:%s)\n' "in its /tmp" "/tmp/${e#"$TMPD"/}" \
+            "$(stat -c %U "$e" 2>/dev/null)" "$(stat -c %G "$e" 2>/dev/null)"
+    done < <(shared_tmp)
+    if [ "$net" = yes ]; then
+        printf '  %-12s %s\n' "network" "yes (net=no on its app line cuts it)"
+    else
+        printf '  %-12s %s\n' "network" "none -- loopback only"
+    fi
+    why="$(cannot)"
+    [ -z "$why" ] || printf '  !! %s -- programs run WITHOUT the sandbox\n' "$why"
+    exit 0
+fi
+
+[ $# -gt 0 ] || { echo "app-sandbox: what to run?  app-sandbox [--no-net] -- <command>" >&2; exit 2; }
+off && exec "$@"
+why="$(cannot)"
+if [ -n "$why" ]; then
+    echo "app-sandbox: $1 runs WITHOUT its sandbox -- $why  (app_sandbox=no in $CONF: on purpose, and quiet)" >&2
+    command -v logger >/dev/null 2>&1 && logger -t app-sandbox "$ME: $1 without its sandbox: $why"
+    exec "$@"
+fi
+args
+exec "$BWRAP" "${A[@]}" -- "$@"

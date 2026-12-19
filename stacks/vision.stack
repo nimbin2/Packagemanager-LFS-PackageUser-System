@@ -1,6 +1,6 @@
 # vision.stack -- computer vision, kept out of the desktop stack.
-# stack-version: 1.14.597
-# AI-modified: Claude Opus 5.5 (1.14.533)
+# stack-version: 1.14.612
+# AI-modified: Claude Opus 5.5 (1.14.603)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -162,7 +162,7 @@ git    vcam \
 # required dependency, the plan brings it); the page installs the engine
 # only -- the language data comes from machine.conf [tesseract].
 #
-# image_to_text (mytools) picks a region with slurp, takes it with grim and
+# image_to_text (systemtools) picks a region with slurp, takes it with grim and
 # reads it -- as u_tesseract, which gets your display and nothing else.
 # The check ignores TESSDATA_PREFIX: one left in a profile (the old
 # system's /usr/src/tesseract/tessdata) sends tesseract to an empty dir, the
@@ -171,5 +171,5 @@ git    vcam \
 #     bindsym $mod+Shift+t exec image_to_text | wl-copy     (sway config)
 book   tesseract \
        expect="env -u TESSDATA_PREFIX tesseract --list-langs 2>/dev/null | grep -qx eng"
-app    tesseract name=image_to_text share=display dir=no desktop=no icon=- \
+app    tesseract name=image_to_text share=display dir=no desktop=no net=no icon=- \
        run="/usr/bin/image_to_text {}"

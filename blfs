@@ -2,7 +2,7 @@
 #
 # blfs -- offline BLFS book parser / install-script generator.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.597)
+# AI-modified: Claude Opus 5.5 (1.14.612)
 #
 # This program is free software; you can redistribute it and/or modify it under
 # the terms of the GNU General Public License as published by the Free Software
@@ -131,7 +131,7 @@ CACHE_VERSION = 56   # v56: a skipped build variant does not keep its install st
 # tool + generated-script format versions.  Bump SCRIPT_VERSION when the shape
 # of generated install scripts changes (phases, dispatcher, ...), and
 # CACHE_VERSION when the parsed/cached data structure changes.
-BLFS_VERSION = "1.14.597"
+BLFS_VERSION = "1.14.612"
 
 
 def _build_id():
@@ -784,6 +784,17 @@ def build_combined_book(tarball_path, combined_path):
     return combined_path
 
 
+def _stream_to(resp, path):
+    """A streamed download, written through <path>.part and renamed: an
+    interrupted one never leaves half a book under the real name."""
+    tmp = path + ".part"
+    with open(tmp, "wb") as f:
+        for chunk in resp.iter_content(65536):
+            if chunk:
+                f.write(chunk)
+    os.replace(tmp, path)
+
+
 def ensure_book(selector, quiet=False):
     """Make sure the book for `selector` is present & fresh; return the local
     path to a parseable single HTML file (stitching a chunked .tar.xz if needed)."""
@@ -809,12 +820,7 @@ def ensure_book(selector, quiet=False):
                 print(f"Fetching dev book ({selector}) archive: {url}")
             resp = _need_requests().get(url, timeout=300, stream=True)
             resp.raise_for_status()
-            tmp = local + ".part"
-            with open(tmp, "wb") as f:
-                for chunk in resp.iter_content(65536):
-                    if chunk:
-                        f.write(chunk)
-            os.replace(tmp, local)
+            _stream_to(resp, local)
         if not quiet:
             print(f"Unpacking + stitching {os.path.basename(local)} ...")
         build_combined_book(local, combined)
@@ -866,13 +872,7 @@ def ensure_book(selector, quiet=False):
         _save_meta(local, meta)
         return local
     resp.raise_for_status()
-
-    tmp = local + ".part"
-    with open(tmp, "wb") as f:
-        for chunk in resp.iter_content(65536):
-            if chunk:
-                f.write(chunk)
-    os.replace(tmp, local)
+    _stream_to(resp, local)
     _save_meta(local, {
         "url": url, "selector": selector, "version": version, "is_svn": is_svn,
         "etag": resp.headers.get("ETag"),
@@ -2759,7 +2759,7 @@ _TEST_DRIVER_RE = re.compile(
     # samples first -- 40 GB of them, over rsync, during an install.
     r"|\bmake\s+(?:\S+=\S+\s+)*fate(-\w+)?\b"
     # ...and the standalone fetch of the samples, which is its own statement:
-    #     rsync -vrltLW --delete ... rsync://fate-suite.ffmpeg.org/... 
+    #     rsync -vrltLW --delete ... rsync://fate-suite.ffmpeg.org/...
     # Commenting `make fate-rsync` left this running, and rsync is not even
     # installed:  install_ffmpeg: line 242: rsync: command not found
     r"|\brsync\b[^\n]*\bfate\b|\brsync://)")
@@ -3459,7 +3459,7 @@ def _comment_orphan_tree_shuffles(cmds):
     commented, active = [], []
     for l in lines:
         (commented if l.strip().startswith("#") else active).append(l)
-    ctext, atext = "\n".join(commented), "\n".join(active)
+    ctext = "\n".join(commented)
 
     def _fills(d):
         """Does an ACTIVE command put anything INTO d (not just create it)?"""
@@ -4028,12 +4028,15 @@ def _enable_one_alternative(cmds):
 
 
 def _fn_body(cmds, empty=": # (nothing to do in this phase)"):
-    """A command block as a function body.  NOT indented: the book is full of
-    heredocs, and an indented terminator is no terminator.  A body of comments
-    alone is a syntax error to bash, so it gets a command."""
+    """A command block as a function body.  NOT indented: the books are full
+    of heredocs (cat > file << "EOF" ... EOF), and an indented terminator is
+    no terminator.  The commands read exactly as the book prints them.  A
+    body of comments alone is a syntax error to bash, so it gets a command.
+    (lfs and blfs carry this word for word.)"""
     if not cmds or not cmds.strip():
         return empty
     body = cmds.strip("\n")
+    # a body of comments alone is a syntax error to bash; give it a command
     if not any(ln.strip() and not ln.lstrip().startswith("#")
                for ln in body.split("\n")):
         body += "\n:"
@@ -4506,6 +4509,25 @@ def cmd_diff_init(args):
     return 0
 
 
+def _print_table(head, rows, indent="  "):
+    """ONE TABLE LAYOUT (1.14.608), as packagemanager's stack show: columns
+    as wide as their content, the UPPERCASE header dim on a terminal, two
+    spaces between, the last column not padded."""
+    rows = [["" if c is None else str(c) for c in r] for r in rows]
+    w = [max([len(h)] + [len(r[i]) for r in rows if i < len(r)])
+         for i, h in enumerate(head)]
+
+    def _line(cells):
+        out = [c if i == len(cells) - 1 else c.ljust(w[i])
+               for i, c in enumerate(cells)]
+        return (indent + "  ".join(out)).rstrip()
+    dim = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    print(("\033[2m" if dim else "") + _line(list(head))
+          + ("\033[0m" if dim else ""))
+    for r in rows:
+        print(_line(r))
+
+
 def cmd_books(args):
     if getattr(args, "rebuild_cache", False):
         book = get_book(args, rebuild=True)
@@ -4518,6 +4540,7 @@ def cmd_books(args):
 
     print("Cached books:")
     found = False
+    _rows = []
     for f in sorted(os.listdir(books_dir())):
         if f.endswith(".meta") or f.endswith(".part"):
             continue
@@ -4541,11 +4564,11 @@ def cmd_books(args):
         except OSError:
             _mt = 0
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(_mt))
-        mark = " (default)" if sel == default else ""
-        print(f"  {sel:<18} version {ver:<8} fetched {when}{mark}  [{f}]")
+        _rows.append([sel, ver, when, "default" if sel == default else "", f])
     if not found:
         print("  (none yet)")
     else:
+        _print_table(["BOOK", "VERSION", "FETCHED", "USE", "FILE"], _rows)
         print("  (which of these anything reads, and removing the rest:"
               " packagemanager books)")
 
@@ -4559,10 +4582,11 @@ def cmd_books(args):
 
     def _print_available(books, note):
         print(note)
-        for sel, rec in sorted(books.items()):
-            mark = " (default)" if sel == default else ""
-            print(f"  {sel:<22} version {rec['version']:<8} [{rec['init']}]{mark}")
-        print(f"\nPick one with:  blfs set-default <selector>")
+        _print_table(["BOOK", "VERSION", "INIT", "USE"],
+                     [[sel, rec["version"], rec["init"],
+                       "default" if sel == default else ""]
+                      for sel, rec in sorted(books.items())])
+        print("\nPick one with:  blfs set-default <selector>")
 
     # Discovery is automatic: with a connection, the list is live; without
     # one, the cached list from the last discovery is shown and SAYS it is
@@ -4668,13 +4692,20 @@ def cmd_script(args):
     return written[0] if len(written) == 1 else written
 
 
+def _anchor_or_exit(book, name):
+    """The book's anchor for a name as typed, or the error and exit.  deps,
+    rdeps and order find a package the same way (1.14.611: rdeps skipped
+    resolve_anchor, so `blfs rdeps mako` failed where `deps mako` worked)."""
+    anchor = resolve_anchor(book, anchor_from_input(name))
+    if book.get(anchor) is None:
+        print(f"ERROR: '{anchor}' not found.  try: blfs debug {name}")
+        sys.exit(1)
+    return anchor
+
+
 def cmd_deps(args):
     book = get_book(args)
-    anchor = anchor_from_input(args.name)
-    anchor = resolve_anchor(book, anchor)
-    if book.get(anchor) is None:
-        print(f"ERROR: '{anchor}' not found.  try: blfs debug {args.name}")
-        sys.exit(1)
+    anchor = _anchor_or_exit(book, args.name)
     kinds = selected_kinds(args)
 
     if args.tree:
@@ -4737,10 +4768,7 @@ def cmd_rdeps(args):
     """Reverse dependencies: packages that (recursively) depend ON the target --
     i.e. what may need rebuilding when the target is updated."""
     book = get_book(args)
-    target = anchor_from_input(args.name)
-    if book.get(target) is None:
-        print(f"ERROR: '{target}' not found.  try: blfs debug {args.name}")
-        sys.exit(1)
+    target = _anchor_or_exit(book, args.name)
     rev = _reverse_graph(book, selected_kinds(args))
     order, seen, queue = [], set(), [target]
     while queue:
@@ -4750,7 +4778,6 @@ def cmd_rdeps(args):
                 seen.add(dependent)
                 order.append(dependent)
                 queue.append(dependent)
-    seen_anchors = {a for a in order}
     if getattr(args, "anchors", False):
         for a in order:
             data = book.get(a)
@@ -4764,11 +4791,7 @@ def cmd_rdeps(args):
 
 def cmd_order(args):
     book = get_book(args)
-    anchor = anchor_from_input(args.name)
-    anchor = resolve_anchor(book, anchor)
-    if book.get(anchor) is None:
-        print(f"ERROR: '{anchor}' not found.  try: blfs debug {args.name}")
-        sys.exit(1)
+    anchor = _anchor_or_exit(book, args.name)
     kinds = selected_kinds(args)
     _ign = [x for x in (getattr(args, "ignore", "") or "").split(",") if x]
     _ign = [resolve_anchor(book, anchor_from_input(x)) for x in _ign]

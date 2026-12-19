@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.597)
+# AI-modified: Claude Opus 5.5 (1.14.601)
 """syswatch -- the machine's state, measured once, for whoever shows it.
 
 "maybe its better we create something like a management service/program, so
@@ -89,7 +89,12 @@ TO_STDERR = False
 
 
 def log(msg):
-    syslog.syslog(syslog.LOG_INFO, msg)
+    # SYSWATCH_LOG (tests): a file instead of the machine's syslog
+    if ENV("SYSWATCH_LOG"):
+        with open(ENV("SYSWATCH_LOG"), "a") as f:
+            f.write(msg + "\n")
+    else:
+        syslog.syslog(syslog.LOG_INFO, msg)
     if TO_STDERR:
         print("syswatch: " + msg, file=sys.stderr)
 

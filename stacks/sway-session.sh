@@ -1,8 +1,8 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.513)
+# AI-modified: Claude Opus 5.5 (1.14.610)
 # sway-session.sh -- wire the session together (root step, idempotent).
 set -u
-# The desktop user: LFS_DESKTOP_USER, or what mytools.sh recorded in
+# The desktop user: LFS_DESKTOP_USER, or what systemtools.sh recorded in
 # /etc/pkgusr/desktop-user -- one answer for both scripts.  (LFS_HOME_USER
 # is still honoured for old invocations.)  Unknown = skip the config
 # skeleton below, nothing else here needs it.
@@ -26,14 +26,14 @@ export XDG_CURRENT_DESKTOP=sway
 export LIBSEAT_BACKEND=seatd
 
 # The seat comes from seatd-user: a setuid wrapper compiled for one username,
-# installed as /usr/bin/seatd-<user> by the mytools step.  No daemon runs at
+# installed as /usr/bin/seatd-<user> by the systemtools step.  No daemon runs at
 # boot and there is no `seat` group, so check for the wrapper instead.
-# (It said /bin here while mytools installs to /usr/bin -- on a system where
+# (It said /bin here while systemtools installs to /usr/bin -- on a system where
 #  /bin is a symlink to /usr/bin that works by accident, and on one where it
 #  is not it reports a missing file that exists.)
 if ! command -v "seatd-$(id -un)" >/dev/null 2>&1; then
     echo "sway-session: seatd-$(id -un) is not on PATH -- nothing will give" >&2
-    echo "  sway a seat.  As root:  packagemanager stack base --run --only mytools" >&2
+    echo "  sway a seat.  As root:  packagemanager stack base --run --only systemtools" >&2
     echo "  (or use your own launcher: sway_start)" >&2
     exit 1
 fi
@@ -233,7 +233,7 @@ desktop_groups() {   # desktop_groups <user> <group>...
     return "$fail"
 }
 if [ -n "$HOME_USER" ] && id "$HOME_USER" >/dev/null 2>&1; then
-    # shellcheck disable=SC2086 -- a list of names, split on purpose
+    # shellcheck disable=SC2086 # a list of names, split on purpose
     desktop_groups "$HOME_USER" $DESKTOP_GROUPS || exit 1
 else
     echo "# no desktop user known: device groups ($DESKTOP_GROUPS) not given to anyone"

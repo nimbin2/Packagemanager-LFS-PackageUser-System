@@ -1,6 +1,6 @@
 # services.stack -- the boot-time services a SysV desktop needs.
-# stack-version: 1.14.597
-# AI-modified: Claude Opus 5.5 (1.14.577)
+# stack-version: 1.14.612
+# AI-modified: Claude Opus 5.5 (1.14.603)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -19,9 +19,9 @@ include avoid
 #
 # Run it after sway.stack, network.stack and base.stack: a boot script for a
 # service that is not installed is harmless but pointless, and syswatch and
-# the lid switch use mytools (base.stack).
+# the lid switch use systemtools (base.stack).
 #
-# ONLY BOOT SERVICES SINCE 1.14.545: mytools, the shell, the filesystem
+# ONLY BOOT SERVICES SINCE 1.14.545: systemtools, the shell, the filesystem
 # tools, Linux-PAM, shadow-pam and app-users are in base.stack.
 
 book   acpid                    # power/lid/button events -- what a laptop needs
@@ -129,7 +129,7 @@ cfg    mountpoints \
 # installed: the lid closed, the panel went dark, nothing suspended.  This
 # writes acpid's lid rule and /etc/acpi/lid.sh, which suspends on "close"
 # (echo mem > /sys/power/state) unless /run/lid/keep-awake exists.  That
-# file is the switch: `lid off` / `lid on` (mytools); every boot starts
+# file is the switch: `lid off` / `lid on` (systemtools); every boot starts
 # with suspend-on-close.  After acpid, the bootscripts and power (/run/lid).
 # elogind is told to ignore the lid and the power/suspend keys (1.14.572):
 # acpid is the one that decides, and the power button does nothing.
@@ -147,7 +147,7 @@ cfg    leds \
 # SYSWATCH -- the machine's state, measured once: battery alerts through
 # swbr's FIFO, the critical poweroff (as root, bar or no bar), and the
 # battery and per-process CPU in /run/syswatch for the bar to show.  A boot
-# service; settings in /etc/sysconfig/syswatch.  After mytools (the program)
+# service; settings in /etc/sysconfig/syswatch.  After systemtools (the program)
 # and leds (leds-off after a suspend).
 cfg    syswatch \
        expect='bash "${PM_STACK_DIR:-/etc/pkgusr/stacks}/syswatch.sh" --check'

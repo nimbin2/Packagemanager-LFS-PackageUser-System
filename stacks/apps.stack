@@ -1,7 +1,7 @@
 # apps.stack -- desktop applications: a document viewer, an image viewer, a
 # partition editor, an office suite, a mail client and Signal.
-# stack-version: 1.14.597
-# AI-modified: Claude Opus 5.5 (1.14.574)
+# stack-version: 1.14.612
+# AI-modified: Claude Opus 5.5 (1.14.609)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -46,10 +46,18 @@ include avoid
 #              the line changes)
 #   private=   yes: nothing stays -- each run a fresh home in memory, gone
 #              when the program ends (sway.stack: private-big, private)
+#   sandbox=   yes|no   its own namespaces (default yes): its own /tmp,
+#              /var/tmp and /dev/shm, the system read-only, only its own
+#              processes -- your session (display, sound, the player) and
+#              its shared directory work as before.  What one gets:
+#                  app-sandbox --show u_<account>
+#              Off for every account: app_sandbox=no in
+#              /etc/pkgusr/packagemanager.conf
+#   net=       yes|no   no: no network in its sandbox (default yes)
 #
 # Removing one: take the line out, then
-#   packagemanager user remove-launcher <name> --run     one launcher
-#   packagemanager user delete <account> --run           the account
+#   usermanager remove-launcher <name> --run     one launcher
+#   usermanager delete <account> --run           the account
 # ----------------------------------------------------------------------------
 
 # VIEWERS: a document one and an image one.  Neither is in the BLFS book.
@@ -181,7 +189,9 @@ book   libreoffice \
 # worse than opening the file from ~/Shared inside LibreOffice.  Its own menu
 # entries (Writer, Calc, ...) still start it as you; `libreoffice` and this
 # launcher's menu entry start it as the account.
-app    libreoffice                share=display       dir=yes run=libreoffice icon=-
+# net=no: an office suite needs no network, and a document then cannot
+# call home either (net=yes for remote images or a grammar service).
+app    libreoffice                share=display       dir=yes net=no run=libreoffice icon=-
 
 # CLAWS MAIL -- the mail client.  Not a BLFS page (the book dropped it), so
 # both entries are ours.  4.x is the GTK-3 port.

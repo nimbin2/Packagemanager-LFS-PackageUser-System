@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.597)
+# AI-modified: Claude Opus 5.5 (1.14.612)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -117,28 +117,6 @@ def _base_dir_default():
 BASE_DIR = os.environ.get("PKGUSR_BASE") or _base_dir_default()
 
 
-def appuser_home():
-    """Where application users live -- separate from package users, because
-    they are accounts a person uses rather than build trees.
-
-    DEFAULT /home, NOT the package base.  This returned BASE_DIR, so every
-    application user's home, shared directory and XDG profile link were
-    built under /usr/src -- `mkdir -p /usr/src/u_claude/Shared`, and a
-    ~/Shared/Claude link pointing into the package tree.  A build tree is
-    not a home.  Configurable as before (`appuser_home` in the config), but
-    the default is now the one that is right.
-    """
-    return load_config().get("appuser_home") or APPUSER_HOME_DEFAULT
-
-
-# ONE SUBDIRECTORY FOR ALL OF THEM.  The user's layout, recorded on the
-# machine as appuser_home=/home/shared_user -- and ignored: the account was
-# moved to a hard-coded "/home/<user>", so /home filled up with u_* beside
-# the real logins.  The default is that subdirectory; the config key still
-# overrides it.
-APPUSER_HOME_DEFAULT = "/home/shared_user"
-
-
 # /home/Shared (1.14.315).  1.14.312 put a hub of LINKS in
 # /home/shared_user/Shared and argued against /home: a directory there that
 # is not a home looks like one.  Once the hub holds the DATA, that argument
@@ -171,15 +149,6 @@ def shared_hub():
         or SHARED_HUB_DEFAULT
 
 
-def _app_home(u):
-    """An application user's home: what passwd says, or where they go.
-
-    passwd FIRST, because an account whose home has already been moved
-    (usermod -d) must not have its shared directory rebuilt somewhere else
-    -- which is exactly what happened: the homes were moved to /home and the
-    next `cfg app-users` run recreated Shared under /usr/src.
-    """
-    return _home_of(u) or os.path.join(appuser_home(), u)
 INSTALL_SCRIPTS_DIR = os.environ.get("PKGUSR_INSTALL_SCRIPTS", "/etc/pkgusr/install_scripts")
 TMP_DIR = "/tmp/packagemanager"
 
@@ -189,7 +158,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.597"
+TOOL_VERSION = "1.14.612"
 
 
 def _build_id():
@@ -649,16 +618,6 @@ def _section(title):
     print(f"\n  {colors.blue}{title}{colors.normal}")
 
 
-def _book_label(path):
-    """svn-combined-nochunks.html -> svn;  BLFS-BOOK-12_4-nochunks.html -> 12_4."""
-    b = os.path.basename(path or "")
-    for suf in (".html.gz", ".html", "-nochunks"):
-        if b.endswith(suf):
-            b = b[:-len(suf)]
-    b = re.sub(r"^BLFS-BOOK-", "", b)
-    return "svn" if b.startswith("svn") else (b or "?")
-
-
 def printLine():
     line = f"{colors.blue}{'-' * HEADER_WIDTH}{colors.normal}"
     print(line)
@@ -682,7 +641,7 @@ def _changed():
 # ERROR or WARN in colour (in place of its own !! or !), its text is plain,
 # and an indented line that starts with a command is green.  Info lines were
 # all blue; now only their commands stand out.  Piped, nothing changes.
-_OUR_TOOLS = ("lfs", "lfs-helper", "packagemanager", "blfs", "lfs-backup",
+_OUR_TOOLS = ("lfs", "lfs-helper", "packagemanager", "usermanager", "blfs", "lfs-backup",
               "lfs-kernel", "lfs-sysvbook", "lfs-phases")
 
 
@@ -892,6 +851,14 @@ _PLAN_BOOK = None            # the stack book a running plan's target reads
 _BOOK_PATHS = {}             # selector -> local file ("" = could not resolve)
 
 
+def _installed_stacks_dir():
+    """Where `make install` puts the stacks.  PM_STACK_DIR moves it -- the
+    stack files' own checks read the same variable.  ONE place says it
+    (1.14.610: six readers of a STACK_DIR that was never defined, two of
+    PM_STACK_DIR and seven of the bare path)."""
+    return os.environ.get("PM_STACK_DIR") or "/etc/pkgusr/stacks"
+
+
 def _stack_book_map():
     """anchor -> selector, from every installed stack's `from-book`."""
     global _STACK_BOOKS
@@ -904,7 +871,7 @@ def _stack_book_map():
         if "=" in kv:
             a, sel = kv.split("=", 1)
             _STACK_BOOKS[a.strip().lower()] = sel.strip()
-    d = STACK_DIR if "STACK_DIR" in globals() else "/etc/pkgusr/stacks"
+    d = _installed_stacks_dir()
     for f in sorted(glob.glob(os.path.join(d, "*.stack"))):
         try:
             for r in _parse_stack_file(f):
@@ -1374,6 +1341,19 @@ def cmd_blfs(args):
     except FileNotFoundError:
         printError("blfs not found (set BLFS_BIN or put blfs on PATH).")
         sys.exit(127)
+
+
+def _plan_reason(kp):
+    """Why a package is in a plan, from its (kind, parent) pair: install's
+    and update's plans say it the same way."""
+    if not kp:
+        return ""
+    kind, parent = kp
+    if kind == "requested":
+        return "requested"
+    if kind == "dependent-of":
+        return f"depends on {parent}"
+    return f"{kind} by {parent}"
 
 
 def find_pm_install():
@@ -2181,10 +2161,9 @@ def _warn_if_wrong_file_edited(user, chosen):
         return
     printWarning(f"  note: {runtime} was changed more recently than the script "
                  f"in use.")
-    printWarning(f"        That file is a runtime copy and is overwritten every "
-                 f"run -- edits to it are lost.")
+    printWarning("        That file is a runtime copy and is overwritten every "
+                 "run -- edits to it are lost.")
     printWarning(f"        Edit this instead:  {chosen}")
-
 
 
 _GENVER_RE = re.compile(r"^### generated by blfs (\S+)", re.M)
@@ -2519,9 +2498,9 @@ def resolve_script(user, name_version, script_dir, assume_yes=False,
         # warn if it looks like a stub so a "reinstall that does nothing" is obvious
         if ("unpack_pkg" not in body and "build_pkg" not in body
                 and not re.search(r"\b(make|ninja|meson|cmake|configure)\b", body)):
-            printWarning(f"  ^ this script has no build commands -- it may be a "
-                         f"stub. If a reinstall does nothing, rebuild it from the "
-                         f"book with --regenerate.")
+            printWarning("  ^ this script has no build commands -- it may be a "
+                         "stub. If a reinstall does nothing, rebuild it from the "
+                         "book with --regenerate.")
         else:
             printInfo(f"  -- pass --regenerate to rebuild {name_version} from the book")
         # A SCRIPT FROM AN OLDER GENERATOR CARRIES THE OLD BUGS.
@@ -2609,7 +2588,6 @@ def resolve_script(user, name_version, script_dir, assume_yes=False,
     apply_machine_opts(user, path)
     _check_script_prereqs(user, path)
     return path
-
 
 
 # --------------------------------------------------------------------------- #
@@ -2899,7 +2877,8 @@ def _tool_available(tool):
 
 
 def _build_tools_used(script_path):
-    """The build-system drivers a script's own commands call."""
+    """The build-system drivers a script's own commands call.  The one scan:
+    the missing-tools warning reads it too."""
     try:
         body = open(script_path, encoding="utf-8", errors="replace").read()
     except OSError:
@@ -2909,6 +2888,8 @@ def _build_tools_used(script_path):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
+        # the command word: skip env prefixes and anything path-qualified
+        # (./configure is the package's own, not something to install)
         word = line.split()[0]
         while word in ("env", "sudo", "nice", "time") and len(line.split()) > 1:
             line = line.split(None, 1)[1]
@@ -3009,21 +2990,8 @@ def _warn_missing_build_tools(anchor, script_path):
     # phase started.
     if re.search(r'^is_git=[\'"]?1', body, re.M) and not _tool_available("git"):
         missing.append("git")
-    for line in body.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        # the command word: skip env prefixes and anything path-qualified
-        # (./configure is the package's own, not something to install)
-        word = line.split()[0]
-        while word in ("env", "sudo", "nice", "time") and len(line.split()) > 1:
-            line = line.split(None, 1)[1]
-            word = line.split()[0]
-        if "/" in word or word not in _BUILD_TOOLS:
-            continue
-        if _tool_available(word) or word in missing:
-            continue
-        missing.append(word)
+    missing += [w for w in _build_tools_used(script_path)
+                if w not in missing and not _tool_available(w)]
     if not missing:
         return []
     # ONCE PER TOOL, not once per package: a 151-package plan would otherwise
@@ -3263,15 +3231,9 @@ def _warn_unknown_meson_opts(anchor, opts):
     return {k: v for k, v in opts.items() if k not in bad}
 
 
-def _restamp_md5(path):
-    """A fresh pm_md5 for a script, WITHOUT touching its format stamp."""
-    try:
-        text = open(path, encoding="utf-8", errors="replace").read()
-    except OSError:
-        return False
-    if not re.search(r'### generated by blfs[^\n]*script format v\d+', text):
-        return False
-    text = re.sub(r'\n### pm_md5=[0-9a-f]+', '', text)
+def _write_stamped(path, text):
+    """Write a script with a fresh pm_md5 of its text (which carries none)
+    right under its format stamp.  Both restamps end here (1.14.611)."""
     digest = hashlib.md5(text.encode()).hexdigest()
     # after the WHOLE stamp line (1.14.519): after "format vN" alone put
     # " origin=blfs" on the checksum line -- which then read as no checksum
@@ -3283,6 +3245,18 @@ def _restamp_md5(path):
         return True
     except OSError:
         return False
+
+
+def _restamp_md5(path):
+    """A fresh pm_md5 for a script, WITHOUT touching its format stamp."""
+    try:
+        text = open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return False
+    if not re.search(r'### generated by blfs[^\n]*script format v\d+', text):
+        return False
+    text = re.sub(r'\n### pm_md5=[0-9a-f]+', '', text)
+    return _write_stamped(path, text)
 
 
 def apply_machine_opts(anchor, script_path):
@@ -3764,7 +3738,7 @@ def _stack_declared_targets():
     if _STACK_TARGETS is not None:
         return _STACK_TARGETS
     out = {}
-    dirs = [os.environ.get("PM_STACK_DIR") or "/etc/pkgusr/stacks",
+    dirs = [_installed_stacks_dir(),
             os.path.join(os.path.dirname(os.path.abspath(__file__)), "stacks")]
     for d in dirs:
         try:
@@ -4138,6 +4112,7 @@ def cmd_verify(args):
             printInfo(f"    fixing: regenerating pkg.lst for {name}...")
             write_pkg_list(name, background=False)
     print("\n  " + "   ".join(f"{k}: {v}" for k, v in sorted(counts.items())))
+    # LEAD WITH WHAT NEEDS DOING.
     #
     # `unvalidated` is the normal state for most of a system -- it means only
     # that the page named no file to check, not that anything is wrong -- and
@@ -4210,15 +4185,7 @@ def cmd_info(args):
         print_user_short(users, book_versions_all())
         return
 
-    entries = {}
-    for d in _stack_dirs():
-        for f in sorted(glob.glob(os.path.join(d, "*.stack"))):
-            try:
-                for e in _parse_stack_file(f):
-                    if e["kind"] in ("git", "tar"):
-                        entries.setdefault(e["target"], e)
-            except (OSError, ValueError):
-                continue
+    entries = _stack_source_entries()
     vmaps, states, check = {}, [], []
     _QUIET_BOOK_NOTES[0] = True
     try:
@@ -4259,13 +4226,6 @@ def cmd_info(args):
 # Collector groups live at 90000+, by convention and by the sanity check.
 COLLECTOR_GID_MIN = 90000
 COLLECTOR_GID_MAX = 99000
-
-# Application users (u_*) get their OWN range too.  They were created with
-# the package-user range, so u_claude took 10349 and the next package user
-# started after it -- an application account in the middle of the package
-# accounts, uid and private gid alike.
-APP_UID_MIN = 30000
-APP_UID_MAX = 39999
 
 
 def nimgnu_name(name):
@@ -4642,16 +4602,6 @@ def _in_group(user, group):
     try:
         return user in grp.getgrnam(group).gr_mem
     except (KeyError, TypeError, AttributeError):
-        return False
-
-
-def _owned_by(path, user, group):
-    """Is `path` user:group already?  False when it cannot be told."""
-    try:
-        st = os.stat(path)
-        return (pwd.getpwuid(st.st_uid).pw_name == user
-                and grp.getgrgid(st.st_gid).gr_name == group)
-    except (OSError, KeyError, TypeError, AttributeError):
         return False
 
 
@@ -5093,7 +5043,7 @@ def _run_pm_install_once(name, path, env):
     """Run the install engine exactly once, with no recovery.
 
     THE ENGINE IS HANDED AN ACCOUNT NAME, NOT A PACKAGE NAME.
-    
+
     Argument 1 is used by packagemanager_install for exactly one thing: the
     user to create, own the files and run the build as.  This passed the bare
     package name, so the engine did
@@ -6218,7 +6168,7 @@ def _stack_source_map():
     once per run (a plan asks for each of its packages)."""
     if not hasattr(_stack_source_map, "_m"):
         m = {}
-        d = STACK_DIR if "STACK_DIR" in globals() else "/etc/pkgusr/stacks"
+        d = _installed_stacks_dir()
         for f in sorted(glob.glob(os.path.join(d, "*.stack"))):
             try:
                 for r in _parse_stack_file(f):
@@ -6233,7 +6183,7 @@ def _stack_source_map():
 def _stack_git_entry(name, with_file=False):
     """The git/tar entry for `name` in an installed stack, or None.
     with_file: (entry, stack file) instead."""
-    d = STACK_DIR if "STACK_DIR" in globals() else "/etc/pkgusr/stacks"
+    d = _installed_stacks_dir()
     for f in sorted(glob.glob(os.path.join(d, "*.stack"))):
         try:
             for r in _parse_stack_file(f):
@@ -6583,15 +6533,7 @@ def cmd_install(args, _replanned=False):
         return
 
     def why_str(anchor):
-        kp = why.get(anchor)
-        if not kp:
-            return ""
-        kind, parent = kp
-        if kind == "requested":
-            return "requested"
-        if kind == "dependent-of":
-            return f"depends on {parent}"
-        return f"{kind} by {parent}"
+        return _plan_reason(why.get(anchor))
 
     _unproven = getattr(build_install_plan, "unproven", []) or []
     if _unproven:
@@ -6769,7 +6711,6 @@ def cmd_install(args, _replanned=False):
     # --run was the answer (1.14.524): no second "now?"
     print()
 
-    pm = find_pm_install()
     env = {**os.environ, "PM_MODE": "all", "PM_YES": "1" if args.yes else "0"}
     if getattr(args, "test", False):
         env["PM_TEST"] = env["PKGUSR_TESTS"] = "1"
@@ -8208,7 +8149,7 @@ def cmd_rename(args):
     if os.path.exists(nh):
         printError("%s already exists" % nh)
         return 1
-    _sd = STACK_DIR if "STACK_DIR" in globals() else "/etc/pkgusr/stacks"
+    _sd = _installed_stacks_dir()
     ent_re = re.compile(r"^(\s*(?:book|git|tar|check|cfg)\s+)%s(?=\s|$)" % re.escape(on), re.M)
     stacks = [f for f in sorted(glob.glob(os.path.join(_sd, "*.stack")))
               if ent_re.search(open(f, encoding="utf-8", errors="replace").read())]
@@ -8743,6 +8684,23 @@ def _links_to(pkg, graph):
 # from the base libraries up).  Every package is spelled out once; where it
 # comes again it says "(above)", so the tree stays as long as the system
 # has links, not as long as it has paths.
+def _print_link_tree(q, kids_of, shown, depth, pre="", lvl=1):
+    """What is under q, as a tree: kids_of(q) gives the names in order; one
+    drawn already is marked (above) and not opened again; depth stops it.
+    The whole-system view and `links <pkg>` draw it the same way."""
+    kids = kids_of(q)
+    for i, k in enumerate(kids):
+        last = i == len(kids) - 1
+        rep = k in shown
+        print("  " + pre + ("└─ " if last else "├─ ") + k
+              + (f" {colors.dim}(above){colors.normal}" if rep else ""))
+        if rep or lvl >= depth:
+            continue
+        shown.add(k)
+        _print_link_tree(k, kids_of, shown, depth,
+                         pre + ("   " if last else "│  "), lvl + 1)
+
+
 def _links_whole_system(args):
     set_status("reading which package's files load which ...")
     names = sorted(n for n in list_all_users() if gather_user(n).state == "installed")
@@ -8770,18 +8728,6 @@ def _links_whole_system(args):
     depth = getattr(args, "depth", None) or 10 ** 6
     shown = set()
 
-    def walk(q, pre, lvl):
-        kids = step.get(q) or []
-        for i, k in enumerate(kids):
-            last = i == len(kids) - 1
-            rep = k in shown
-            print("  " + pre + ("└─ " if last else "├─ ") + k
-                  + (f" {colors.dim}(above){colors.normal}" if rep else ""))
-            if rep or lvl >= depth:
-                continue
-            shown.add(k)
-            walk(k, pre + ("   " if last else "│  "), lvl + 1)
-
     # the tops, then whatever only a cycle reaches (a loads b loads a)
     for root in tops + [n for n in linked if n not in tops]:
         if root in shown:
@@ -8789,7 +8735,7 @@ def _links_whole_system(args):
         print()
         print("  " + root)
         shown.add(root)
-        walk(root, "", 1)
+        _print_link_tree(root, lambda q: step.get(q) or [], shown, depth)
     alone = [n for n in names if n not in set(linked)]
     if alone:
         print()
@@ -8864,19 +8810,8 @@ def cmd_links(args):
     print("  " + pkg + ("   (what it loads)" if getattr(args, "down", False)
                          else "   (what loads it)"))
     shown = {pkg}
-
-    def walk(q, pre, lvl):
-        kids = [k for k in step(q) if k not in ("?", "!")]
-        for i, k in enumerate(kids):
-            last = i == len(kids) - 1
-            rep = k in shown
-            print("  " + pre + ("└─ " if last else "├─ ") + k
-                  + (f" {colors.dim}(above){colors.normal}" if rep else ""))
-            if rep or lvl >= depth:
-                continue
-            shown.add(k)
-            walk(k, pre + ("   " if last else "│  "), lvl + 1)
-    walk(pkg, "", 1)
+    _print_link_tree(pkg, lambda q: [k for k in step(q) if k not in ("?", "!")],
+                     shown, depth)
     return 0
 
 
@@ -9739,7 +9674,7 @@ def _machine_avoids():
     their own file in 1.14.224 -- so every plan should honour them.
     """
     out = set()
-    d = STACK_DIR if "STACK_DIR" in globals() else "/etc/pkgusr/stacks"
+    d = _installed_stacks_dir()
     for f in sorted(glob.glob(os.path.join(d, "*.stack"))):
         try:
             for r in _parse_stack_file(f):
@@ -9747,6 +9682,25 @@ def _machine_avoids():
                     out.add(r["target"])
         except (ValueError, OSError):
             continue
+    return out
+
+
+def _use_stack_books(entries, refresh=True):
+    """A stack's from-book entries become the packages' book for this run
+    and for every install it starts; each book is refreshed once here (svn
+    moves daily), and every lookup after that reads the file on disk.
+    `stack` and `update --stack` both do it.  {selector: (entries, path)}."""
+    sb = {e["target"]: e["opts"]["from-book"] for e in entries
+          if e["kind"] == "book" and e["opts"].get("from-book")}
+    out = {}
+    if sb:
+        _stack_book_map().update({k.lower(): v for k, v in sb.items()})
+        _BOOK_FOR_PKG.clear()
+        os.environ["PM_STACK_BOOKS"] = ",".join(
+            "%s=%s" % kv for kv in sorted(sb.items()))
+        for sel in sorted(set(sb.values())):
+            out[sel] = (list(sb.values()).count(sel),
+                        _book_path_for(sel, refresh=refresh))
     return out
 
 
@@ -9766,17 +9720,8 @@ def _stack_targets(name):
         return None
     # a stack on another book: refresh it once, and make sure the entries
     # read it even when this file is not the installed copy
-    _sb = {r["target"]: r["opts"]["from-book"] for r in rows
-           if r["kind"] == "book" and r["opts"].get("from-book")}
-    if _sb:
-        _stack_book_map().update({k.lower(): v for k, v in _sb.items()})
-        _BOOK_FOR_PKG.clear()
-        os.environ["PM_STACK_BOOKS"] = ",".join(
-            "%s=%s" % kv for kv in sorted(_sb.items()))
-        for _sel in sorted(set(_sb.values())):
-            _book_path_for(_sel, refresh=True)
-            printInfo("  %d package(s) of this stack read the %s book"
-                      % (list(_sb.values()).count(_sel), _sel))
+    for _sel, (_cnt, _bp) in _use_stack_books(rows).items():
+        printInfo("  %d package(s) of this stack read the %s book" % (_cnt, _sel))
     return [r["target"] for r in rows
             if r["kind"] in ("book", "git", "tar")]
 
@@ -10241,15 +10186,7 @@ def cmd_update(args):
         return
 
     def reason_str(anchor):
-        kp = kind_of.get(anchor)
-        if not kp:
-            return ""
-        kind, parent = kp
-        if kind == "requested":
-            return "requested"
-        if kind == "dependent-of":
-            return f"depends on {parent}"
-        return f"{kind} by {parent}"
+        return _plan_reason(kind_of.get(anchor))
 
     if args.select:
         plan = _select_plan_rows(
@@ -10296,7 +10233,7 @@ def cmd_update(args):
                 if _lb:
                     print(f"      {colors.dim}linked by {len(_lb)}: "
                           + ", ".join(_lb[:5]) + (" ..." if len(_lb) > 5 else "")
-                          + f" -- rebuilt in this run if a library name changes"
+                          + " -- rebuilt in this run if a library name changes"
                           + f"{colors.normal}")
     finally:
         _PLAN_QUIET[0] = _QUIET_BOOK_NOTES[0] = False
@@ -10489,7 +10426,6 @@ def cmd_update(args):
     # after `update --run` asked the same question twice; the dry run is
     # where the plan is read, --run is the yes.
     print()
-    pm = find_pm_install()
     install_only = getattr(args, "install_only", False)
     env = {**os.environ, "PM_MODE": "install" if install_only else "update",
            "PM_YES": "1" if args.yes else "0"}
@@ -10705,7 +10641,6 @@ def cmd_plan(args):
               "clear all:  packagemanager plan clear")
 
 
-
 # ---------------------------------------------------------------------------
 # WHO WAS BUILT BEFORE WHAT.
 #
@@ -10824,7 +10759,7 @@ def _dep_index(installed):
     REBUILD ORDER, because a dependency edge that does not resolve is an edge
     that does not exist: gst10-plugins-bad sorted before gst10-plugins-base,
     and fontconfig before freetype2.
-    
+
     Every script already records `name_version` -- the tarball base, which is
     the title -- so the mapping is in the data and does not have to be
     guessed.
@@ -10997,9 +10932,9 @@ def _stack_own_targets(path):
 
 def cmd_probe(args):
     import glob as _glob   # noqa: also used by the no-probes branch below
-    stacks = sorted(_glob.glob("/etc/pkgusr/stacks/*.stack"))
+    stacks = sorted(_glob.glob(os.path.join(_installed_stacks_dir(), "*.stack")))
     if not stacks:
-        printError("no stack files in /etc/pkgusr/stacks")
+        printError("no stack files in %s" % _installed_stacks_dir())
         return 1
     n = ok = bad = 0
     # ONCE EACH, UNDER THE STACK THAT DECLARES IT (1.14.528).  A stack's
@@ -11062,7 +10997,7 @@ def cmd_probe(args):
         # "no probes" reads as "nothing to check" rather than "your stacks
         # predate them".
         waiting = []
-        for newf in sorted(_glob.glob("/etc/pkgusr/stacks/*.stack.new")):
+        for newf in sorted(_glob.glob(os.path.join(_installed_stacks_dir(), "*.stack.new"))):
             try:
                 if "expect=" in open(newf, encoding="utf-8",
                                      errors="replace").read():
@@ -11180,7 +11115,6 @@ def cmd_late_deps(args):
     #              mesa needs libxcb).  No order exists.  The only fix is a
     #              second pass: build, build the dependency, rebuild.
     #   COSMETIC   documentation and build tools.  Nothing to gain.
-    g = _required_graph(installed)
     # RECOMMENDED IS A DEPENDENCY TOO, for the purpose of asking whether an
     # order exists.  With `required` alone the report said
     #     in the stack: put mesa before libxcb
@@ -11332,7 +11266,6 @@ def cmd_late_deps(args):
 
         # Tarjan emits each component only after everything it depends on,
         # so this is already dependency order.
-        comp_of = {n: i for i, c in enumerate(sccs) for n in c}
         ordered, cycles = [], []
 
         def _inside(c):
@@ -11966,7 +11899,6 @@ def write_pkg_list(user, background=True, as_root=False):
     if not os.path.isdir(home):
         printError(f"{user}: no package home at {home}")
         return False
-    lp = " ".join(shlex.quote(x) for x in find_list_package())
     quser = shlex.quote(user)
 
     # THE HOME IS NOT INSTALLED FILES.
@@ -12099,7 +12031,7 @@ def report_created_user(name, kind="package-user"):
             printWarning(f"  {name}: created, but not found in the user database?")
             return
     printInfo(f"  {kind} '{name}': uid {pw.pw_uid}, gid {pw.pw_gid}")
-    printInfo(f"    recorded in: /etc/passwd, /etc/group, /etc/shadow")
+    printInfo("    recorded in: /etc/passwd, /etc/group, /etc/shadow")
     home = pw.pw_dir
     if os.path.isdir(home):
         printInfo(f"    home directory created: {home}")
@@ -12820,13 +12752,12 @@ def _book_in_use(tool):
     """Which book each tool would use -- the thing you actually want to know
     when a package cannot be found."""
     if tool == "blfs":
-        rc, out, _e = run_blfs(["books"])
-        if rc != 0:
+        # THE DEFAULT, NOT THE FIRST [bracketed] FILE (1.14.608): that was
+        # the alphabetically first cached book, the bug _current_blfs_book
+        # fixed for itself -- and the listing has no brackets any more.
+        if not find_blfs():
             return "(blfs not available)"
-        for ln in out.splitlines():
-            if "[" in ln and "]" in ln:
-                return ln.split("[", 1)[1].split("]", 1)[0]
-        return "(none cached -- blfs fetch, or blfs import <file>)"
+        return _current_blfs_book() or "(none cached -- blfs fetch, or blfs import <file>)"
     # Read the config directly.  Parsing `lfs config` needed a mounted LFS
     # tree, which does not exist inside the chroot -- so the book the system
     # was built from showed as "(unknown)" on the very system it built.
@@ -13113,78 +13044,6 @@ def _cmd_config_interactive(args):
 def _user_prefixed(app):
     up = user_prefix()
     return app if app.startswith(up) else up + app
-
-
-def _add_groups(user, groups):
-    for g in groups:
-        if not _group_exists(g):
-            printWarning(f"{g}: no such group -- skipping "
-                         f"(create a collector group with 'sysgroup create', or "
-                         f"it must be an existing system group).")
-            continue
-        if _in_group(user, g):
-            printInfo(f"{user} is already in {g}.")
-            continue
-        if _run(["usermod", "-a", "-G", g, user]):
-            printSuccess(f"Added {user} to {g}.")
-
-
-_APPLICATION_USER_HELP = """\
-Create an application user and make it usable from your own account.
-
-A package user owns the FILES a package installs.  An application user is a
-separate idea: an account a program RUNS as, so that a browser or a media
-player cannot read your documents, your keys, or another application's data.
-
-Creating the account is the easy part; what makes it usable is the rest:
-
-  * your home directory stays yours, and the account's stays its own: the
-    account's home is 0700
-  * your login joins the account's group, so a shared directory works
-  * `su - u_<name>` from your account without a password, where the hint's
-    /etc/pam.d/su_u_user is installed (skipped where it is not: su then
-    simply asks for a password)
-  * with --shared, the account joins the group on your XDG runtime directory
-    -- the display, the session bus and audio live there, so a graphical
-    program cannot draw anything without it.  That group is read from the
-    directory, not assumed: it is set up once for you, and every shared
-    account afterwards joins whatever is there.
-  * with --share-dir, a directory both accounts can write, symlinked into
-    your home -- how you get files in and out
-  * with --launcher, a wrapper in ~/bin so running `<name>` starts the
-    program as that account
-
-Your own login is the "main user" setting; without it there is nothing to
-grant access to:
-
-    packagemanager config --main-user <your-login>
-
-Everything here is idempotent, and can be applied to an account that already
-exists -- including one made by hand:
-
-    packagemanager user setup firefox --shared --launcher --desktop
-
-Examples:
-
-    packagemanager user create firefox --shared --share-dir --launcher --desktop
-    packagemanager user setup  firefox --desktop          # just add the menu entry
-    packagemanager user setup  firefox --shared           # just the session group
-"""
-
-
-def cmd_user_list(args):
-    up = user_prefix()
-    if pwd is None:
-        return
-    names = sorted(p.pw_name for p in pwd.getpwall() if p.pw_name.startswith(up))
-    if args.filter:
-        names = [n for n in names if args.filter.lower() in n.lower()]
-    printHeader("shared users")
-    print()
-    for n in names:
-        groups = user_supplementary_groups(n)
-        print(f"  {n:<26} groups: {', '.join(groups) if groups else '-'}")
-    print(f"\n{len(names)} user(s).")
 
 
 _SETUP_HELP = """\
@@ -13809,1014 +13668,12 @@ def _bootstrap_next_steps(st):
     pass
 
 
-def cmd_user_create(args):
-    if _resolve_shared_level(args) is None:
-        return 2
-    u = _user_prefixed(args.name)
-    if _user_exists(u):
-        printInfo(f"{u}: already exists.")
-    else:
-        printHeader(f"Create shared user {u}")
-        print()
-        cmd = find_add_package_user() + [u, u, str(APP_UID_MIN), str(APP_UID_MAX),
-                                         u, str(APP_UID_MIN), str(APP_UID_MAX)]
-        printInfo(f"Creating shared user: {' '.join(cmd)}")
-        if not _run(cmd):
-            return
-        printSuccess(f"{u} created.")
-        report_created_user(u, kind="application user")
-    if args.groups:
-        _add_groups(u, [g for g in re.split(r"[,\s]+", args.groups) if g])
-
-    # AN APPLICATION USER IS NOT A PACKAGE USER, AND ITS HOME IS NOT IN
-    # /usr/src.
-    #
-    # `add_package_user` is what creates the account -- it handles the uid
-    # range and the matching group -- and it puts the home where PACKAGE
-    # homes go:
-    #     /usr/src/u_claude, /usr/src/u_browser-mini, ...
-    # A package user's home is a build tree.  An application user's home is
-    # a home: it holds a browser profile, a .config, a Downloads directory.
-    # It belongs in /home, which is also where the shared-directory links
-    # and the XDG skeleton expect it.
-    _relocate_app_home(u)
-
-    # An account on its own is not usable: you cannot become it, its home is
-    # world-readable, and nothing launches the program.  Do the rest.
-    _setup_application_user(u, args)
-
-
-def _relocate_app_home(u):
-    """Move an application user's home from the package tree to /home.
-
-    Only from the package-user base, only when the target does not already
-    exist, and with `usermod -m` so the contents come along.  Anything else
-    is left exactly as it is: a home someone has already set up elsewhere
-    is not this function's business.
-    """
-    cur = _home_of(u) or ""
-    root = appuser_home()
-    want = os.path.join(root, u)
-    if not cur or os.path.realpath(cur) == os.path.realpath(want):
-        return
-    # Moved from where these tools put it before, and nowhere else: the
-    # package tree, or /home/<user> (the old hard-coded place).  A home
-    # someone chose elsewhere is not this function's business.
-    base = os.path.realpath(BASE_DIR)
-    rc = os.path.realpath(cur)
-    if not (rc.startswith(base + os.sep)
-            or rc == os.path.realpath(os.path.join("/home", u))):
-        printInfo("  %s's home is %s -- left alone (not a place these tools"
-                  " put it)" % (u, cur))
-        return
-    if os.path.exists(want):
-        printWarning("  %s already exists -- not moving %s's home there"
-                     % (want, u))
-        printInfo("    check it, then:  usermod -d %s -m %s" % (want, u))
-        return
-    if not os.path.isdir(root):
-        _run(["install", "-d", "-o", "root", "-g", "root", "-m", "0755", root])
-    printInfo("  %s's home is %s -- application users live in %s"
-              % (u, cur, root))
-    if _run(["usermod", "-d", want, "-m", u]):
-        _run(["chmod", "0750", want])
-        printSuccess("  moved to %s (0750)" % want)
-        _repoint_shared_link(u, cur, want)
-    else:
-        printWarning("  could not move it (is %s logged in or running"
-                     " something?); by hand:" % u)
-        printInfo("    usermod -d %s -m %s && chmod 0750 %s" % (want, u, want))
-
-
-def _repoint_shared_link(u, old_home, new_home):
-    """~/Shared/<Name> of the main user pointed into the old home."""
-    hub = shared_hub()
-    if not hub or not os.path.isdir(hub):
-        return
-    for n in os.listdir(hub):
-        p = os.path.join(hub, n)
-        if not os.path.islink(p):
-            continue
-        t = os.readlink(p)
-        if t.startswith(old_home.rstrip("/") + "/"):
-            nt = new_home.rstrip("/") + t[len(old_home.rstrip("/")):]
-            os.unlink(p)
-            os.symlink(nt, p)
-            printInfo("    %s -> %s" % (p, nt))
-
-
-def _xdg_runtime_dir_of(user):
-    """The main user's XDG runtime directory, however this system names it."""
-    try:
-        import pwd
-        uid = pwd.getpwnam(user).pw_uid
-    except (KeyError, ImportError):
-        return None
-    for cand in (os.environ.get("XDG_RUNTIME_DIR") if user == os.environ.get("USER") else None,
-                 "/run/user/%d" % uid,
-                 "/tmp/xdg-%s" % user,
-                 "/tmp/xdg-%d" % uid):
-        if cand and os.path.isdir(cand):
-            return cand
-    return None
-
-
-def xdg_runtime_group():
-    """The one group that opens the main user's session to shared accounts."""
-    return collector_prefix() + "xdg-runtime"
-
-
-def _join_xdg_runtime_group(main, u, access=None, keep=()):
-    """Put an application user -- and the main user -- in the session group.
-
-    A "shared user" is one that may reach the main user's XDG runtime
-    directory: the display socket (and pipewire's) live there, so without it
-    a graphical program starts and then cannot draw anything.
-
-    THE GROUP IS NAMED, NOT READ OFF THE DIRECTORY.  This used to take
-    whatever group /tmp/xdg-<main> carried -- which is the main user's own
-    private group -- refuse, and say "set up a runtime group first", which
-    nothing did.  <prefix>_xdg-runtime is created here (collector range), the
-    main user joins it (a user may only chgrp to a group it is in) and so does
-    every shared account.  The directory is recreated at every boot, so its
-    group is applied by the session itself: /usr/bin/xdg-runtime-share and
-    /etc/profile.d/xdg-runtime-share.sh, written by `cfg app-users`.
-    """
-    g = xdg_runtime_group()
-    if not _create_collector_group(g):
-        printWarning(f"  could not create the session group {g} -- {u} will "
-                     f"not reach the session")
-        return
-    for who in (main, u):
-        if not _in_group(who, g):
-            _run(["usermod", "-a", "-G", g, who])
-    printInfo(f"  {main} and {u} are in '{g}' (enter the runtime directory;"
-              f" not list it)")
-    # ONE GROUP PER SOCKET.  g only lets an account ENTER the directory
-    # (0710); what it may connect to is decided socket by socket:
-    #   display  <prefix>share-display  on wayland-N
-    #   audio    <prefix>share-audio    on pipewire-0 and pulse/native, and
-    #            the system group audio (with AUDIO=alsa there is no server:
-    #            the sound devices are the way in)
-    #   camera   the system group video (/dev/video*)
-    #   player   <prefix>share-player   may push links into the main user's
-    #            mpv-extended (1.14.574; was umpv, 1.14.544)
-    # The main user is in every socket group (only a member may chgrp to
-    # it); an account leaves the ones its list no longer names.
-    access = ["display"] if access is None else list(access)
-    want, drop = [], []
-    _rename_share_umpv()
-    for kind in ("display", "audio", "player"):
-        sg = share_group(kind)
-        if not _create_collector_group(sg):
-            printWarning(f"  could not create {sg}")
-            continue
-        if not _in_group(main, sg):
-            _run(["usermod", "-a", "-G", sg, main])
-        (want if kind in access else drop).append(sg)
-    (want if "audio" in access else drop).append("audio")
-    (want if "camera" in access else drop).append("video")
-    try:
-        import grp
-        _have = {x.gr_name for x in grp.getgrall() if u in x.gr_mem}
-    except ImportError:
-        _have = set()
-    for sg in want:
-        if sg not in _have:
-            _run(["usermod", "-a", "-G", sg, u])
-    # a group --groups names stays: `groups = audio` in app-users.conf is
-    # asked for in so many words, whatever the access list says
-    drop = [x for x in drop if x not in set(keep)]
-    for sg in drop:
-        if sg in _have:
-            _run(["gpasswd", "-d", u, sg])
-    printInfo(f"  {u}: {', '.join(access) or 'nothing'} -- groups "
-              f"{', '.join(want) or '(none)'}"
-              + (f"; left {', '.join(x for x in drop if x in _have)}"
-                 if any(x in _have for x in drop) else ""))
-    rt = _xdg_runtime_dir_of(main)
-    if not rt:
-        printInfo(f"    no runtime directory for {main} right now -- the session "
-                  f"applies the group when it starts")
-        return
-    try:
-        import grp
-        cur = grp.getgrgid(os.stat(rt).st_gid).gr_name
-    except (KeyError, ImportError, OSError):
-        cur = ""
-    try:
-        mode = os.stat(rt).st_mode & 0o777
-    except OSError:
-        mode = 0
-    if cur != g or mode != 0o710:
-        _run(["chgrp", g, rt])
-        _run(["chmod", "0710", rt])     # enter, not list (was 0750)
-        # what it was, both halves: "(was nimgnu_xdg-runtime)" named the
-        # group it already had, and not the mode that had changed
-        printInfo(f"    {rt}: group {g}, 0710 (was {cur or '?'}, {mode:04o})")
-
-
-def _leave_session_groups(u, keep=()):
-    """Take an account out of every group that opened the session to it."""
-    try:
-        import grp
-        _have = {x.gr_name for x in grp.getgrall() if u in x.gr_mem}
-    except ImportError:
-        return
-    gone = [g for g in (xdg_runtime_group(), share_group("display"),
-                        share_group("audio"), share_group("player"), "audio", "video")
-            if g in _have and g not in set(keep)]
-    for g in gone:
-        _run(["gpasswd", "-d", u, g])
-    if gone:
-        printInfo(f"  {u}: no session access -- left {', '.join(gone)}")
-
-
-XDG_SKEL = "/etc/pkgusr/skel-u_xdg/.bash_profile"
-
-
-def _link_xdg_profile(main, u):
-    """Point a shared user's .bash_profile at the XDG skeleton.
-
-    Being in the session group is necessary but not sufficient: the account
-    also has to KNOW where the session is.  XDG_RUNTIME_DIR, WAYLAND_DISPLAY
-    and the package-user PATH come from this one file, so a shared user
-    without it can reach the socket and still not find it.
-
-    It is a symlink, not a copy: change the file once and every shared account
-    picks it up."""
-    if not os.path.isfile(XDG_SKEL):
-        printWarning(f"  {XDG_SKEL} is missing -- {u} will not find the session")
-        printInfo("    It ships with these tools; reinstall them, or write it "
-                  "by hand.")
-        return
-
-    # The skeleton is installed with a placeholder, because the runtime
-    # directory belongs to whoever is logged in.  Fill it in once.
-    try:
-        text = open(XDG_SKEL).read()
-    except OSError as e:
-        printWarning(f"  could not read {XDG_SKEL}: {e}")
-        return
-    if "@XDG_RUNTIME_DIR@" in text:
-        rt = _xdg_runtime_dir_of(main)
-        if not rt:
-            printWarning(f"  {XDG_SKEL} still has a placeholder and no runtime "
-                         f"directory was found for {main}")
-            printInfo(f"    Set it by hand:  XDG_RUNTIME_DIR in {XDG_SKEL}")
-            return
-        try:
-            with open(XDG_SKEL, "w") as f:
-                f.write(text.replace("@XDG_RUNTIME_DIR@", rt))
-            _changed()
-            printInfo(f"  {XDG_SKEL}: XDG_RUNTIME_DIR set to {rt}")
-        except OSError as e:
-            printWarning(f"  could not write {XDG_SKEL}: {e}")
-            return
-
-    # the ACCOUNT's home, not a package home: this linked
-    # /usr/src/u_claude/.bash_profile
-    home = _app_home(u)
-    target = os.path.join(home, ".bash_profile")
-    if os.path.islink(target) and os.path.realpath(target) == \
-            os.path.realpath(XDG_SKEL):
-        printInfo(f"  {target} already points at the XDG profile")
-        return
-    try:
-        if os.path.exists(target) or os.path.islink(target):
-            os.replace(target, target + ".pkgusr")
-            printInfo(f"    kept the old one as {target}.pkgusr")
-        os.symlink(XDG_SKEL, target)
-        _run(["chown", "-h", f"{u}:{u}", target])
-        printInfo(f"  {target} -> {XDG_SKEL}")
-    except OSError as e:
-        printWarning(f"  could not link {target}: {e}")
-
-
-def _leave_install_group(u):
-    try:
-        import grp
-        members = grp.getgrnam("install").gr_mem
-    except (KeyError, ImportError):
-        return
-    if u in members and _run(["gpasswd", "-d", u, "install"]):
-        printInfo(f"  {u} left 'install' (it may not write install directories;"
-                  f" it is not a package user)")
-
-
-def _setup_application_user(u, args):
-    """Make an application user actually usable from your own account.
-
-    Creating the account is the easy part.  What makes it useful:
-      * your account may `su - <user>` without a password (via PAM)
-      * the home is 0700, so no other account can read it
-      * your account joins the user's group, for the shared directory
-      * an optional shared directory both accounts can write
-      * an optional launcher in ~/bin so the program runs as that user
-    """
-    home = _app_home(u)
-    main = main_user()
-    # 0. AN APPLICATION ACCOUNT IS NOT A PACKAGE USER (1.14.500).  The
-    #    account is made by add_package_user, which puts every account it
-    #    makes in `install` -- the group that may create files in /usr/bin,
-    #    /usr/lib and the other install directories.  `user list` showed all
-    #    sixteen accounts in it: a browser tab that got out could have put a
-    #    program into /usr/bin.  Nothing an application runs needs it.
-    _leave_install_group(u)
-    if not main:
-        printWarning("\nNo main user is set, so this account cannot be reached "
-                     "from your own.")
-        printWarning("Set it, then run this again:")
-        printWarning("    packagemanager config --main-user <your-login>")
-        return
-
-    # 1. the home is private -- 0700, NOT 0750 (1.14.315)
-    #
-    # 0750 let the account's GROUP in, and your login is in that group (for
-    # the shared directory).  So "a browser cannot read your documents" held,
-    # and the reverse did not: you could read its profile and cookies, and
-    # so could anything running as you.  The shared directory lives in the
-    # hub now, so nothing needs to pass through the home.
-    # (each step only where it differs: a run that changes nothing says
-    #  nothing -- 1.14.547)
-    if os.path.isdir(home) and stat.S_IMODE(os.stat(home).st_mode) != 0o700:
-        _run(["chmod", "0700", home])
-        printInfo(f"  home {home} is 0700 (private to {u})")
-
-    # 2. your account joins the user's group -- this is what makes a shared
-    #    directory work, and what lets PAM identify you as entitled
-    if not _in_group(main, u):
-        _run(["usermod", "-a", "-G", u, main])
-        printInfo(f"  {main} joined group '{u}'")
-
-    # 3. su without a password, if this system uses the hint's PAM file
-    _allow_su_via_pam(u, main)
-
-    # 4. the session: a shared user is one that may reach the main user's
-    #    XDG runtime directory (the display, the session bus, the audio
-    #    socket).  The group is whatever that directory carries -- reading it
-    #    rather than assuming a name, since the prefix is configurable.
-    _keep = [g for g in re.split(r"[,\s]+", getattr(args, "groups", "") or "") if g]
-    if getattr(args, "shared", False):
-        _join_xdg_runtime_group(main, u, getattr(args, "access_list", None),
-                                keep=_keep)
-        _link_xdg_profile(main, u)
-    elif getattr(args, "access_list", None) == []:
-        # `--access none` (share = no): an account that WAS shared leaves
-        # the session -- every group the old line gave it
-        _leave_session_groups(u, keep=_keep)
-
-    # 5. a shared directory, when asked for
-    #
-    # THE DIRECTORY LIVES IN THE HUB, THE LINK LIVES IN THE HOME (1.14.315).
-    # It was the other way round: the data in <account home>/Shared and a
-    # link to it in the hub -- so reaching it meant passing through the
-    # account's home, and the home had to be group-readable (0750) for
-    # that.  Your login is in the account's group, so it could read the
-    # browser profile, the cookies, everything.  Now the data is
-    # /home/Shared/<Name> (2770 u_<name>:u_<name>), the home is 0700, and
-    # the account's own ~/Shared is a link into the hub -- which keeps
-    # `--download-dir ~/Shared` in app-users.conf meaning the same thing.
-    if getattr(args, "share_dir", False):
-        _hub = _ensure_shared_hub(main)
-        share = os.path.join(_hub, args.name[:1].upper() + args.name[1:])
-        if os.path.islink(share):
-            printWarning(f"  {share} is a link (to {os.readlink(share)}) -- the "
-                         f"layout before 1.14.315; left alone")
-            printInfo("    move the data in, as the 1.14.315 notes say, then "
-                      "run this again")
-        else:
-            if not (os.path.isdir(share) and _owned_by(share, u, u)
-                    and stat.S_IMODE(os.stat(share).st_mode) == 0o2770):
-                _run(["mkdir", "-p", share])
-                _run(["chown", f"{u}:{u}", share])
-                _run(["chmod", "2770", share])   # setgid: new files keep the group
-                printInfo(f"  shared directory: {share}  (2770 {u}:{u})")
-            # ...and the account's ~/Shared points at it
-            _in_home = os.path.join(home, "Shared")
-            if os.path.islink(_in_home):
-                if os.path.realpath(_in_home) != os.path.realpath(share):
-                    printWarning(f"  {_in_home} points at "
-                                 f"{os.readlink(_in_home)} -- left alone")
-            elif os.path.isdir(_in_home):
-                if not os.listdir(_in_home):
-                    os.rmdir(_in_home)
-                    _run(["ln", "-s", share, _in_home])
-                    _run(["chown", "-h", f"{u}:{u}", _in_home])
-                else:
-                    # DATA IS NEVER MOVED BY THIS.  It was asked for as a
-                    # hand step; the command is printed, not run.
-                    printWarning(f"  {_in_home} still holds files -- not "
-                                 f"moved (that is yours to do)")
-                    printInfo(f"    mv {_in_home}/* {_in_home}/.[!.]* {share}/ "
-                              f"&& rmdir {_in_home} && ln -s {share} {_in_home}")
-            elif not os.path.lexists(_in_home):
-                _run(["ln", "-s", share, _in_home])
-                _run(["chown", "-h", f"{u}:{u}", _in_home])
-
-    # 6. a launcher and a menu entry, when the program is really there
-    app = getattr(args, "app", None) or getattr(args, "name", None) \
-        or u[len(user_prefix()):]
-    import shutil as _sh
-    # AN APP CAN BE A COMMAND LINE.  `--app "/bin/browser-mini
-    # https://claude.ai/new"` is the whole point of a per-account browser,
-    # and `which` on that string finds nothing -- so the launcher and the
-    # menu entry were silently skipped for exactly the accounts that needed
-    # them most.  Look up the FIRST word; run the whole line.
-    _app_argv = app.split()
-    _app_cmd = _app_argv[0] if _app_argv else app
-    _app_base = os.path.basename(_app_cmd)
-    want_launcher = getattr(args, "launcher", False)
-    want_desktop = getattr(args, "desktop", False)
-    if want_launcher or want_desktop:
-        # Their original checked `which $app` first and skipped both when it
-        # was missing -- a launcher for a program that is not installed is
-        # just a broken command in your PATH.
-        if not (_sh.which(_app_cmd) or os.path.isfile(_app_cmd)):
-            printWarning(f"  no '{_app_cmd}' on PATH -- no launcher or menu "
-                         f"entry")
-            printInfo(f"    (install it first, then: packagemanager user "
-                      f"setup {args.name} --launcher --desktop)")
-        else:
-            # the launcher is NAMED after the account, not after the command:
-            # two accounts can run the same browser with different arguments,
-            # and ~/bin/browser-mini cannot be both.
-            _ok = True
-            if want_launcher:
-                _ok = _write_launcher(main, u, app, name=args.name) is not False
-            if want_desktop and _ok:
-                _write_desktop_entry(main, u, app, name=args.name)
-
-
 def _home_of(user):
     try:
         import pwd
         return pwd.getpwnam(user).pw_dir
     except (KeyError, ImportError):
         return None
-
-
-def _user_makedirs(main, path):
-    """THE MAIN USER'S DIRECTORIES ARE THE MAIN USER'S (1.14.556).
-
-    os.makedirs as root made ~/.local and ~/.local/share root's on the
-    machine (the launcher, the menu entry, the icon): no program of the
-    user's could make its own ~/.local/share/<dir> any more.  Each level
-    below the home is made as the user's, and one root made earlier is
-    given back.  A link (~/bin -> Data/bin/) is the user's own: left alone.
-    One to what is not there -- its partition not mounted, as in the chroot
-    of a reinstall -- is False: nothing is written through it."""
-    home = _home_of(main)
-    if not home or not path.startswith(home.rstrip("/") + "/"):
-        os.makedirs(path, exist_ok=True)
-        return True
-    try:
-        import pwd
-        pw = pwd.getpwnam(main)
-        uid, gid = pw.pw_uid, pw.pw_gid
-    except (KeyError, ImportError):
-        os.makedirs(path, exist_ok=True)
-        return True
-    p = home.rstrip("/")
-    for part in path[len(p) + 1:].split("/"):
-        if not part:
-            continue
-        p = os.path.join(p, part)
-        if os.path.islink(p):
-            if not os.path.isdir(p):
-                printWarning(f"  {p} points at {os.readlink(p)}, which is not there "
-                             f"(not mounted?) -- nothing written through it yet")
-                return False
-            continue
-        if not os.path.isdir(p):
-            os.mkdir(p, 0o755)
-            os.chown(p, uid, gid)
-        elif os.stat(p).st_uid == 0:
-            os.chown(p, uid, gid)
-    return True
-
-
-def _allow_su_via_pam(u, main):
-    """Let <main> su to <u> without a password, if the PAM file is present.
-
-    The hint ships /etc/pam.d/su_u_user with a case statement listing which
-    accounts each user may become.  It is not part of stock LFS, so this is a
-    no-op when the file does not exist -- `su` then simply asks for a
-    password, which still works."""
-    pam = "/etc/pam.d/su_u_user"
-    if not os.path.isfile(pam):
-        printInfo(f"  ({pam} not present -- `su - {u}` will ask for a password)")
-        return
-    try:
-        text = open(pam).read()
-    except OSError as e:
-        printWarning(f"  could not read {pam}: {e}")
-        return
-    if re.search(r"^\s*%s\)" % re.escape(u), text, re.M):
-        printInfo(f"  {pam} already allows it")
-        return
-    marker = 'case "$PAM_USER" in'
-    if marker not in text:
-        printWarning(f"  {pam} has no '{marker}' block -- not editing it")
-        return
-    lines = text.splitlines(True)
-    out = []
-    for line in lines:
-        out.append(line)
-        if marker in line:
-            out.append('  %s) USERS="%s %s"; ;;\n' % (u, u, main))
-    try:
-        with open(pam, "w") as f:
-            f.writelines(out)
-        _changed()
-        # IT IS A SCRIPT pam EXECUTES.  Rewriting it must not drop the exec
-        # bit, and a file written 644 makes `su` ask for a password with
-        # nothing in the logs to say why.
-        _m = os.stat(pam).st_mode & 0o777
-        if not _m & 0o111:
-            os.chmod(pam, 0o755)
-            printInfo(f"  {pam} was not executable ({_m:o}) -- set to 755, "
-                      f"pam_exec.so runs it")
-        printInfo(f"  {main} may now `su - {u}` without a password")
-        # ...AND pam ONLY READS IT IF /etc/pam.d/su SAYS SO.
-        _su = "/etc/pam.d/su"
-        _line = "auth      sufficient  pam_exec.so quiet %s" % pam
-        try:
-            _has = os.path.isfile(_su) and "su_u_user" in open(_su).read()
-        except OSError:
-            _has = False
-        if not _has:
-            printWarning(f"  {_su} does not call it, so su will still ask for"
-                         f" a password.")
-            printInfo("    add, above the other auth lines:")
-            printInfo("      %s" % _line)
-            printInfo("    `packagemanager stack base --only app-users "
-                      "--run` does it for you.")
-    except OSError as e:
-        printWarning(f"  could not write {pam}: {e}")
-
-
-def _resolve_shared_level(args):
-    """--shared-slim / --shared-full on top of the original --shared.
-
-    `--shared` joins the group on the XDG runtime directory -- the display,
-    the session bus and audio sockets live there, so without it a graphical
-    program cannot draw.  Audio and video are SEPARATE groups, and were only
-    reachable by spelling them out in --groups.
-    
-    An account that runs one browser window does not need a microphone.  So
-    the level is named: slim is the desktop alone, full adds audio and video.
-    """
-    slim = getattr(args, "shared_slim", False)
-    full = getattr(args, "shared_full", False)
-    acc = getattr(args, "access", None)
-    if slim and full:
-        printError("--shared-slim and --shared-full are opposites; pick one")
-        return None
-    # WHAT THE ACCOUNT GETS IS A LIST NOW, not a level (1.14.463).  Every
-    # shared account was in the one runtime group, so a "slim" account
-    # reached pipewire -- playback, the microphone and, through pipewire,
-    # the camera -- exactly like a "full" one.  Each socket has its own group
-    # now; the account joins the ones its list names.
-    if acc is not None:
-        want = _parse_access(acc)
-        if want is None:
-            return None
-    elif full:
-        want = ["display", "audio", "camera"]
-    elif slim or getattr(args, "shared", False):
-        want = ["display"]
-    else:
-        want = []
-    if want:
-        args.shared = True
-    args.access_list = want
-    # NOT WITH --quiet (1.14.594): app-users runs `user setup --quiet` for
-    # 21 accounts, and this printed before the quiet part began -- twenty
-    # bare "access: display" lines, no account named.  The setup itself
-    # says it: "u_x: display -- groups ...".
-    if want and not getattr(args, "quiet", False):
-        printInfo("  access: %s" % ", ".join(want))
-    return args
-
-
-# player (1.14.574, umpv until then -- 1.14.544): the one shared player,
-# mpv-extended -- not in `full`, named by the accounts that hand videos to
-# it ("limit the access to umpv to some
-# accounts like youtube, the doku and mpv")
-_ACCESS_KINDS = ("display", "audio", "camera", "player")
-_ACCESS_OLD = {"umpv": "player"}     # an older stack line still means it
-
-
-def _parse_access(text):
-    """'display,audio' / 'slim' / 'full' / 'none' -> the list, or None (error)."""
-    t = (text or "").strip().lower()
-    if t in ("slim",):
-        return ["display"]
-    if t in ("full",):
-        return ["display", "audio", "camera"]
-    if t in ("", "none", "-"):
-        return []
-    out = []
-    for w in re.split(r"[,\s]+", t):
-        if not w:
-            continue
-        w = _ACCESS_OLD.get(w, w)
-        if w not in _ACCESS_KINDS:
-            printError("--access: '%s' is not one of %s (or slim/full/none)"
-                       % (w, ", ".join(_ACCESS_KINDS)))
-            return None
-        if w not in out:
-            out.append(w)
-    if out and "display" not in out:
-        # audio without a window is a real case (mpv --no-video); say it
-        printInfo("  access without display: the account cannot draw")
-    return out
-
-
-def share_group(kind):
-    """The group on one shared socket: <prefix>share-display, -audio."""
-    return collector_prefix() + "share-" + kind
-
-
-def _rename_share_umpv():
-    """umpv WAS THE PLAYER UNTIL 1.14.574; mpv-extended is.  The group keeps
-    its gid and its members, under the new name."""
-    old, new = share_group("umpv"), share_group("player")
-    if _group_exists(old) and not _group_exists(new):
-        if _run(["groupmod", "-n", new, old]):
-            printInfo(f"  group {old} is {new} now (umpv -> mpv-extended)")
-
-
-def cmd_user_setup(args):
-    """Apply the application-user setup to an account that already exists.
-
-    Everything `user create` does after making the account, so a user made
-    earlier -- or made by hand -- can be brought up to the same state.  Each
-    step is idempotent, so running it again is safe and only fills in what is
-    missing."""
-    if _resolve_shared_level(args) is None:
-        return 2
-    u = _user_prefixed(args.name)
-    if not _user_exists(u):
-        printError(f"{u}: no such user.")
-        printInfo(f"  Create it first:  packagemanager user create {args.name}")
-        sys.exit(1)
-
-    def _body():
-        printHeader(f"Set up {u}")
-        print()
-        # an account made before its home had a place is brought there too
-        _relocate_app_home(u)
-        if args.groups:
-            _add_groups(u, [g for g in re.split(r"[,\s]+", args.groups) if g])
-        _setup_application_user(u, args)
-    return _quiet_unless_changed(_body) if getattr(args, "quiet", False) else _body()
-
-
-def _quiet_unless_changed(fn):
-    """Run fn with its output held back, and show it only if something was
-    changed or warned about -- or it failed.  `--quiet` (1.14.547): app-users
-    sets up 21 accounts on every run, and an account that is already right
-    has nothing to say.  --verbose shows everything, as always."""
-    if _STATE.get("verbose"):
-        return fn()
-    import io
-    import contextlib
-    before = dict(_ACTIVITY)
-    buf = io.StringIO()
-    show = True
-    try:
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-            rc = fn()
-        show = _ACTIVITY != before or rc not in (None, 0)
-        return rc
-    finally:
-        if show:
-            sys.stdout.write(buf.getvalue())
-            sys.stdout.flush()
-
-
-# BROWSERS THAT TAKE --app-id.  A window's app id is what sway matches rules
-# and the taskbar groups on; without one every account's browser is the same
-# "browser-mini" window.  A line that does not give one gets its launcher name.
-_APP_ID_PROGRAMS = ("browser-mini", "browser-big")
-
-# WHAT YOU TYPE, AND WHAT HAPPENS WHEN YOU TYPE NOTHING.
-#
-#   {}                 the word is the arguments / a search term
-#   {https://site/}    ...and this page when there are no arguments
-#
-# The braces are the placeholder; anything INSIDE them is the fallback.  It
-# cannot be spelled `{|url}`: `|` is app-users.conf's field separator.
-_TEMPLATE_RE = re.compile(r"\{[^{}]*\}")
-
-
-def _is_template(word):
-    """Does this word carry a {} placeholder (with or without a fallback)?"""
-    return bool(_TEMPLATE_RE.search(word))
-
-
-def _launcher_words(u, app, who):
-    """The command line as words, with ~/ made the ACCOUNT's home, and an
-    --app-id added for a browser that has none."""
-    import shlex as _shlex
-    try:
-        words = _shlex.split(app)
-    except ValueError:
-        words = app.split()
-    home = _app_home(u) or ""
-    words = [(home + w[1:]) if (w.startswith("~/") and home) else w for w in words]
-    if words and os.path.basename(words[0]) in _APP_ID_PROGRAMS \
-            and "--app-id" not in words:
-        words[1:1] = ["--app-id", who]
-    return words
-
-
-def _recolor_svg(path, color):
-    """Paint a one-colour SVG in `color`.
-
-    A brand icon is a single path with one fill (or none at all, inheriting
-    black).  simpleicons.org used to do this server-side -- /openai/38BDF8 --
-    but only for the icons it still carries, and it dropped `openai` and
-    `grok`.  Doing it here works on any monochrome SVG, wherever it came
-    from.  `fill="none"` is left alone: that is a hole, not a colour.  A
-    multi-colour logo comes out flat, which is why this only happens when a
-    colour is asked for.
-    """
-    try:
-        t = open(path, encoding="utf-8", errors="replace").read()
-    except OSError:
-        return False
-    if "<svg" not in t:
-        return False
-    new = re.sub(r'fill="(?!none\b)[^"]*"', 'fill="%s"' % color, t)
-    new = re.sub(r'fill:\s*(?!none\b)[^;"\']+', 'fill:%s' % color, new)
-    if not re.search(r'<svg\b[^>]*\bfill=', new):
-        new = re.sub(r'<svg\b', '<svg fill="%s"' % color, new, count=1)
-    if new == t:
-        return False
-    try:
-        open(path, "w").write(new)
-    except OSError:
-        return False
-    return True
-
-
-def _fetch_icon(main, who, icon):
-    """The menu icon, fetched once into ~/.local/share/icons/lfs-apps.
-
-    icon: an http(s) URL -> that file; a word -> the simpleicons.org slug of
-    that name; empty -> the launcher name as the slug; "-" -> no icon.  A
-    trailing #RRGGBB paints a monochrome SVG that colour after it is
-    fetched.  A failed download is not an error: the entry falls back to the
-    program's own icon name.
-    """
-    if icon == "-":
-        return None
-    home = _home_of(main)
-    if not home:
-        return None
-    spec = icon or ""
-    # #RRGGBB AT THE END IS A COLOUR, NOT PART OF THE URL.  No URL these
-    # icons come from uses a fragment, and a colour has to be expressible for
-    # a plain slug too (`openai#38BDF8`), not just for a URL.
-    color = ""
-    m = re.search(r"#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$", spec)
-    if m:
-        color = "#" + m.group(1)
-        spec = spec[:m.start()]
-    url = spec if re.match(r"^https?://", spec) else \
-        "https://cdn.simpleicons.org/%s" % ((spec or who).lower())
-    ext = os.path.splitext(url.split("?")[0])[1].lower()
-    ext = ext if ext in (".svg", ".png", ".xpm") else ".svg"
-    d = os.path.join(home, ".local", "share", "icons", "lfs-apps")
-    path = os.path.join(d, who + ext)
-    stamp = path + ".from"
-    # the stamp records the WHOLE spec, so changing only the colour refetches
-    want = url + color
-    if os.path.isfile(path) and os.path.getsize(path) > 0:
-        try:
-            if open(stamp).read().strip() == want:
-                return path
-        except OSError:
-            pass
-    if not _user_makedirs(main, d):
-        return None
-    tmp = path + ".part"
-    r = subprocess.run(["curl", "-fsSL", "--max-time", "20", url, "-o", tmp],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        printWarning(f"  no icon for {who} from {url} -- the menu uses the program's")
-        if "cdn.simpleicons.org" in url:
-            printInfo("    (simpleicons.org has dropped several brands, `openai` "
-                      "and `grok` among them -- give the icon column a URL)")
-        return None
-    os.replace(tmp, path)
-    if color and ext == ".svg":
-        printInfo(f"  icon {who}: painted {color}" if _recolor_svg(path, color)
-                  else f"  icon {who}: {color} changed nothing (not a one-colour SVG)")
-    open(stamp, "w").write(want + "\n")
-    for f in (d, path, stamp):
-        _run(["chown", f"{main}:{main}", f])
-    printInfo(f"  icon: {path}  ({url})")
-    return path
-
-
-def _write_desktop_entry(main, u, app, name=None, icon=""):
-    """A menu entry that runs the launcher -- named after the LAUNCHER, so
-    one account can have several (google and duckduckgo run as u_browser)."""
-    home = _home_of(main)
-    if not home:
-        return
-    who = os.path.basename(name or app.split()[0])
-    appdir = os.path.join(home, ".local", "share", "applications")
-    if not _user_makedirs(main, appdir):
-        return
-    path = os.path.join(appdir, f"{who}.desktop")
-    launcher = os.path.join(home, "bin", who)
-    words = _launcher_words(u, app, who)
-    prog = os.path.basename(words[0]) if words else who
-    icon_path = _fetch_icon(main, who, icon)
-    takes_args = any(_is_template(w) for w in words)
-    # A MENU NEEDS A CATEGORY.  An entry with none is "Other" at best and
-    # missing at worst, depending on the menu -- and these are the entries a
-    # person actually clicks.  Taken from the program, since that is what is
-    # known here.
-    if prog in _APP_ID_PROGRAMS:
-        cats = "Network;WebBrowser;"
-    elif prog in ("mpv", "vlc", "ffplay"):
-        cats = "AudioVideo;Video;Player;"
-    else:
-        cats = "Utility;"
-    text = ("[Desktop Entry]\n"
-            f"Name={who.capitalize()}\n"
-            f"Comment=Runs as the application user {u}\n"
-            f"Exec={launcher}{' %U' if takes_args else ''}\n"
-            "Terminal=false\n"
-            "Type=Application\n"
-            f"Categories={cats}\n"
-            f"Icon={icon_path or prog}\n"
-            f"StartupWMClass={who if prog in _APP_ID_PROGRAMS else prog.capitalize()}\n")
-    if os.path.exists(path):
-        try:
-            cur = open(path, encoding="utf-8", errors="replace").read()
-        except OSError:
-            cur = ""
-        if cur == text:
-            return
-        if "Comment=Runs as the application user " not in cur:
-            printInfo(f"  {path} was not written by these tools -- left alone")
-            return
-        printInfo(f"  menu entry {path} was stale -- rewritten")
-    with open(path, "w") as f:
-        f.write(text)
-    os.chmod(path, 0o644)
-    _run(["chown", f"{main}:{main}", path])
-    printInfo(f"  menu entry: {path}")
-
-
-_LAUNCHER_TEMPLATE = r'''#!/bin/bash
-# Runs @APP@ as the application user @USER@.
-# written by packagemanager user launcher -- rewritten when stale
-T=(@ARR@)
-enc() {   # URL-encode, byte by byte; a space becomes +
-    local LC_ALL=C s="$*" o="" c i
-    for ((i = 0; i < ${#s}; i++)); do
-        c="${s:i:1}"
-        case "$c" in
-            [a-zA-Z0-9._~-]) o+="$c" ;;
-            " ") o+="+" ;;
-            *) printf -v c "%%%02X" "'$c"; o+="$c" ;;
-        esac
-    done
-    printf "%s" "$o"
-}
-# A FILE YOU NAME IS HANDED OVER, NOT POINTED AT.
-#
-# `browser-mini Documents/page.html` failed: the account cannot read your
-# home, and must not.  A file argument is COPIED into /tmp/open-<account>
-# (yours, group <account>, 2750: it may read, not write) and the copy is
-# what it opens.  Only for a bare {} (an argument passed as itself); copies
-# older than a day are removed on the next start.  A page's relative
-# images do not come along -- open a whole directory from ~/Shared instead.
-OPEN_DIR=/tmp/open-@USER@
-bare=no; for w in "${T[@]}"; do [ "$w" = "{}" ] && bare=yes; done
-args=()
-for a in "$@"; do
-    [ "$bare" = yes ] || { args+=("$a"); continue; }
-    f="$a"; case "$f" in file://*) f="${f#file://}" ;; esac
-    if [ -f "$f" ] && [ -r "$f" ]; then
-        [ -d "$OPEN_DIR" ] || { mkdir -m 2750 "$OPEN_DIR" && chgrp @QUSER@ "$OPEN_DIR"; } 2>/dev/null
-        if [ -O "$OPEN_DIR" ] && d="$(mktemp -d "$OPEN_DIR/XXXXXX")"; then
-            b="${f##*/}"
-            if chmod 2750 "$d" && chgrp @QUSER@ "$d" && cp -p -- "$f" "$d/$b" \
-               && chgrp @QUSER@ "$d/$b" && chmod g+r,o-rwx "$d/$b"; then
-                args+=("$d/$b"); continue
-            fi
-        fi
-        echo "@WHO@: could not hand $f over to @USER@ -- passing the path as it is" >&2
-    fi
-    args+=("$a")
-done
-[ -O "$OPEN_DIR" ] && find "$OPEN_DIR" -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} + 2>/dev/null
-cmd=()
-for w in "${T[@]}"; do
-    if [ "$w" = "{}" ]; then
-        cmd+=("${args[@]}")               # the arguments, one by one
-    elif [[ "$w" == *"{"*"}"* ]]; then
-        pre="${w%%\{*}"; rest="${w#*\{}"  # ...{ inner }...
-        inner="${rest%%\}*}"; post="${rest#*\}}"
-        if [ $# -gt 0 ]; then
-            cmd+=("$pre$(enc "$*")$post") # what you typed, URL-encoded
-        elif [ -n "$inner" ]; then
-            cmd+=("$inner")               # nothing typed: the default page
-        else
-            p="$pre"; case "$p" in *\?*) p="${p%\?*}" ;; esac
-            cmd+=("$p")                   # nothing typed, no default: cut at ?
-        fi
-    else
-        cmd+=("$w")
-    fi
-done
-# A MENU ENTRY HAS NO TERMINAL, AND su WANTS ONE.
-#
-# From a terminal this is the whole story: su authenticates through
-# /etc/pam.d/su_u_user and execs the program.  Started from a .desktop entry,
-# a hotkey or a launcher menu there is no tty at all -- su fails, its message
-# goes to a stderr nobody is reading, and the entry looks like it "does
-# nothing".  script(1) gives it a pty and nothing else; the typescript goes
-# to /dev/null and -e returns the program's own exit status.
-#
-# YOUR SOCKETS, BY ABSOLUTE PATH.  The account has a runtime directory of
-# its own (its profile makes /tmp/runtime-<account>); what it reaches of
-# yours is named here, from this session: the wayland socket, pipewire,
-# pulse.  Whether it may CONNECT is up to the socket's group (display,
-# audio -- `packagemanager user setup <name> --access ...`).
-# Only sockets that exist are named (AUDIO=alsa has no sound server).  The
-# whole line is ONE quoted string for su -c: shadow's su and util-linux's
-# do not agree on what happens to arguments after the user name.
-_rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-_wl="${WAYLAND_DISPLAY:-wayland-1}"; case "$_wl" in /*) ;; *) _wl="$_rt/$_wl" ;; esac
-_env="WAYLAND_DISPLAY=$(printf %q "$_wl")"
-[ -S "$_rt/pipewire-0" ] && _env+=" PIPEWIRE_REMOTE=$(printf %q "$_rt/pipewire-0")"
-[ -S "$_rt/pulse/native" ] && _env+=" PULSE_SERVER=$(printf %q "unix:$_rt/pulse/native")"
-# THE CURSOR'S SIZE (1.14.562): sway sets it for what it starts, and `su -`
-# drops it -- a program that draws its own cursor came up at 24 whatever
-# `cursor 48` said.  (One that names the shape gets sway's anyway.)
-# (1.14.589) /etc/sysconfig/cursor, through /etc/profile.d/cursor.sh in the
-# account's own login, is the setting now: passing this session's value
-# would put an old one over it until you log in again.
-if [ ! -r /etc/sysconfig/cursor ]; then
-    [ -n "${XCURSOR_SIZE:-}" ] && _env+=" XCURSOR_SIZE=$(printf %q "$XCURSOR_SIZE")"
-    [ -n "${XCURSOR_THEME:-}" ] && _env+=" XCURSOR_THEME=$(printf %q "$XCURSOR_THEME")"
-fi
-RUN="export $_env; exec $(printf '%q ' "${cmd[@]}")"
-# NOTHING STAYS (private=yes).  Each run gets a home of its own in memory,
-# /dev/shm/private-<account>.XXXXXX: profile, cache, cookies, history all go
-# there and are removed when the program ends.  A lock held by the session
-# (and everything it starts) marks it alive; a directory whose lock nobody
-# holds -- the session was killed -- is removed by the next start.  Two
-# sessions at once each have their own.
-PRIVATE=@PRIVATE@
-if [ "$PRIVATE" = yes ]; then
-    _pv='u=$(id -un)
-for o in /dev/shm/private-"$u".*; do [ -d "$o" ] && flock -n "$o/.lock" true 2>/dev/null && rm -rf -- "$o"; done
-d=$(mktemp -d /dev/shm/private-"$u".XXXXXX) || exit 1
-exec 9>"$d/.lock"; flock 9
-trap "rm -rf -- \"$d\"" EXIT
-export HOME="$d" XDG_CONFIG_HOME="$d/.config" XDG_CACHE_HOME="$d/.cache" XDG_DATA_HOME="$d/.local/share" XDG_STATE_HOME="$d/.local/state"
-cd "$d" || exit 1
-'
-    RUN="export $_env; $_pv$(printf '%q ' "${cmd[@]}")"
-fi
-# A TERMINAL ON STDIN IS ENOUGH (1.14.547).  su asks on stdin; where the
-# output goes is not its business.  `image_to_text | wl-copy` from a terminal
-# used to go through script(1) as well, which copies the terminal into the
-# pty: whatever came in (a key, a stray byte) was echoed into the output.
-if [ -t 0 ]; then
-    exec su - @QUSER@ -c "$RUN"
-fi
-# INTO A PIPE, THE PROGRAM'S TEXT -- not the pty's line ends.  The pty turns
-# every newline into CR LF; `image_to_text | wl-copy` put a CR at the end of
-# every line in the clipboard.
-if [ -t 1 ]; then
-    script -qec "$(printf '%q ' su - @QUSER@ -c "$RUN")" /dev/null
-    rc=$?
-else
-    script -qec "$(printf '%q ' su - @QUSER@ -c "$RUN")" /dev/null | tr -d '\r'
-    rc=${PIPESTATUS[0]}
-fi
-# ...and say so where it can be seen, since there is no terminal to print to
-if [ "$rc" != 0 ] && command -v notify-send >/dev/null 2>&1; then
-    notify-send "@WHO@" "did not start (exit $rc) -- run @WHO@ in a terminal to see why"
-fi
-exit $rc
-'''
 
 
 # THE SYSTEM'S OWN COMMANDS.  ~/bin comes first in PATH, so a launcher there
@@ -14848,565 +13705,6 @@ def _launcher_hides(who, app):
     return ""
 
 
-def _launcher_files(home, who):
-    """The launcher, menu entry and icons these tools wrote for <who> --
-    a hand-made ~/bin/<who> is never among them."""
-    files = []
-    lp = os.path.join(home, "bin", who)
-    if os.path.isfile(lp) and _ours_for(lp, "as the application user"):
-        files.append(lp)
-    dp = os.path.join(home, ".local", "share", "applications", who + ".desktop")
-    if os.path.isfile(dp) and _ours_for(dp, "Comment=Runs as the application user "):
-        files.append(dp)
-    idir = os.path.join(home, ".local", "share", "icons", "lfs-apps")
-    if os.path.isdir(idir):
-        files += [os.path.join(idir, f) for f in sorted(os.listdir(idir))
-                  if f.startswith(who + ".")]
-    return files
-
-
-def _write_launcher(main, u, app, name=None, private=False):
-    """A wrapper in ~/bin, named after the LAUNCHER, that runs the command
-    line as the application account.
-
-    {} IN THE COMMAND LINE IS WHAT YOU TYPE.
-      a word that IS {}       -> the arguments, one by one ("browser-mini {}")
-      {} inside a word        -> the arguments as a URL-encoded search term
-                                 ("https://www.youtube.com/results?search_query={}")
-                                 and with no arguments the word is cut before
-                                 its ? (or before {}): the site's front page
-      {https://site/} in one  -> the same, but with nothing typed the word
-                                 becomes exactly what is inside the braces.
-                                 Cutting at the ? gives /search/ -- a search
-                                 page for a search nobody made.  This gives
-                                 the page you actually want to land on, and
-                                 it is per line: reddit's is the front page
-                                 today and may be your own profile tomorrow.
-      no {} at all            -> arguments are NOT passed: `claude foo` must
-                                 not hand browser-mini a second address
-
-    THE ARGUMENTS GO THROUGH AS ARGUMENTS.  The old writer built
-    su -c "app $(printf %q-each "$@")", which with no arguments produced one
-    EMPTY argument ("a second address:").  Here the final list is built in
-    the launcher and quoted word by word into ONE su -c string (1.14.463),
-    after the socket paths: no empty word, and no reliance on what su does
-    with arguments after the user name.
-    """
-    home = _home_of(main)
-    if not home:
-        return
-    bindir = os.path.join(home, "bin")
-    if not _user_makedirs(main, bindir):
-        return None     # said why; the menu entry still points at ~/bin
-    who = os.path.basename(name or app.split()[0])
-    path = os.path.join(bindir, who)
-    import shlex as _shlex
-    words = _launcher_words(u, app, who)
-    # NEVER IN FRONT OF A SYSTEM COMMAND IT DOES NOT RUN.  Refused, and an
-    # earlier one of ours by that name goes: it is breaking that command now.
-    _hid = _launcher_hides(who, app)
-    if _hid:
-        printError(f"  ~/bin/{who} would hide {_hid}: every `{who}` typed would "
-                   f"run {words[0] if words else app} as {u} -- no launcher")
-        printInfo(f"    give its line another name=  (e.g. name=my{who})")
-        for f in _launcher_files(home, who):
-            os.unlink(f)
-            printInfo(f"  removed {f}")
-        return False
-    arr = " ".join(_shlex.quote(w) for w in words)
-    # A PLAIN TEMPLATE, NOT %-FORMATTING.  This body is bash full of `%02X`
-    # and `${w%%...}`, and every one of them had to be written `%%%%` here.
-    # One miscount and the launcher is subtly wrong, which is how the empty
-    # second address survived so long.  Three named slots, .replace(), done.
-    text = _LAUNCHER_TEMPLATE.replace("@APP@", app).replace("@USER@", u) \
-                             .replace("@QUSER@", _shlex.quote(u)) \
-                             .replace("@WHO@", who) \
-                             .replace("@ARR@", arr) \
-                             .replace("@PRIVATE@", "yes" if private else "no")
-    if os.path.exists(path):
-        try:
-            cur = open(path, encoding="utf-8", errors="replace").read()
-        except OSError:
-            cur = ""
-        # OURS AND STALE IS REWRITTEN; ANYTHING ELSE IS YOURS.
-        if cur == text:
-            printInfo(f"  launcher {path} is current")
-            return
-        if not re.search(r"^# Runs .* as the application user \S+\.$", cur, re.M):
-            # SAY WHAT TO DO ABOUT IT.  A launcher from an older version of
-            # these tools is not recognised either, so "left alone" quietly
-            # kept the OLD behaviour -- no default page, no --app-id -- on
-            # exactly the launchers the conf had just changed.
-            printInfo(f"  {path} exists and was not written by these tools -- left alone")
-            printInfo(f"    to take the generated one:  rm {path}  and run this again")
-            return
-        _was = re.search(r"su - (\S+)", cur)
-        printInfo(f"  launcher {path} was stale (ran as "
-                  f"{_was.group(1) if _was else '?'}) -- rewritten")
-    with open(path, "w") as f:
-        f.write(text)
-    os.chmod(path, 0o755)
-    _run(["chown", f"{main}:{main}", path])
-    printInfo(f"  launcher: {path}")
-
-
-def cmd_user_launcher(args):
-    """One launcher (and menu entry) for an EXISTING application account.
-
-    Separate from `user setup` because an account can have several: the
-    `browser` account runs browser-mini, browser-big, google and duckduckgo.
-    """
-    u = _user_prefixed(args.account)
-    if not _user_exists(u):
-        printError(f"{u}: no such account -- `user create {args.account}` first")
-        return 1
-    main = main_user()
-    if not main:
-        printError("no main user set (packagemanager config --main-user <login>)")
-        return 1
-    who = args.name
-    import shutil as _sh
-    words = _launcher_words(u, args.app, who)
-    # run="{}": the program is what you type (`private browser-mini`)
-    if not words or not (words[0] == "{}" or _sh.which(words[0])
-                         or os.path.isfile(words[0])):
-        printWarning(f"  {who}: no '{words[0] if words else args.app}' on PATH "
-                     f"-- no launcher or menu entry")
-        return 0
-
-    def _body():
-        if _write_launcher(main, u, args.app, name=who,
-                           private=getattr(args, "private", False)) is False:
-            return 1
-        if not args.no_desktop:
-            _write_desktop_entry(main, u, args.app, name=who, icon=args.icon or "")
-        return 0
-    return _quiet_unless_changed(_body) if getattr(args, "quiet", False) else _body()
-
-
-def _ours_for(path, marker):
-    try:
-        return marker in open(path, encoding="utf-8", errors="replace").read()
-    except OSError:
-        return False
-
-
-def _remove_hiding_launchers(home, run):
-    """Every launcher of these tools in ~/bin that hides a system command it
-    does not run -- renamed in the stack (git -> git-nimbin), the old one stayed
-    behind and kept `git` opening a browser.  Silent when there is none:
-    app-users.sh asks after every launcher pass."""
-    bindir = os.path.join(home, "bin")
-    found = []
-    for who in (sorted(os.listdir(bindir)) if os.path.isdir(bindir) else []):
-        lp = os.path.join(bindir, who)
-        try:
-            head = open(lp, encoding="utf-8", errors="replace").read(4096)
-        except OSError:
-            continue
-        m = re.search(r"^# Runs (.*) as the application user (\S+)\.$", head, re.M)
-        if not m:
-            continue
-        hid = _launcher_hides(who, m.group(1))
-        if hid:
-            found.append((who, hid, (m.group(1).split() or ["?"])[0], m.group(2)))
-    for who, hid, prog, acct in found:
-        printWarning(f"  ~/bin/{who} hides {hid} -- it runs {prog} as {acct}")
-        for f in _launcher_files(home, who):
-            printInfo(("  remove " if run else "  would remove ") + f)
-            if run:
-                os.unlink(f)
-        _write_renamed_launchers(acct, run)
-    if found and not run:
-        printInfo("  dry run -- add --run")
-    return 0
-
-
-def _write_renamed_launchers(acct, run):
-    """...AND ITS NEW NAME IS WRITTEN IN THE SAME GO (1.14.541).  The git
-    line lives in sway.stack; `stack apps` ran app-users.sh, whose sweep
-    took ~/bin/git away -- and git-nimbin, which only a sway.stack run
-    writes, was nowhere: "i cannot find my own git anymore in my
-    applications".  Every launcher the stacks declare for that account and
-    that is missing is written here, whichever stack declares it."""
-    import argparse as _ap
-    for e in _app_entries_all():
-        if _user_prefixed(e["target"]) != acct or not _app_launcher_missing(e):
-            continue
-        o = e["opts"]
-        name = o.get("name") or e["target"]
-        if not run:
-            printInfo(f"  would write its launcher by the new name: ~/bin/{name}")
-            continue
-        printInfo(f"  its launcher by the new name: ~/bin/{name}")
-        cmd_user_launcher(_ap.Namespace(
-            account=e["target"], name=name, app=o.get("run") or e["target"],
-            icon=o.get("icon", ""),
-            no_desktop=str(o.get("desktop", "yes")).lower() == "no",
-            private=str(o.get("private", "no")).lower() == "yes"))
-
-
-def cmd_user_remove_launcher(args):
-    """Remove a launcher, its menu entry and icon -- only files these tools
-    wrote (a hand-made ~/bin/<name> is never touched)."""
-    main = main_user()
-    home = _home_of(main) if main else None
-    if not home:
-        printError("no main user set")
-        return 1
-    if getattr(args, "hiding", False):
-        return _remove_hiding_launchers(home, args.run)
-    if not args.name:
-        printError("which launcher?  remove-launcher <name>, or --hiding")
-        return 1
-    who = os.path.basename(args.name)
-    files = _launcher_files(home, who)
-    if not files:
-        printInfo(f"  {who}: no launcher, menu entry or icon of these tools")
-        return 0
-    for f in files:
-        printInfo(("  remove " if args.run else "  would remove ") + f)
-    if args.run:
-        for f in files:
-            os.unlink(f)
-    else:
-        printInfo("  dry run -- add --run")
-    printInfo(f"  and take its line out of /etc/pkgusr/stacks/app-users.conf, "
-              f"or the next `cfg app-users` writes it again")
-    return 0
-
-
-def cmd_user_allow(args):
-    user = args.user
-    up = user_prefix()
-    if not user.startswith(up):
-        printWarning(f"'{user}' has no '{up}' prefix -- shared users are "
-                     f"usually named '{up}{user}'.")
-        if not _user_exists(user) and _user_exists(up + user):
-            printInfo(f"Using '{up}{user}' instead.")
-            user = up + user
-    if not _user_exists(user):
-        printError(f"{user}: no such user.")
-        return
-    _add_groups(user, args.groups)
-
-
-def cmd_user_disallow(args):
-    for g in args.groups:
-        if _in_group(args.user, g):
-            if _run(["gpasswd", "-d", args.user, g]):
-                printSuccess(f"Removed {args.user} from {g}.")
-        else:
-            printInfo(f"{args.user} is not in {g}.")
-
-
-# WHAT AN ACCOUNT'S HOME HOLDS WHEN IT HAS NEVER RUN ANYTHING.
-# `user create` puts a .bash_profile symlink there (and keeps whatever was
-# there as .bash_profile.pkgusr), plus an empty Shared if the line asked for
-# one.  Nothing else is ours.
-_HOME_SCAFFOLD = {".bash_profile", ".bash_profile.pkgusr", ".bashrc",
-                  ".bash_logout", ".bash_history", ".profile", ".dircolors",
-                  "pkg.lst"}
-
-
-def _home_is_untouched(home):
-    """Is there anything in this home worth keeping?
-
-    The archive exists because a home holds a browser profile: logins,
-    cookies, history, downloads -- months of state that `userdel -r` would
-    take with it and nothing could give back.  A home that was created and
-    never used holds none of that, and a tarball of it is 200 bytes of
-    nothing in /root, one per account, fourteen more on the next purge.
-    """
-    try:
-        entries = os.listdir(home)
-    except OSError:
-        return False
-    for n in entries:
-        if n in _HOME_SCAFFOLD:
-            continue
-        p = os.path.join(home, n)
-        if n == "Shared" and os.path.isdir(p) and not os.path.islink(p) \
-                and not os.listdir(p):
-            continue
-        return False
-    return True
-
-
-def _shared_hub(main_home=""):
-    """Where the per-account links live -- the system hub, not a home
-    (1.14.312; the argument is kept for the callers and ignored)."""
-    return shared_hub()
-
-
-def _ensure_shared_hub(main):
-    """Create the hub, and make the main user's ~/Shared a link to it.
-
-    MOVING, NOT COPYING, AND ONLY OUR LINKS.  A ~/Shared that is already a
-    directory has the links earlier releases made in it; each one moves to
-    the hub (same name, same target).  Anything else in it -- a file, a
-    directory, a link of your own that clashes with one in the hub -- is
-    yours, so the directory stays, and says so.  Only an EMPTY ~/Shared is
-    replaced by the link.
-    """
-    hub = shared_hub()
-    if not os.path.isdir(hub):
-        _run(["mkdir", "-p", hub])
-    # root owns it, your login's group may add a link by hand (0775): the
-    # hub is a system path that YOU curate, and nobody else may
-    grp_name = main if (main and _group_exists(main)) else "root"
-    if not _owned_by(hub, "root", grp_name):
-        _run(["chown", f"root:{grp_name}", hub])
-    _hm = 0o775 if grp_name != "root" else 0o755
-    if not os.path.isdir(hub) or stat.S_IMODE(os.stat(hub).st_mode) != _hm:
-        _run(["chmod", "%04o" % _hm, hub])
-    mh = _home_of(main) if main else None
-    if not mh:
-        return hub
-    home_link = os.path.join(mh, "Shared")
-    if os.path.islink(home_link):
-        if os.path.realpath(home_link) != os.path.realpath(hub):
-            printWarning(f"  {home_link} points at {os.readlink(home_link)}, "
-                         f"not the hub {hub} -- left alone")
-        return hub
-    if os.path.isdir(home_link):
-        moved, kept = 0, []
-        for n in sorted(os.listdir(home_link)):
-            p = os.path.join(home_link, n)
-            dest = os.path.join(hub, n)
-            if not os.path.islink(p):
-                kept.append(n)
-                continue
-            t = os.readlink(p)
-            if os.path.lexists(dest):
-                if os.path.islink(dest) and os.readlink(dest) == t:
-                    os.unlink(p)            # already moved on an earlier run
-                    continue
-                kept.append(n)
-                continue
-            os.symlink(t, dest)
-            os.lchown(dest, 0, 0)
-            os.unlink(p)
-            moved += 1
-            _changed()
-        if moved:
-            printInfo(f"  moved {moved} link(s) from {home_link} to {hub}")
-        if kept:
-            printWarning(f"  {home_link} still holds {', '.join(kept[:5])}"
-                         f"{' ...' if len(kept) > 5 else ''} -- yours, so it "
-                         f"stays a directory")
-            printInfo(f"    the shared links are in {hub}; move those by hand, "
-                      f"then run this again")
-            return hub
-        try:
-            os.rmdir(home_link)
-        except OSError:
-            return hub
-    os.symlink(hub, home_link)
-    _changed()
-    try:
-        _pw = pwd.getpwnam(main)
-        os.lchown(home_link, _pw.pw_uid, _pw.pw_gid)
-    except (KeyError, OSError):
-        pass
-    printInfo(f"  {home_link} -> {hub}")
-    return hub
-
-
-def _remove_empty_hub(mh):
-    """The hub goes when nothing is left in it -- and ~/Shared, the link to
-    it, goes with it, or it dangles."""
-    hub = shared_hub()
-    if not (hub and os.path.isdir(hub) and not os.listdir(hub)):
-        return
-    try:
-        os.rmdir(hub)
-        printInfo(f"  removed {hub} (empty)")
-    except OSError:
-        return
-    hl = os.path.join(mh, "Shared") if mh else ""
-    if hl and os.path.islink(hl) and not os.path.exists(hl):
-        try:
-            os.unlink(hl)
-            printInfo(f"  removed {hl} (it pointed at the hub)")
-        except OSError:
-            pass
-
-
-def _stale_shared_links(main_home, home=""):
-    """Links in ~/Shared that point into `home`, plus every link there that
-    leads nowhere at all.  A dangling link is what keeps a SHARED_* variable
-    alive after the account behind it is gone."""
-    hub = _shared_hub(main_home)
-    out = []
-    if not hub or not os.path.isdir(hub):
-        return out
-    for f in sorted(os.listdir(hub)):
-        fp = os.path.join(hub, f)
-        if not os.path.islink(fp):
-            continue
-        if not os.path.exists(fp):              # dangling: nothing to keep
-            out.append(fp)
-        elif home and os.readlink(fp).startswith(home.rstrip("/") + "/"):
-            out.append(fp)
-    return out
-
-
-def _shared_vars_note(paths):
-    """Say what an open shell still thinks, and how to correct it.
-
-    /etc/profile.d/shared-dirs.sh runs at LOGIN.  Removing the link removes
-    tomorrow's variable; the shell you are typing in keeps today's until you
-    log in again -- so `cd $SHARED_BROWSER_MINI` still completes and still
-    fails, which reads like the removal did not work."""
-    names = [os.path.basename(p).upper().replace("-", "_") for p in paths]
-    if not names:
-        return
-    printInfo("  shells that are already open still export "
-              + ", ".join("SHARED_" + n for n in names))
-    printInfo("    they are read at login: log in again, or right now:")
-    printInfo("      unset " + " ".join("SHARED_" + n for n in names))
-
-
-def cmd_user_delete(args):
-    """Remove an application account SAFELY.
-
-    Only an application account: the user prefix, and a home under the
-    application-user root or the package tree.  Refused while it runs
-    anything.  Without --no-archive its home is packed first into
-    /root/<account>-home-<date>.tar.gz (0600).  Then: its launchers, menu
-    entries and icons (the ones these tools wrote that run as it), the
-    ~/Shared/<Name> link, its line in /etc/pam.d/su_u_user, the account, its
-    group, and the home (kept with --keep-home).
-    """
-    u = _user_prefixed(args.name)
-    if not u.startswith(user_prefix()):
-        printError(f"{u}: not an application account ({user_prefix()}...) -- refused")
-        return 1
-    exists = _user_exists(u)
-    home = (pwd.getpwnam(u).pw_dir if (exists and pwd) else "") or _app_home(u)
-    roots = [os.path.realpath(appuser_home()), os.path.realpath(BASE_DIR)]
-    if home and not any(os.path.realpath(home).startswith(r.rstrip("/") + "/") for r in roots):
-        printError(f"{u}: home {home} is not under {' or '.join(roots)} -- refused")
-        return 1
-    main = main_user()
-    mh = _home_of(main) if main else None
-    # what goes
-    launchers = []
-    if mh:
-        for d, marker in ((os.path.join(mh, "bin"), f"as the application user {u}."),
-                          (os.path.join(mh, ".local", "share", "applications"),
-                           f"Comment=Runs as the application user {u}\n")):
-            if os.path.isdir(d):
-                for f in sorted(os.listdir(d)):
-                    fp = os.path.join(d, f)
-                    if os.path.isfile(fp) and _ours_for(fp, marker):
-                        launchers.append(fp)
-    icons = []
-    if mh:
-        idir = os.path.join(mh, ".local", "share", "icons", "lfs-apps")
-        names = {os.path.splitext(os.path.basename(f))[0] for f in launchers}
-        if os.path.isdir(idir):
-            icons = [os.path.join(idir, f) for f in sorted(os.listdir(idir))
-                     if f.split(".")[0] in names]
-    # THE LINK, AND ANY LINK THAT NO LONGER LEADS ANYWHERE.
-    #
-    # A link was only removed when it pointed inside THIS home, so a home
-    # moved after the link was made (usermod -d, or the move to
-    # /home/shared_user) left ~/Shared/<Name> behind, dangling.  Nothing
-    # then removed it -- and /etc/profile.d/shared-dirs.sh enumerates that
-    # directory, which is why $SHARED_BROWSER_MINI outlived the account.
-    links = _stale_shared_links(mh, home)
-    printHeader(f"Remove application account {u}")
-    print(f"  account : {u}" + ("" if exists else "  (already gone)"))
-    if home:
-        print(f"  home    : {home}" + ("  (kept: --keep-home)" if args.keep_home else ""))
-        if os.path.isdir(home) and not args.no_archive:
-            if _home_is_untouched(home):
-                print("  archive : none -- nothing in this home but the files "
-                      "these tools put there")
-            else:
-                print(f"  archive : /root/{u}-home-<date>.tar.gz first (0600)")
-    for f in launchers + icons + links:
-        print(f"  remove  : {f}")
-    print("  pam     : its line in /etc/pam.d/su_u_user")
-    if exists:
-        busy = subprocess.run(["pgrep", "-u", u], stdout=subprocess.DEVNULL).returncode == 0
-        if busy:
-            printError(f"  {u} is running something -- close it (pkill -u {u}) and try again")
-            return 1
-    if not args.run:
-        printInfo("\n  dry run -- nothing removed.  Remove:  "
-                  f"packagemanager user delete {args.name} --run")
-        printInfo("  and take its lines out of /etc/pkgusr/stacks/app-users.conf, "
-                  "or the next `cfg app-users` creates it again")
-        return 0
-    if not args.yes and not ask_yes_no(f"\nReally remove {u}?"):
-        printWarning("Aborted.")
-        return 1
-    if home and os.path.isdir(home) and not args.no_archive \
-            and not _home_is_untouched(home):
-        arch = f"/root/{u}-home-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz"
-        old_umask = os.umask(0o077)
-        ok_arch = _run(["tar", "-C", os.path.dirname(home), "-czf", arch,
-                        os.path.basename(home)])
-        os.umask(old_umask)
-        if not ok_arch:
-            printError(f"  could not archive {home} -- nothing removed")
-            return 1
-        _run(["chmod", "600", arch])
-        printInfo(f"  archived {home} -> {arch}")
-    for f in launchers + icons + links:
-        try:
-            os.unlink(f)
-            printInfo(f"  removed {f}")
-        except OSError as e:
-            printWarning(f"  {f}: {e}")
-    pam = "/etc/pam.d/su_u_user"
-    if os.path.isfile(pam):
-        try:
-            txt = open(pam).read()
-            new = re.sub(r"^\s*%s\)[^\n]*\n" % re.escape(u), "", txt, flags=re.M)
-            if new != txt:
-                open(pam, "w").write(new)
-                printInfo(f"  removed {u} from {pam}")
-        except OSError as e:
-            printWarning(f"  {pam}: {e}")
-    if exists:
-        _run(["userdel", u])
-    if _group_exists(u):
-        _run(["groupdel", u])
-    if home and os.path.isdir(home) and not args.keep_home:
-        try:
-            shutil.rmtree(home)
-            printInfo(f"  removed {home}")
-        except OSError as e:
-            printError(f"  rmtree {home}: {e}")
-    # ITS SHARED DIRECTORY IS NOT IN ITS HOME ANY MORE (1.14.315), so the
-    # archive above does not carry it.  Empty: removed.  With files: kept,
-    # and said -- those are files you put there, not the account's.
-    _bare = u[len(user_prefix()):]
-    _sd = os.path.join(shared_hub(), _bare[:1].upper() + _bare[1:])
-    if os.path.isdir(_sd) and not os.path.islink(_sd):
-        if not os.listdir(_sd):
-            try:
-                os.rmdir(_sd)
-                printInfo(f"  removed {_sd} (empty)")
-            except OSError:
-                pass
-        else:
-            printWarning(f"  kept {_sd} -- it has files in it; look, then:"
-                         f"  rm -r {_sd}")
-    # the hub is ours only while it holds our links: an empty hub is
-    # left-over furniture, one with something else in it is yours.
-    _remove_empty_hub(mh)
-    printSuccess(f"{u} removed.")
-    _shared_vars_note(links)
-    printInfo("  take its lines out of /etc/pkgusr/stacks/app-users.conf, "
-              "or the next `cfg app-users` creates it again")
-    return 0
-
-
 # =========================================================================== #
 # command: user purge -- undo the whole app-users setup            [IMPLEMENTED]
 # =========================================================================== #
@@ -15422,199 +13720,7 @@ def cmd_user_delete(args):
 # first and only removed if it carries the marker `cfg app-users` writes.
 # The home archives in /root are never removed: they are the undo of the undo.
 
-APP_USERS_MARKER = "# written by stacks/app-users.sh -- safe to delete, regenerated"
 APP_USERS_CONF = "/etc/pkgusr/stacks/app-users.conf"
-
-
-def _conf_accounts(path):
-    """The account names in app-users.conf: column 1, both file formats."""
-    out = []
-    try:
-        lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
-    except OSError:
-        return out
-    for raw in lines:
-        s = raw.strip()
-        if not s or s.startswith("#"):
-            continue
-        a = s.split("|")[0].strip()
-        if a in ("", "name", "user", "account") or re.search(r"[^a-z0-9_-]", a):
-            continue
-        if a not in out:
-            out.append(a)
-    return out
-
-
-def _ours(path, marker):
-    """A file that exists and says these tools wrote it."""
-    if not os.path.isfile(path):
-        return False
-    try:
-        return marker in open(path, encoding="utf-8", errors="replace").read()
-    except OSError:
-        return False
-
-
-def cmd_user_purge(args):
-    """Undo the application-account setup: the accounts, then what they share.
-
-    Dry run unless --run.  Homes are archived to /root first, exactly as
-    `user delete` does, and those archives stay.
-    """
-    conf = args.conf or APP_USERS_CONF
-    main = main_user()
-    mh = _home_of(main) if main else ""
-    accounts = _conf_accounts(conf)
-    if args.accounts:
-        accounts = [a for a in re.split(r"[,\s]+", args.accounts) if a]
-    # ACCOUNTS THE FILE NO LONGER MENTIONS ARE STILL OURS TO REMOVE.  That is
-    # exactly the browser-mini/browser-big case: the line was rewritten, the
-    # account stayed.  Found in passwd, not by listing a directory, so an
-    # account whose home is already gone is found too.
-    strays = []
-    if pwd:
-        root = os.path.realpath(appuser_home())
-        for e in pwd.getpwall():
-            if not e.pw_name.startswith(user_prefix()):
-                continue
-            a = e.pw_name[len(user_prefix()):]
-            if a in accounts or a in strays:
-                continue
-            if os.path.realpath(e.pw_dir or "").startswith(root.rstrip("/") + "/"):
-                strays.append(a)
-    strays.sort()
-    todo = [a for a in accounts + strays if _user_exists(_user_prefixed(a))]
-
-    printHeader("Undo the application-account setup")
-    print()
-    print("  accounts : " + (", ".join(user_prefix() + a for a in todo) or "none left"))
-    shared = []
-    for p in ("/etc/profile.d/shared-dirs.sh", "/etc/profile.d/xdg-runtime-share.sh",
-              "/usr/bin/xdg-runtime-share"):
-        if _ours(p, APP_USERS_MARKER):
-            shared.append(p)
-        elif os.path.exists(p):
-            printWarning(f"  {p} is not ours -- left alone")
-    pam_file = "/etc/pam.d/su_u_user"
-    pam_su = "/etc/pam.d/su"
-    # an ACTIVE auth line, not a comment that happens to name the file
-    pam_line = bool(os.path.isfile(pam_su) and re.search(
-        r"^\s*auth\s+sufficient\s+pam_exec\.so.*su_u_user",
-        open(pam_su, encoding="utf-8", errors="replace").read(), re.M))
-    for p in shared:
-        print(f"  remove   : {p}")
-    if os.path.isfile(pam_file):
-        print(f"  remove   : {pam_file}")
-    if pam_line:
-        print(f"  edit     : {pam_su} (drop the pam_exec line; backup kept)")
-    g = xdg_runtime_group()
-    sess_groups = [x for x in (g, share_group("display"), share_group("audio"),
-                               share_group("player"))
-                   if _group_exists(x)]
-    for x in sess_groups:
-        print(f"  group    : {x} (removed; {main or 'you'} leaves it)")
-    print("  kept     : /root/" + user_prefix() + "*-home-*.tar.gz (the archives)")
-    print(f"  kept     : {conf} -- delete the lines you no longer want, or the")
-    print("             next `cfg app-users` builds all of this again")
-
-    if not args.run:
-        printInfo("\n  dry run -- nothing removed.  Undo it:  "
-                  "packagemanager user purge --run")
-        return 0
-    if not args.yes and not ask_yes_no("\nReally undo all of it?"):
-        printWarning("Aborted.")
-        return 1
-
-    # 1. the accounts, through the command that already knows how
-    import argparse as _ap
-    gone = 0
-    for a in todo:
-        rc = cmd_user_delete(_ap.Namespace(
-            name=a, run=True, yes=True,
-            keep_home=args.keep_home, no_archive=args.no_archive))
-        if rc:
-            printWarning(f"  {a}: not removed -- stopping before the shared parts")
-            printInfo("    (close what it is running, then run this again)")
-            return 1
-        gone += 1
-
-    # 2. anything left in ~/Shared that leads nowhere, then the hub itself
-    dead = _stale_shared_links(mh)
-    for p in dead:
-        try:
-            os.unlink(p)
-            printInfo(f"  removed {p}")
-        except OSError as e:
-            printWarning(f"  {p}: {e}")
-    _remove_empty_hub(mh)
-    idir = os.path.join(mh, ".local", "share", "icons", "lfs-apps") if mh else ""
-    if idir and os.path.isdir(idir) and not os.listdir(idir):
-        try:
-            os.rmdir(idir)
-            printInfo(f"  removed {idir} (empty)")
-        except OSError:
-            pass
-
-    # 3. the files every account shared
-    for p in shared:
-        try:
-            os.unlink(p)
-            printInfo(f"  removed {p}")
-        except OSError as e:
-            printWarning(f"  {p}: {e}")
-    if os.path.isfile(pam_file):
-        try:
-            os.unlink(pam_file)
-            printInfo(f"  removed {pam_file}")
-        except OSError as e:
-            printWarning(f"  {pam_file}: {e}")
-    # THE LINE IN /etc/pam.d/su GOES LAST AND WITH A BACKUP.  It is the one
-    # edit here that can cost you `su` if it goes wrong.
-    if pam_line:
-        bak = f"{pam_su}.bak-{time.strftime('%Y%m%d-%H%M%S')}"
-        try:
-            txt = open(pam_su).read()
-            new = "\n".join(l for l in txt.splitlines()
-                            if not re.match(r"^\s*auth\s+sufficient\s+pam_exec\.so.*su_u_user",
-                                            l)) + "\n"
-            if new != txt:
-                shutil.copy2(pam_su, bak)
-                open(pam_su, "w").write(new)
-                printInfo(f"  {pam_su}: pam_exec line removed (backup {bak})")
-        except OSError as e:
-            printWarning(f"  {pam_su}: {e}")
-
-    # 3b. the directory the accounts lived in, if it is now empty
-    root = appuser_home()
-    if os.path.isdir(root) and not os.listdir(root):
-        try:
-            os.rmdir(root)
-            printInfo(f"  removed {root} (empty)")
-        except OSError:
-            pass
-
-    # 4. the session groups -- last, when nothing is in them any more
-    for x in sess_groups:
-        _run(["groupdel", x])
-        printInfo(f"  removed group {x}")
-
-    printSuccess(f"undone: {gone} account(s) and everything they shared.")
-    _shared_vars_note(dead)
-    printInfo("  your session still has the old group until you log in again")
-    # THE ARCHIVES ARE THE ONE THING THIS DOES NOT REMOVE, so say what they
-    # are and how to be rid of them.  They only exist for a home that had
-    # something in it -- a browser profile, its logins and its downloads.
-    import glob as _glob
-    arch = sorted(_glob.glob(f"/root/{user_prefix()}*-home-*.tar.gz"))
-    if arch:
-        printInfo(f"  {len(arch)} home archive(s) kept in /root -- browser profiles, "
-                  f"nothing else can give them back")
-        printInfo(f"    look:    tar tzf {arch[-1]} | head")
-        printInfo(f"    or drop: rm /root/{user_prefix()}*-home-*.tar.gz")
-    if mh and os.path.isfile(os.path.join(mh, ".config", "sway", "config")):
-        printInfo("  and `exec xdg-runtime-share` is still in your sway config "
-                  "-- yours to remove")
-    return 0
 
 
 # =========================================================================== #
@@ -15843,7 +13949,6 @@ def cmd_network(args):
                 os.path.join(_rcroot, "rc%s.d" % lvl, "S*network")))
             if _l:
                 _by_lvl[lvl] = _l
-    _net_links = sorted({x for v in _by_lvl.values() for x in v})
     if _by_lvl:
         for lvl, _l in sorted(_by_lvl.items()):
             _mark = "  <- default runlevel, this is what runs" if lvl == _dflt else ""
@@ -15925,7 +14030,7 @@ def _book_users():
     dflt = _default_book_file()
     add(dflt, "default -- every package without a book of its own")
     # stacks: from-book, per selector, with how many entries read it
-    _sd = STACK_DIR if "STACK_DIR" in globals() else "/etc/pkgusr/stacks"
+    _sd = _installed_stacks_dir()
     for f in sorted(glob.glob(os.path.join(_sd, "*.stack"))):
         try:
             ents = _parse_stack_file(f)
@@ -15977,6 +14082,8 @@ def cmd_books(args):
     print("\n  LFS   (lfs, %s/books)" % lstore)
     if not lbooks:
         print("    (none cached)")
+    # one table per book store (1.14.608), as stack show
+    _lrows = []
     for b in lbooks:
         v = _book_label(b)
         why = []
@@ -15988,14 +14095,13 @@ def cmd_books(args):
             why[-1] += ", build book"
         sz = os.path.getsize(b)
         wl = os.path.join(lstore, "books", "wget-list-%s.txt" % v)
-        if why:
-            print("    %-16s %6s   %s" % (v, _human_size(sz), "; ".join(why)))
-        else:
-            print("    %-16s %6s   %snot used%s" % (v, _human_size(sz), colors.yellow,
-                                                     colors.normal))
+        _lrows.append([v, _human_size(sz), "; ".join(why) if why else "not used"])
+        if not why:
             unused.append((b, sz))
             if os.path.isfile(wl):
                 unused.append((wl, os.path.getsize(wl)))
+    if _lrows:
+        _print_table(["BOOK", "SIZE", "STATE"], _lrows, indent="    ")
 
     # ---- BLFS
     users, dflt = _book_users()
@@ -16008,6 +14114,7 @@ def cmd_books(args):
     files = [os.path.join(bdir, n) for n in names
              if not n.endswith((".meta", ".part"))
              and os.path.isfile(os.path.join(bdir, n))]
+    _brows = []
     # svn arrives as a dated tarball that is stitched into the combined
     # book; the newest one is what the next refresh compares against, every
     # older one is only the source of a book that no longer exists
@@ -16024,29 +14131,25 @@ def cmd_books(args):
             lab = "svn %s" % (m.group(1) if m else "tarball")
             key = re.sub(r"-\d{4}-\d{2}-\d{2}\.tar\.\w+$", "", os.path.basename(f))
             if newest_tar.get(key) == f:
-                print("    %-16s %6s   source of the svn book (newest download)"
-                      % (lab, _human_size(sz)))
+                _brows.append([lab, _human_size(sz), "source of the svn book (newest download)"])
             else:
-                print("    %-16s %6s   %sold svn download -- not used%s"
-                      % (lab, _human_size(sz), colors.yellow, colors.normal))
+                _brows.append([lab + " (old download)", _human_size(sz), "not used"])
                 unused.append((f, sz))
             continue
         lab = _book_label(f)
         if lab == f.rsplit("/", 1)[-1] and not f.endswith(".html"):
             continue                              # not a book (config, notes)
         why = users.get(real)
-        if why:
-            print("    %-16s %6s   %s" % (lab, _human_size(sz), why[0]))
-            for w in why[1:]:
-                print("    %-16s %6s   %s" % ("", "", w))
-        else:
-            print("    %-16s %6s   %snot used%s" % (lab, _human_size(sz),
-                                                   colors.yellow, colors.normal))
+        _brows.append([lab, _human_size(sz), "; ".join(why) if why else "not used"])
+        if not why:
             unused.append((f, sz))
-    for p, why in users.items():
-        if p.startswith("(not cached)"):
-            printWarning("    %-16s %6s   %s -- NOT CACHED (blfs fetch %s)"
-                         % (p.split()[-1], "", why[0], p.split()[-1]))
+    _nc = [(p.split()[-1], why) for p, why in users.items() if p.startswith("(not cached)")]
+    for sel, why in _nc:
+        _brows.append([sel, "", "not cached"])
+    if _brows:
+        _print_table(["BOOK", "SIZE", "STATE"], _brows, indent="    ")
+    for sel, why in _nc:
+        printWarning("    %s: %s reads it -- blfs fetch %s" % (sel, why[0], sel))
 
     print()
     if not unused:
@@ -16081,7 +14184,6 @@ def cmd_books(args):
                 printWarning("  could not remove %s (%s)" % (q, e))
     printSuccess("  removed %d book file(s), %s." % (n, _human_size(total)))
     return 0
-
 
 
 # =========================================================================== #
@@ -16670,17 +14772,7 @@ def _restamp_script(path):
             '#!/bin/bash',
             f'#!/bin/bash\n### generated by blfs (hand-merged) -- '
             f'script format v{cur}', 1)
-    digest = hashlib.md5(text.encode()).hexdigest()
-    # after the WHOLE stamp line (1.14.519): after "format vN" alone put
-    # " origin=blfs" on the checksum line -- which then read as no checksum
-    text = re.sub(r'(### generated by blfs[^\n]*script format v\d+[^\n]*)',
-                  lambda m: m.group(1) + f'\n### pm_md5={digest}', text, count=1)
-    try:
-        with open(path, "w") as f:
-            f.write(text)
-        return True
-    except OSError:
-        return False
+    return _write_stamped(path, text)
 
 
 def _script_origin(text):
@@ -16963,58 +15055,10 @@ def cmd_script_status(args):
         color = _SCRIPT_STATUS_COLOR.get(st, "")
         print(f"  {name:<24} {color}{st:<12}{colors.normal} {cand or ''}")
     print("\n  " + "   ".join(f"{k}: {v}" for k, v in sorted(counts.items())))
-    # LEAD WITH WHAT NEEDS DOING.
-    #
-    # `unvalidated` is the normal state for most of a system -- it means only
-    # that the page named no file to check, not that anything is wrong -- and
-    # on a real tree it is 226 of 242 lines.  The dozen that need action
-    # scroll past inside it.  Repeat them at the end, where the eye lands,
-    # with the command that fixes them.
-    # ONE PASS, NOT TWO.  This re-assessed every package to find the ones to
-    # repeat -- a second validate command per package on a 242-package tree.
-    # The states were already computed in the loop above.
-    _act = [n for n, st in _states.items() if st in ("not installed", "broken")]
-    if _act:
-        print()
-        printWarning("%d package(s) need attention (everything else is fine "
-                     "-- 'unvalidated' just means" % len(_act))
-        printWarning("the book named no file to check):")
-        for n in _act:
-            u = gather_user(n)
-            st, why = assess(u, None, run_cmd=False)
-            printWarning("  %-24s %-14s %s" % (n, st, why))
-        # ONLY WHAT THIS COMMAND CAN ACTUALLY BUILD.
-        #
-        # The list was pasted straight into an install command that could not
-        # work: collector groups and a stray `root` are not packages at all,
-        # and pkgusr / linux-headers are LFS steps with no BLFS page.  The one
-        # bad name then killed the whole run (fixed in 1.14.36), but even
-        # without that, offering a command that cannot succeed is worse than
-        # offering none.
-        _vers = book_versions_all() or {}
-        _book = [n for n in _act if _vers.get(n) or _vers.get(n.lower())]
-        _other = [n for n in _act if n not in _book]
-        if _book:
-            printInfo("  Rebuild the BLFS ones:")
-            printInfo("    packagemanager install %s --run --recursive"
-                      % " ".join(_book))
-        if _other:
-            printInfo("  Not BLFS packages, and not rebuilt by that command:")
-            printInfo("    " + ", ".join(_other))
-            printInfo("    LFS steps (linux-headers, pkgusr, ...) belong to the"
-                      " chroot build:  lfs-helper build <name> --force")
-            # NOT `packagemanager remove root`.  For a directory with no
-            # account the fix is to delete the DIRECTORY, and suggesting a
-            # remove command against a name like `root` is an invitation to
-            # an accident.
-            printInfo("    Anything else is a directory or account with no"
-                      " package behind it -- the line")
-            printInfo("    above names it; a leftover directory can simply be"
-                      " removed.")
-    # WHAT TO DO, BY SCRIPT STATE.  The block above was copied from `verify`,
-    # whose states are "not installed"/"broken" -- a script is never either,
-    # so it always ended in "nothing needs attention", directly under five
-    # scripts marked "edited".
+    # WHAT TO DO, BY SCRIPT STATE.  verify's closing block was copied here,
+    # and its states are "not installed"/"broken" -- a script is never
+    # either, so it always ended in "nothing needs attention", directly under
+    # five scripts marked "edited".  (1.14.611: the copy, dead since, went.)
     _hand = sorted(n for n, st in _states.items() if st in ("edited", "no-baseline"))
     _safe = sorted(n for n, st in _states.items() if st in ("outdated", "machine.conf"))
     if _hand:
@@ -17034,7 +15078,7 @@ def cmd_script_status(args):
                   " generation):")
         printInfo("    packagemanager update %s --regenerate --run"
                   % " ".join(_safe))
-    if not _act and not _hand and not _safe:
+    if not _hand and not _safe:
         printSuccess("  every script matches the book.")
     if changed_names:
         printInfo("Migrate the changed/outdated ones:  packagemanager "
@@ -17129,7 +15173,6 @@ def cmd_migrate_scripts(args):
 
     script_dir = os.path.join(TMP_DIR, "install_files")
     os.makedirs(script_dir, exist_ok=True)
-    current_ver = _current_script_version()
 
     pristine, edited, already, cannot, lfs_book, own = [], [], 0, 0, 0, 0
     for name in sorted(set(names)):
@@ -17291,8 +15334,6 @@ def cmd_template(args):
               f"  packagemanager install {name} --local {path} --run\n"
               f"  (or:  packagemanager add-user {name}; "
               f"lfs-helper pm-install {name} {path})")
-
-
 
 
 # =========================================================================== #
@@ -17651,7 +15692,7 @@ def _find_stack_file(name):
     out = []
     for c in cands:
         out.append(c)
-        out.append(os.path.join("/etc/pkgusr/stacks", c))
+        out.append(os.path.join(_installed_stacks_dir(), c))
         out.append(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "stacks", c))
     for c in out:
@@ -17671,7 +15712,7 @@ def _warn_shadowed_stack(found):
     the 1.14.262 one in /etc/pkgusr/stacks, printed the old "su and
     system-auth are in place", and nothing said which file had run.  Say it
     when the two differ; a checkout that matches is not worth a word."""
-    etc = "/etc/pkgusr/stacks"
+    etc = _installed_stacks_dir()
     if os.path.dirname(found) == etc:
         return
     inst = os.path.join(etc, os.path.basename(found))
@@ -17889,7 +15930,10 @@ def _parse_stack_file(path):
 # always the union of all of them.
 _APP_KEYS = {"name": None, "run": None, "share": "slim", "dir": "yes",
              "desktop": "yes", "launcher": "yes", "groups": "-", "icon": "",
-             "setup": None, "when": None, "private": "no"}
+             "setup": None, "when": None, "private": "no",
+             # its own namespaces (1.14.599, stacks/app-sandbox): sandbox=no
+             # runs it as before; net=no gives it no network
+             "sandbox": "yes", "net": "yes"}
 
 
 def _entry_key(e):
@@ -17922,7 +15966,7 @@ def _app_entry_check(path, n, target, opts):
     if opts.get("name") and not re.fullmatch(r"[A-Za-z0-9_.-]+", opts["name"]):
         raise ValueError("%s:%d: app %s: name=%s is not a plain launcher name"
                          % (path, n, target, opts["name"]))
-    for k in ("dir", "desktop", "launcher"):
+    for k in ("dir", "desktop", "launcher", "sandbox", "net"):
         if opts.get(k, "yes") not in ("yes", "no"):
             raise ValueError("%s:%d: app %s: %s= is yes or no"
                              % (path, n, target, k))
@@ -17968,10 +16012,14 @@ def _app_line(e):
     o = e["opts"]
     f = lambda k: o.get(k) if o.get(k) not in (None, "") else (_APP_KEYS[k] or "")
     run = o.get("run") or "-"
+    # private | sandbox | net after icon, as far as one is not the default:
+    # a line that names none of them reads as it always did
+    tail = [str(o.get(k, _APP_KEYS[k])).lower() for k in ("private", "sandbox", "net")]
+    while tail and tail[-1] == _APP_KEYS[("private", "sandbox", "net")[len(tail) - 1]]:
+        tail.pop()
     return " | ".join([e["target"], o.get("name") or "", run, f("share"),
                        f("dir"), f("desktop"), f("launcher"), f("groups"),
-                       o.get("icon", "")]
-                      + (["yes"] if str(o.get("private", "")).lower() == "yes" else []))
+                       o.get("icon", "")] + tail)
 
 
 def _app_entries_all():
@@ -17998,9 +16046,10 @@ def _app_entries_all():
     return out
 
 
-def cmd_user_app_lines(args):
-    """`user app-lines`: the stacks' `app` entries as app-users.conf lines --
-    what app-users.sh reads besides its own file."""
+def cmd_stack_app_lines(args):
+    """`stack app-lines`: the stacks' `app` entries as app-users.conf lines --
+    what app-users.sh reads besides its own file, and what usermanager asks
+    for (1.14.609: it reads no stack file itself)."""
     setups = []
     for e in _app_entries_all():
         if args.account and e["target"] != args.account:
@@ -18169,7 +16218,7 @@ def _stack_done_any(path):
     """Entry keys done by any stack: media's entries are built through sway
     (which includes it) and recorded in sway's cache."""
     _done_any = set()
-    for _sd in {os.path.dirname(path), "/etc/pkgusr/stacks"}:
+    for _sd in {os.path.dirname(path), _installed_stacks_dir()}:
         if os.path.isdir(_sd):
             for _sf in os.listdir(_sd):
                 if _sf.endswith(".stack"):
@@ -18430,7 +16479,7 @@ def _stack_take_moved(path, entries, donekeys):
 
     services.stack was split: what is not a boot service went to
     base.stack.  base.done did not exist, so every entry there --
-    shadow-pam, app-users, mytools, the filesystem tools -- would have
+    shadow-pam, app-users, systemtools, the filesystem tools -- would have
     planned as new.  A key this stack has not got, found in another
     stack's record whose stack file no longer declares it, is taken over:
     the line (and its cfg md5) move here.  An entry both stacks declare
@@ -18535,8 +16584,8 @@ def _stack_mark_done(stack_path, key, cfg_sum=None):
 
 # A cfg ENTRY IS DONE FOR THE SCRIPT THAT RAN.
 #
-# The stack cache said `cfg mytools  done` for ever: mytools installs the
-# microphone, webcam and lid commands from stacks/mytools/, and a new
+# The stack cache said `cfg systemtools  done` for ever: systemtools installs the
+# microphone, webcam and lid commands from stacks/systemtools/, and a new
 # microphone script (1.14.448, .456) never reached /usr/sbin -- the entry
 # had no expect= to fail, so nothing re-ran it, and `microphone enable`
 # kept printing the old script's error.  The cache now remembers the md5 of
@@ -18731,6 +16780,7 @@ _STATE_COLOR = {
     "building now": "cyan", "unfinished": "red",
     "pending": "cyan", "to check": "dim", "no build tree": "yellow",
     "no install script": "yellow", "no file list": "yellow",
+    "not used": "yellow", "not cached": "red",
 }
 _QUIET_BOOK_NOTES = [False]      # a view prints its table, not "read from <book>"
 _PLAN_QUIET = [False]            # update's plan table: no "-- regenerating" notes
@@ -19002,9 +17052,25 @@ def _stacks_done_all():
     return out
 
 
+def _stack_source_entries():
+    """{target: entry} for every git/tar entry of every stack (installed and
+    beside this tool), the first one found winning: info and list show where
+    a package's source comes from the same way."""
+    entries = {}
+    for d in _stack_dirs():
+        for f in sorted(glob.glob(os.path.join(d, "*.stack"))):
+            try:
+                for e in _parse_stack_file(f):
+                    if e["kind"] in ("git", "tar"):
+                        entries.setdefault(e["target"], e)
+            except (OSError, ValueError):
+                continue
+    return entries
+
+
 def _stack_dirs():
     dirs = []
-    for d in ("/etc/pkgusr/stacks",
+    for d in (_installed_stacks_dir(),
               os.path.join(os.path.dirname(os.path.abspath(__file__)), "stacks")):
         if os.path.isdir(d) and os.path.realpath(d) not in [os.path.realpath(x) for x in dirs]:
             dirs.append(d)
@@ -19659,6 +17725,7 @@ _STACK_VERBS = {
     "status": "how far it has got, what is behind, what is next",
     "build":  "build what is missing (--run)",
     "update": "update what is installed: newer book versions, releases (--run)",
+    "app-lines": "the stacks' app entries as app-users lines (--account, --existing, --names)",
 }
 
 
@@ -19676,6 +17743,8 @@ def _stack_verb(args):
             printError("stack list takes no name -- packagemanager stack show %s" % name)
             return 2
         return _list_stacks()
+    if verb == "app-lines":
+        return cmd_stack_app_lines(args)
     if not name:
         printError("which stack?  packagemanager stack list")
         return 2
@@ -19724,11 +17793,10 @@ def cmd_stack(args):
     if not path:
         printError("no stack file for %r (looked in ., /etc/pkgusr/stacks, "
                    "stacks/ beside this tool)" % args.name)
-        # AN ENTRY, NOT A STACK.  `stack mytools` -- mytools is the
-        # `cfg mytools` line in base.stack.  Say which stack holds it.
+        # AN ENTRY, NOT A STACK.  `stack systemtools` -- systemtools is the
+        # `cfg systemtools` line in base.stack.  Say which stack holds it.
         found = []
-        for d in ("/etc/pkgusr/stacks",
-                  os.path.join(os.path.dirname(os.path.abspath(__file__)), "stacks")):
+        for d in _stack_dirs():
             try:
                 names = sorted(f for f in os.listdir(d) if f.endswith(".stack"))
             except OSError:
@@ -19749,18 +17817,17 @@ def cmd_stack(args):
             printInfo("  %r is a `%s` entry in %s.stack:" % (args.name, kind, st))
             printInfo("    packagemanager stack %s --only %s --run"
                       % (st, args.name))
-        # ...or one of YOUR tools: a SOURCES line of mytools (webcam).
+        # ...or one of the system tools: a SOURCES line of systemtools (webcam).
         if not found:
-            for d in ("/etc/pkgusr/stacks",
-                      os.path.join(os.path.dirname(os.path.abspath(__file__)), "stacks")):
+            for d in _stack_dirs():
                 try:
-                    txt = open(os.path.join(d, "mytools", "install_mytools")).read()
+                    txt = open(os.path.join(d, "systemtools", "install_systemtools")).read()
                 except OSError:
                     continue
                 if re.search(r"(?m)^'\w+\|%s\|" % re.escape(args.name), txt):
-                    printInfo("  %r is one of your tools (mytools, in base.stack);"
-                              " mytools installs them all:" % args.name)
-                    printInfo("    packagemanager stack base --only mytools --run")
+                    printInfo("  %r is one of the system tools (systemtools, in base.stack);"
+                              " its step installs them all:" % args.name)
+                    printInfo("    packagemanager stack base --only systemtools --run")
                     break
         sys.exit(1)
     try:
@@ -19891,26 +17958,13 @@ def cmd_stack(args):
         for a in sorted(set(avoid), key=str.lower):
             print("  " + a)
         return
-    # THE BOOKS THIS STACK READS.  Its from-book entries become the
-    # packages' book for this run and for every install it starts; the
-    # book itself is refreshed once here (svn moves daily), and every
-    # lookup after that reads the file on disk.
-    _sb = {e["target"]: e["opts"]["from-book"] for e in entries
-           if e["kind"] == "book" and e["opts"].get("from-book")}
-    if _sb:
-        _stack_book_map().update({k.lower(): v for k, v in _sb.items()})
-        _BOOK_FOR_PKG.clear()
-        os.environ["PM_STACK_BOOKS"] = ",".join(
-            "%s=%s" % kv for kv in sorted(_sb.items()))
-        for _sel in sorted(set(_sb.values())):
-            _bp = _book_path_for(_sel, refresh=not getattr(args, "status",
-                                                           False))
-            if not getattr(args, "status", False):
-                printInfo("  book %s: %d entr%s  (%s)"
-                          % (_sel, sum(1 for v in _sb.values() if v == _sel),
-                             "y" if list(_sb.values()).count(_sel) == 1
-                             else "ies",
-                             os.path.basename(_bp) if _bp else "NOT ON DISK"))
+    # THE BOOKS THIS STACK READS.
+    _status = getattr(args, "status", False)
+    for _sel, (_cnt, _bp) in _use_stack_books(entries, refresh=not _status).items():
+        if not _status:
+            printInfo("  book %s: %d entr%s  (%s)"
+                      % (_sel, _cnt, "y" if _cnt == 1 else "ies",
+                         os.path.basename(_bp) if _bp else "NOT ON DISK"))
     if getattr(args, "no_git", False):
         # git and tar entries are the extras -- cloned tools, fonts.  Skipping
         # them finishes the book part of the desktop first, and matters while
@@ -19957,8 +18011,6 @@ def cmd_stack(args):
         print(colors.dim + _STACK_ROW_FMT % ("KIND", "NAME", "INSTALLED", "AVAILABLE",
                                              "SOURCE", "STATE") + colors.normal)
 
-    import shutil as _sh
-
     # module-level since 1.14.487: `stack show` asks the same questions
     _git_found = _stack_entry_found
     _git_installed = _stack_entry_installed
@@ -19979,7 +18031,7 @@ def cmd_stack(args):
     # RUN JUST ONE PART, AND REALLY RUN IT.
     #
     # A stack is long and its entries fail one at a time; re-running the
-    # whole thing to retry `cfg mytools` is a poor answer, and --force
+    # whole thing to retry `cfg systemtools` is a poor answer, and --force
     # re-runs everything.  --only names entries: they are exempt from the
     # cache (so a "done" one is rebuilt) and everything else is skipped.
     # (--only was declared long ago and never implemented -- the help
@@ -19995,7 +18047,7 @@ def cmd_stack(args):
             printInfo("  entries: %s" % ", ".join(sorted(_known)))
             # ...BUT IT MAY BE IN THE FILE WAITING BESIDE THIS ONE.
             #
-            # The user asked for `--only mytools` against a stack whose
+            # The user asked for `--only systemtools` against a stack whose
             # newer copy has exactly that entry.  "not in this stack" was
             # true and useless: the answer was one flag away and the message
             # did not say so.
@@ -20255,7 +18307,6 @@ def cmd_stack(args):
         pkgs, skipped_by_avoid = _stack_dep_packages([e for e, _st in rows], avoid)
         _stack_walk_save([e for e, _st in rows], avoid, pkgs)
         done_pkgs = [(a, v) for a, v in pkgs if "not installed" not in install_tag(a, v)]
-        todo = [(a, v) for a, v in pkgs if (a, v) not in set(done_pkgs)]
         # DONE BY ANY STACK: media's entries are built through sway, which
         # includes it, and recorded in sway's cache -- "1 of 19 done" with
         # 189 of 215 packages installed.
@@ -20830,15 +18881,7 @@ def cmd_list(args):
         printInfo("No package-users found." if not want else
                   "none of those is a package user")
         return
-    entries = {}
-    for d in _stack_dirs():
-        for f in sorted(glob.glob(os.path.join(d, "*.stack"))):
-            try:
-                for e in _parse_stack_file(f):
-                    if e["kind"] in ("git", "tar"):
-                        entries.setdefault(e["target"], e)
-            except (OSError, ValueError):
-                continue
+    entries = _stack_source_entries()
     vmaps, rows = {}, []
     _QUIET_BOOK_NOTES[0] = True
     try:
@@ -20961,8 +19004,7 @@ def _setid_table():
     a setuid file held by any other package is damage, not history.
     """
     out = {}
-    for d in (os.environ.get("PM_STACK_DIR") or "/etc/pkgusr/stacks",
-              os.path.join(os.path.dirname(os.path.abspath(__file__)), "stacks")):
+    for d in _stack_dirs():
         conf = os.path.join(d, "setid.conf")
         if not os.path.isfile(conf):
             continue
@@ -21204,8 +19246,8 @@ def cmd_which_package(args):
         if owner:
             printInfo(f"  owned on disk by: {owner}")
             if hits and owner not in hits:
-                printWarning(f"  the owner is not among the packages that "
-                             f"recorded it -- one of the two is wrong")
+                printWarning("  the owner is not among the packages that "
+                             "recorded it -- one of the two is wrong")
         else:
             printWarning("  not on disk, or its owner does not resolve")
 
@@ -21461,7 +19503,7 @@ commands, by what you are doing:
 
   users, groups and permissions
     add-user <pkg>             create a package user
-    user / shared-user         application users
+    (application users)        their own tool now: usermanager --help
     sysgroup                   collector groups
     make-group-dir <dir>       hand a directory to a collector group
     add-dir-to-sysgroup <dir>  share an existing directory
@@ -22222,7 +20264,7 @@ def _build_parser():
     # Every other command here is a verb naming what it does to PACKAGES --
     # install, update, remove, verify.  "setup" named neither the thing nor the
     # action, and the vocabulary already used the word for something else:
-    # `packagemanager user setup` applies the shared-account treatment to an
+    # `usermanager setup` applies the shared-account treatment to an
     # existing application user.  Two unrelated commands, one word.
     #
     # `setup` stays as a hidden alias: an older installed `lfs` calls
@@ -22271,7 +20313,7 @@ def _build_parser():
         help="replay a stack file: one command, one whole environment",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="verbs:\n" + "".join(
-            "  stack %-16s %s\n" % (v + ("" if v == "list" else " <name>"), d)
+            "  stack %-16s %s\n" % (v + ("" if v in ("list", "app-lines") else " <name>"), d)
             for v, d in _STACK_VERBS.items())
         + "\n  (the old forms still work: `stack`, `stack <name> --status`,"
           "\n   `update --stack <name>`)")
@@ -22324,6 +20366,11 @@ def _build_parser():
     p.add_argument("--offline", action="store_true",
                    help="with show: do not ask git remotes and release sites "
                         "for newer versions")
+    p.add_argument("--account", help="with app-lines: only this account (without the prefix)")
+    p.add_argument("--existing", action="store_true",
+                   help="with app-lines: only accounts that exist already")
+    p.add_argument("--names", action="store_true",
+                   help="with app-lines: only the account names, one per launcher line")
     p.set_defaults(func=cmd_stack)
 
     p = sub.add_parser("reclaim",
@@ -22473,143 +20520,6 @@ def _build_parser():
     p.add_argument("args", nargs=argparse.REMAINDER,
                    help="arguments passed straight to blfs")
     p.set_defaults(func=cmd_blfs)
-
-    # ---- user: shared users (u_*) ----
-    p = sub.add_parser("user", aliases=["shared-user"],
-                       help="manage SHARED users (u_* accounts) that run applications")
-    usub = p.add_subparsers(dest="uaction", required=True)
-    q = usub.add_parser("list", help="list shared users and their groups")
-    q.add_argument("filter", nargs="?")
-    q.set_defaults(func=cmd_user_list)
-    q = usub.add_parser("create",
-                        help="create an application user (u_<name>) and make "
-                             "it reachable from your own account",
-                        description=_APPLICATION_USER_HELP,
-                        formatter_class=argparse.RawDescriptionHelpFormatter)
-    q.add_argument("name")
-    q.add_argument("--groups", help="also add these groups, e.g. audio,video")
-    q.add_argument("--shared-slim", dest="shared_slim", action="store_true",
-                   help="share the DESKTOP only: the account joins the group "
-                        "on your XDG runtime directory, so it can draw -- and "
-                        "gets no audio and no camera.  For an account that "
-                        "only ever runs a browser window.")
-    q.add_argument("--shared-full", dest="shared_full", action="store_true",
-                   help="the desktop AND audio and video: --shared-slim plus "
-                        "the audio and video groups, for anything that plays "
-                        "sound or uses a camera.")
-    q.add_argument("--access", default=None,
-                   help="exactly what the account may reach of your session, "
-                        "comma-separated: display (draw on the screen), audio "
-                        "(play and record: the pipewire/pulse sockets and the "
-                        "sound devices), camera (the video devices).  slim is "
-                        "display, full is display,audio,camera.")
-    q.add_argument("--shared", action="store_true",
-                   help="a SHARED user: joins the group on your XDG runtime "
-                        "directory, so it can reach the display, the session "
-                        "bus and audio")
-    q.add_argument("--share-dir", action="store_true",
-                   help="also make a directory both accounts can write, "
-                        "linked into your home")
-    q.add_argument("--launcher", action="store_true",
-                   help="a wrapper in ~/bin that runs the program as this user")
-    q.add_argument("--desktop", action="store_true",
-                   help="also a menu entry, so it launches from the desktop")
-    q.add_argument("--app", help="program the launcher runs (default: <name>)")
-    q.set_defaults(func=cmd_user_create)
-
-    q = usub.add_parser("setup",
-                        help="apply the same setup to a user that already "
-                             "exists",
-                        description=_APPLICATION_USER_HELP,
-                        formatter_class=argparse.RawDescriptionHelpFormatter)
-    q.add_argument("name")
-    q.add_argument("--groups", help="also add these groups, e.g. audio,video")
-    q.add_argument("--shared-slim", dest="shared_slim", action="store_true",
-                   help="share the DESKTOP only: the account joins the group "
-                        "on your XDG runtime directory, so it can draw -- and "
-                        "gets no audio and no camera.  For an account that "
-                        "only ever runs a browser window.")
-    q.add_argument("--shared-full", dest="shared_full", action="store_true",
-                   help="the desktop AND audio and video: --shared-slim plus "
-                        "the audio and video groups, for anything that plays "
-                        "sound or uses a camera.")
-    q.add_argument("--access", default=None,
-                   help="exactly what the account may reach of your session, "
-                        "comma-separated: display (draw on the screen), audio "
-                        "(play and record: the pipewire/pulse sockets and the "
-                        "sound devices), camera (the video devices).  slim is "
-                        "display, full is display,audio,camera.")
-    q.add_argument("--shared", action="store_true",
-                   help="join the group on your XDG runtime directory")
-    q.add_argument("--share-dir", action="store_true",
-                   help="a directory both accounts can write")
-    q.add_argument("--launcher", action="store_true",
-                   help="a wrapper in ~/bin")
-    q.add_argument("--desktop", action="store_true", help="a menu entry")
-    q.add_argument("--app", help="program to launch (default: <name>)")
-    q.add_argument("--quiet", action="store_true",
-                   help="say nothing when nothing changes (warnings always show)")
-    q.set_defaults(func=cmd_user_setup)
-    q = usub.add_parser("delete", help="remove an application account safely: its "
-                        "home archived first, launchers, pam line, account, group")
-    q.add_argument("name")
-    q.add_argument("--run", action="store_true", help="actually remove (default dry-run)")
-    q.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
-    q.add_argument("--keep-home", action="store_true", help="leave the home directory")
-    q.add_argument("--no-archive", action="store_true", help="do not archive the home first")
-    q.set_defaults(func=cmd_user_delete)
-    q = usub.add_parser("purge", help="undo the whole application-account setup: "
-                        "every account, then the session group, the profile "
-                        "fragments and the pam wiring they shared")
-    q.add_argument("--run", action="store_true", help="actually remove (default dry-run)")
-    q.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
-    q.add_argument("--keep-home", action="store_true", help="leave the home directories")
-    q.add_argument("--no-archive", action="store_true", help="do not archive the homes")
-    q.add_argument("--accounts", help="only these accounts (comma separated), "
-                   "instead of every one in app-users.conf")
-    q.add_argument("--conf", help=f"read the account list here (default {APP_USERS_CONF})")
-    q.set_defaults(func=cmd_user_purge)
-    q = usub.add_parser("app-lines", help="the stacks' `app` entries as "
-                        "app-users.conf lines (what cfg app-users reads besides "
-                        "its own file)")
-    q.add_argument("--account", help="only this account (without the prefix)")
-    q.add_argument("--existing", action="store_true",
-                   help="only accounts that exist already")
-    q.add_argument("--names", action="store_true",
-                   help="only the account names, one per launcher line")
-    q.set_defaults(func=cmd_user_app_lines)
-    q = usub.add_parser("launcher", help="a launcher + menu entry for an existing "
-                        "application account (one account can have several)")
-    q.add_argument("account")
-    q.add_argument("name", help="the launcher's name: ~/bin/<name>, <name>.desktop")
-    q.add_argument("--app", required=True, help="command line; {} = what you type")
-    q.add_argument("--icon", default="", help="URL, simpleicons.org slug, or - for none "
-                   "(default: the launcher name as the slug)")
-    q.add_argument("--no-desktop", action="store_true", help="no menu entry")
-    q.add_argument("--private", action="store_true",
-                   help="nothing stays: each run gets a fresh home in memory "
-                        "(/dev/shm), removed when the program ends")
-    q.add_argument("--quiet", action="store_true",
-                   help="say nothing when nothing changes (warnings always show)")
-    q.set_defaults(func=cmd_user_launcher)
-    q = usub.add_parser("remove-launcher", help="remove a launcher, its menu entry and "
-                        "icon (only ones these tools wrote)")
-    q.add_argument("name", nargs="?")
-    q.add_argument("--hiding", action="store_true",
-                   help="instead: every launcher of these tools that hides a "
-                        "system command it does not run (~/bin/git running a "
-                        "browser)")
-    q.add_argument("--run", action="store_true")
-    q.set_defaults(func=cmd_user_remove_launcher)
-    q = usub.add_parser("allow", help="add supplementary group(s) to a user "
-                        "(e.g. audio video)")
-    q.add_argument("user")
-    q.add_argument("groups", nargs="+")
-    q.set_defaults(func=cmd_user_allow)
-    q = usub.add_parser("disallow", help="remove supplementary group(s) from a user")
-    q.add_argument("user")
-    q.add_argument("groups", nargs="+")
-    q.set_defaults(func=cmd_user_disallow)
 
     p = sub.add_parser("git-status", aliases=["git"],
                        help="what each git package follows (branch or tag) and "

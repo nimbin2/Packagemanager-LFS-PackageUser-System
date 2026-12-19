@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.591)
+# AI-modified: Claude Opus 5.5 (1.14.611)
 # lfs-kernel -- build and install a kernel.
 #
 #   lfs-kernel                 what a build would do (nothing is built)
@@ -165,7 +165,7 @@ case "${1:-}" in
         exit $? ;;
     list)
         echo "# kernel.org offers:"
-        _releases | awk '{printf "    %-12s %s\n", $1, $2}'
+        { printf 'KIND\tVERSION\n'; _releases | awk '{print $1 "\t" $2}'; } | _table
         echo "# build one:  lfs-kernel <version>"
         exit 0 ;;
     detect-esp)
@@ -269,6 +269,23 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
 else
     C_T=; C_N=; C_OK=; C_W=; C_E=; C_D=; C_B=; C_0=
 fi
+# ONE TABLE LAYOUT (1.14.608), as packagemanager's stack show: columns as
+# wide as their content, the UPPERCASE header dim, two spaces between, the
+# last column not padded.  Rows on stdin, TAB-separated, the header first.
+_table() {   # _table [indent] < rows
+    awk -F'\t' -v ind="${1:-  }" -v d="$C_D" -v z="$C_0" '
+        { n++; nf[n] = NF
+          for (i = 1; i <= NF; i++) { c[n, i] = $i; if (length($i) > w[i]) w[i] = length($i) } }
+        END {
+            for (r = 1; r <= n; r++) {
+                s = ""
+                for (i = 1; i <= nf[r]; i++)
+                    s = s (i < nf[r] ? sprintf("%-" w[i] "s  ", c[r, i]) : c[r, i])
+                sub(/ +$/, "", s)
+                print (r == 1 ? d : "") ind s (r == 1 ? z : "")
+            }
+        }'
+}
 _title() {   # <text> [dim note]
     printf '\n%s%s%s%s\n' "$C_T" "$1" "$C_0" "${2:+  $C_D($2)$C_0}"
 }
@@ -690,7 +707,7 @@ _conf_said() {   # <KEY> <old> <new> [note]
 }
 
 _conf_set_var() {   # <KEY> <value> [note]
-    local key="$1" val="$2" bak tmp line _w _n=0 old
+    local key="$1" val="$2" line _w _n=0 old
     old="$(_conf_file_val "$key")"
     # nothing to change: no write, no backup, no line.  The same entries in
     # another order are the same (`config set TUN=m` with TUN=m there).
@@ -700,7 +717,7 @@ _conf_set_var() {   # <KEY> <value> [note]
                  && [ "$(set -f; set -- $old; echo $#)" = "$(set -f; set -- $val; echo $#)" ]; }; }; then
         return 0
     fi
-    _conf_backup || return 1; bak="$_CONF_BAK"
+    _conf_backup || return 1
     # up to four entries stay on one line; more get one line each, so a
     # machine's twenty symbols read as a list, not a 600-column line.
     set -f
@@ -716,18 +733,7 @@ _conf_set_var() {   # <KEY> <value> [note]
     fi
     set +f
     if grep -qE "^[[:space:]]*$key=" "$CONF"; then
-        tmp="$(mktemp)"
-        # the old value may span lines: an opening quote without its
-        # closing one swallows every line up to the one that closes it.
-        awk -v v="$line" -v k="^[[:space:]]*$key=" '
-            skip { if (index($0, "\"")) skip = 0; next }
-            $0 ~ k && !done {
-                print v; done = 1
-                rest = $0; sub(/^[^=]*=/, "", rest)
-                if (rest ~ /^"/ && gsub(/"/, "\"", rest) == 1) skip = 1
-                next }
-            { print }' "$CONF" > "$tmp" && cat "$tmp" > "$CONF"
-        rm -f "$tmp"
+        _conf_rewrite "$key" "$line"
     else
         printf '\n%s\n' "$line" >> "$CONF"
     fi
@@ -917,7 +923,7 @@ _boot_options() {   # <fstab> [<kernel config>] -> the options this system boots
     printf '%s\n' "$r${m:+ $m}"
 }
 _write_refind_linux_conf() {   # <esp-dir> <fstab> [<kernel config>] -> 0 written or current, 1 nothing to go on
-    local dir="$1" f="$1/refind_linux.conf" opts line pre cur post t keep out="" changed=0
+    local f="$1/refind_linux.conf" opts line pre cur post t keep out="" changed=0
     opts="$(_boot_options "$2" "${3:-}")" || return 1
     if [ ! -e "$f" ]; then
         printf '"Boot this system"   "%s"\n"Single user"        "%s single"\n' "$opts" "$opts" \
@@ -1016,19 +1022,31 @@ _refind_conf_resume() {   # <esp-dir> <resume opts> <run 0|1>
 }
 
 _conf_del_var() {   # <KEY> -- the assignment goes, multi-line value and all
-    local key="$1" bak tmp
+    local key="$1"
     grep -qE "^[[:space:]]*$key=" "$CONF" || return 0
-    _conf_backup || return 1; bak="$_CONF_BAK"
+    _conf_backup || return 1
+    _conf_rewrite "$key"
+    _conf_said "$key" "" "-removed-"
+}
+
+# KEY's assignments out of CONF, multi-line values and all, with <line> in
+# place of the first when one is given: set and del rewrite the file the same
+# way (1.14.611: two copies of the awk).  The old value may span lines: an
+# opening quote without its closing one swallows every line up to the one
+# that closes it.  A second assignment of the same key goes too -- the file
+# is sourced, the last one would win, and the value just set would not.
+_conf_rewrite() {   # <KEY> [<line>]
+    local tmp
     tmp="$(mktemp)"
-    awk -v k="^[[:space:]]*$key=" '
+    awk -v v="${2-}" -v has="${2+1}" -v k="^[[:space:]]*$1=" '
         skip { if (index($0, "\"")) skip = 0; next }
         $0 ~ k {
+            if (has && !done) { print v; done = 1 }
             rest = $0; sub(/^[^=]*=/, "", rest)
             if (rest ~ /^"/ && gsub(/"/, "\"", rest) == 1) skip = 1
             next }
         { print }' "$CONF" > "$tmp" && cat "$tmp" > "$CONF"
     rm -f "$tmp"
-    _conf_said "$key" "" "-removed-"
 }
 
 # THE END OF enable / disable / config set: what to run next
@@ -1134,14 +1152,17 @@ if [ "${_CFGCMD:-0}" = 1 ]; then
             exit 0
         fi
         echo "# $KCFG_DIR"
-        for _f in "$KCFG_DIR"/last-good.config "$KCFG_DIR"/prev-good.config; do
-            [ -f "$_f" ] && printf '  %-34s %-10s %s\n' "$(basename "$_f")" \
-                "$(_kcfg_ver "$_f")" "$(date -r "$_f" '+%Y-%m-%d %H:%M')"
-        done
-        ls -1t "$KCFG_DIR"/config-* 2>/dev/null | while read -r _f; do
-            printf '  %-34s %-10s %s\n' "$(basename "$_f")" \
-                "$(_kcfg_ver "$_f")" "$(date -r "$_f" '+%Y-%m-%d %H:%M')"
-        done
+        {
+            printf 'CONFIG\tKERNEL\tSAVED\n'
+            for _f in "$KCFG_DIR"/last-good.config "$KCFG_DIR"/prev-good.config; do
+                [ -f "$_f" ] && printf '%s\t%s\t%s\n' "$(basename "$_f")" \
+                    "$(_kcfg_ver "$_f")" "$(date -r "$_f" '+%Y-%m-%d %H:%M')"
+            done
+            ls -1t "$KCFG_DIR"/config-* 2>/dev/null | while read -r _f; do
+                printf '%s\t%s\t%s\n' "$(basename "$_f")" \
+                    "$(_kcfg_ver "$_f")" "$(date -r "$_f" '+%Y-%m-%d %H:%M')"
+            done
+        } | _table
         echo "# start from one:  CONFIG_FROM=file:<path>  in $CONF"
         echo "#   or CONFIG_FROM=last-good / prev-good / saved"
         exit 0 ;;
@@ -1352,7 +1373,8 @@ amd-audio|SOUND=y SND=y SND_HDA_INTEL=y SND_HDA_CODEC_REALTEK=y SND_HDA_CODEC_HD
 amd-mic|SND_SOC_AMD_ACP_COMMON=m SND_SOC_AMD_ACP_PCI=m SND_AMD_ASOC_ACP70=m SND_SOC_AMD_LEGACY_MACH=m SND_AMD_ACP_CONFIG=y SND_SOC_AMD_ACP63_TOPLEVEL=m SND_SOC_AMD_PS=m SND_SOC_AMD_PS_MACH=m|-|the internal digital microphones (AMD ACP 6.3/7.0/7.1), MODULES -- load/unload to switch the mic
 hibernate|HIBERNATION=y|-|hibernation: the RAM to swap, back at the next boot -- the boot entry gets resume= (and resume_offset= for a swap file)
 amd-laptop|NR_CPUS=64 I2C=y HID=y HWMON=y SUSPEND=y ACPI_BUTTON=y ACPI_BATTERY=y THINKPAD_ACPI=y ACPI_VIDEO=y BACKLIGHT_CLASS_DEVICE=y RFKILL=y AMD_PMC=y AMD_SFH_HID=y SENSORS_K10TEMP=y X86_AMD_PSTATE=y AMD_IOMMU=y PINCTRL_AMD=y I2C_DESIGNWARE_PLATFORM=y I2C_PIIX4=y I2C_HID=y I2C_HID_ACPI=y HID_MULTITOUCH=y USB4=y TYPEC=y USB_ROLE_SWITCH=y TYPEC_UCSI=y UCSI_ACPI=y TCG_TPM=y TCG_CRB=y BLK_SED_OPAL=y|amd-ucode|Ryzen AI laptop platform, BUILT IN: up to 64 CPU threads, suspend + lid button, s2idle (PMC), sensors, touchpad (I2C HID), USB4/Type-C, TPM, Opal SSD, ThinkPad keys/battery/fan, CPU microcode in the image|amd-ucode/microcode_amd_fam1a*
-thinkpad-p14s-gen6-amd|@amdgpu-strix @amd-npu @mt7925 @bluetooth-mtk @amd-audio @amd-mic @amd-laptop @v4l2-usb @nvme|-|ThinkPad P14s Gen 6 AMD, Ryzen AI 9 HX PRO 370: drivers built in; Bluetooth, camera and microphone as modules
+cgroups|CGROUPS=y MEMCG=y CGROUP_SCHED=y FAIR_GROUP_SCHED=y CGROUP_PIDS=y|-|cgroup v2 controllers: a build at low CPU priority, its memory counted and limited, its processes ended with it (lfs-helper builds)
+thinkpad-p14s-gen6-amd|@amdgpu-strix @amd-npu @mt7925 @bluetooth-mtk @amd-audio @amd-mic @amd-laptop @v4l2-usb @nvme @cgroups|-|ThinkPad P14s Gen 6 AMD, Ryzen AI 9 HX PRO 370: drivers built in; Bluetooth, camera and microphone as modules
 '
 
 # BUILT-IN FIRMWARE A ROW NO LONGER CARRIES (1.14.535).  bluetooth-mtk was
@@ -1372,8 +1394,16 @@ _kdev_line() {   # <name> -- the table line, or empty
 }
 
 _kdev_list() {
+    local _n _w _g
     echo "# hardware this tool knows by name:"
-    printf '%s\n' "$_KDEV_TABLE" | awk -F'|' 'NF { printf "    %-15s %s\n", $1, $4 }'
+    {
+        printf 'NAME\tSTATE\tWHAT\n'
+        printf '%s\n' "$_KDEV_TABLE" | awk -F'|' 'NF { print $1 "\t" $4 }' \
+        | while IFS=$'\t' read -r _n _w; do
+            _g="$(_cs_group "$_n")"
+            printf '%s\t%s\t%s\n' "$_n" "$([ -n "${!_g:-}" ] && echo enabled)" "$_w"
+        done
+    } | _table
     echo
     echo "# enable one:   lfs-kernel enable ath9k-htc"
     echo "# or a symbol:  lfs-kernel enable ATH9K_HTC"
@@ -1453,7 +1483,7 @@ if [ "${_CHECK:-0}" = 1 ]; then
             printf '!!  %-10s %-18s %s\n' "$_id" "(no driver)" "${_name:-${_d##*/}}"
             case "$_id:$_cls" in
                 1022:15e2:*) echo "        the internal microphones (AMD ACP) -- a module here:"
-                             echo "        microphone enable  (mytools; or: modprobe snd_pci_ps snd_acp_pci); dmesg | grep -i acp" ;;
+                             echo "        microphone enable  (systemtools; or: modprobe snd_pci_ps snd_acp_pci); dmesg | grep -i acp" ;;
                 1022:790b:*|*:0x0c05*) echo "        SMBus (sensors, memory SPD): I2C_PIIX4 -- lfs-kernel enable amd-laptop" ;;
             esac
         fi
@@ -2483,6 +2513,30 @@ _install_regdb() {
     return 1
 }
 
+# A FETCH THE NETWORK CUT OFF IS TRIED AGAIN (1.14.606) -- linux-firmware
+# and v4l2loopback, the kernel step's two clones.  git.kernel.org
+# ignores --filter ("filtering not recognized by server"), so even the
+# sparse clone fetches the whole current tree, and one reset connection
+# ("curl 56 ... Connection reset by peer", "early EOF") cost the 12-18 run
+# its kernel step -- blamed on FIRMWARE_ONLY.  FETCH_TRIES attempts
+# (4), FETCH_RETRY_WAIT seconds apart (15, doubling); a clone that
+# broke off is cleared for the next.  FETCH_WHY says what failed.
+# As the caller's $acct.
+FETCH_WHY=""
+_net_try() {   # _net_try <what> <directory a failed try leaves, or ""> <command as $acct>
+    local what="$1" clear="$2" cmd="$3" n=1 max="${FETCH_TRIES:-4}" wait="${FETCH_RETRY_WAIT:-15}"
+    while :; do
+        su - "$acct" -c "$cmd" && return 0
+        [ "$n" -ge "$max" ] && break
+        echo "# $what failed (try $n of $max) -- again in ${wait}s"
+        [ -z "$clear" ] || rm -rf "$clear"
+        sleep "$wait"; n=$((n + 1)); wait=$((wait * 2))
+    done
+    FETCH_WHY="$what failed $max times (git's error above) -- a cut connection,
+   most likely; nothing in the config.  Run the same command again."
+    return 1
+}
+
 _install_firmware() {
     local acct="p_linux-firmware" src="" only="${FIRMWARE_ONLY:-}"
     id "$acct" >/dev/null 2>&1 || packagemanager add-user linux-firmware || return 1
@@ -2503,26 +2557,26 @@ _install_firmware() {
             # thing, which is what "empty means everything" costs.
             if [ -d "$src/.git" ]; then
                 echo "# updating linux-firmware"
-                su - "$acct" -c "cd '$src' && git pull --ff-only" || return 1
+                _net_try "updating linux-firmware" "" "cd '$src' && git pull --ff-only" || return 1
                 if [ -n "$only" ]; then
                     # not `|| true`: if this fails the checkout keeps whatever
                     # the last run selected, and the missing firmware is then
                     # blamed on the pattern
-                    su - "$acct" -c "cd '$src' && git sparse-checkout set $(_sparse_mode "$only") $(_sparse_args "$only")" \
+                    _net_try "narrowing the checkout" "" "cd '$src' && git sparse-checkout set $(_sparse_mode "$only") $(_sparse_args "$only")" \
                         || { echo "!! could not narrow the firmware checkout to: $only"; return 1; }
                 fi
             elif [ -n "$only" ]; then
                 echo "# cloning linux-firmware, only: $only"
-                su - "$acct" -c "git clone --depth 1 --filter=blob:none --sparse '$FIRMWARE_GIT' '$src'" || return 1
+                _net_try "cloning linux-firmware" "$src" "git clone --depth 1 --filter=blob:none --sparse '$FIRMWARE_GIT' '$src'" || return 1
                 # --no-cone when any entry is a PATTERN rather than a
                 # directory: Intel wireless firmware is iwlwifi-cc-a0-*.ucode
                 # at the top level, and cone mode (the default) matches
                 # directories only, so those files would never arrive.
-                su - "$acct" -c "cd '$src' && git sparse-checkout set $(_sparse_mode "$only") $(_sparse_args "$only")" || return 1
+                _net_try "fetching the selected firmware" "" "cd '$src' && git sparse-checkout set $(_sparse_mode "$only") $(_sparse_args "$only")" || return 1
             else
                 echo "# cloning ALL of linux-firmware -- this is over 10 GB."
                 echo "#   set FIRMWARE_ONLY in $CONF to fetch only what you need."
-                su - "$acct" -c "git clone --depth 1 '$FIRMWARE_GIT' '$src'" || return 1
+                _net_try "cloning linux-firmware" "$src" "git clone --depth 1 '$FIRMWARE_GIT' '$src'" || return 1
             fi ;;
         *) echo "!! FIRMWARE_FROM=$FIRMWARE_FROM not understood"; return 1 ;;
     esac
@@ -3374,7 +3428,7 @@ fi
 if [ "$_fw_ok" = 0 ]; then
     if grep -q '^CONFIG_EXTRA_FIRMWARE="..*"$' "$tree/.config"; then
         echo "!! this config builds firmware INTO the kernel, so the build"
-        echo "   cannot proceed without it.  Fix FIRMWARE_ONLY above."
+        echo "   cannot proceed without it.  ${FETCH_WHY:-Fix FIRMWARE_ONLY above.}"
         exit 1
     fi
     echo "!! carrying on WITHOUT the firmware above: this config does not"
@@ -3619,9 +3673,9 @@ case "$V4L2LOOPBACK" in yes|1|true)
     install -d -o "$acct" -g "$acct" -m 755 "$d" || exit 1
     [ -d "$d/.git" ] && chown -R "$acct:$acct" "$d" 2>/dev/null
     if [ -d "$d/.git" ]; then
-        su - "$acct" -c "cd '$d' && git pull --ff-only" || exit 1
+        _net_try "updating v4l2loopback" "" "cd '$d' && git pull --ff-only" || { echo "!! $FETCH_WHY"; exit 1; }
     else
-        su - "$acct" -c "git clone --depth 1 '$V4L2LOOPBACK_GIT' '$d'" || exit 1
+        _net_try "cloning v4l2loopback" "" "git clone --depth 1 '$V4L2LOOPBACK_GIT' '$d'" || { echo "!! $FETCH_WHY"; exit 1; }
     fi
     # BUILD IT AGAINST THE TREE, NOT AGAINST /lib/modules/$(uname -r).
     #

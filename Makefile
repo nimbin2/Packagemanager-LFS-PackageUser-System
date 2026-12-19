@@ -1,5 +1,5 @@
 # lfs-pkgusr -- install the package-user toolchain.
-# AI-modified: Claude Opus 5.5 (1.14.594)
+# AI-modified: Claude Opus 5.5 (1.14.609)
 #
 #   make install                    -> /usr
 #   make install PREFIX=/usr/local  -> /usr/local
@@ -26,7 +26,12 @@ SYSCONFDIR  ?= $(DESTDIR)/etc
 # The four tools, the book merger, and the phase runner every generated
 # install script sources (it goes in bin so `. lfs-phases` finds it on PATH,
 # on the host, in the chroot and on the built system alike).
-TOOLS       := lfs lfs-helper packagemanager blfs lfs-sysvbook lfs-phases lfs-kernel lfs-backup
+TOOLS       := lfs lfs-helper packagemanager usermanager blfs lfs-sysvbook lfs-phases lfs-kernel lfs-backup
+# WHAT A RELEASE DROPPED (1.14.603).  An unzip over the repo keeps it, and
+# `make install` copied it into /etc/pkgusr/stacks again ("modules-off is
+# back").  Not installed, removed from /etc/pkgusr/stacks, and named for a
+# `git rm` while the repo still has it.  ONE list: add to it, never re-ship.
+DROPPED     := stacks/modules-off.sh packagemanager_install
 COMPLETION  := lfs-completion.bash
 TESTS       := test_lfs_crosschain.sh
 
@@ -193,6 +198,7 @@ install:
 	@$(MKDIR) $(DESTDIR)/etc/pkgusr/stacks/.shipped
 	@for f in stacks/*; do \
 	    [ -f "$$f" ] || continue; \
+	    case " $(DROPPED) " in *" $$f "*) continue ;; esac; \
 	    b="$$(basename $$f)"; \
 	    d="$(DESTDIR)/etc/pkgusr/stacks/$$b"; \
 	    r="$(DESTDIR)/etc/pkgusr/stacks/.shipped/$$b"; \
@@ -280,13 +286,14 @@ install:
 	    fi; \
 	fi
 	@# A STACK ENTRY MAY HAVE A DIRECTORY.  The loop above takes files
-	@# only, so stacks/mytools/install_mytools -- the package-user script
-	@# the mytools step runs -- was never installed, and the step would
-	@# have failed with "missing .../mytools/install_mytools".  Copy the
+	@# only, so stacks/systemtools/install_systemtools -- the package-user script
+	@# the systemtools step runs -- was never installed, and the step would
+	@# have failed with "missing .../systemtools/install_systemtools".  Copy the
 	@# subdirectories too.  They are scripts, so they are UPDATED; an edited
 	@# copy is kept beside it as .bak (the microphone update sat as .new).
 	@for d in stacks/*/; do \
 	    [ -d "$$d" ] || continue; \
+	    case " $(DROPPED) " in *" $${d%/} "*) continue ;; esac; \
 	    b="$$(basename $$d)"; \
 	    $(MKDIR) "$(DESTDIR)/etc/pkgusr/stacks/$$b"; \
 	    $(MKDIR) "$(DESTDIR)/etc/pkgusr/stacks/.shipped/$$b"; \
@@ -303,6 +310,13 @@ install:
 	    done; \
 	    echo "    $$b/ ($$(ls -1 $$d | wc -l) file(s))"; \
 	done; true
+	@for x in $(DROPPED); do \
+	    case "$$x" in stacks/*) ;; *) continue ;; esac; \
+	    t="$(DESTDIR)/etc/pkgusr/$$x"; \
+	    [ -e "$$t" ] || continue; \
+	    rm -rf "$$t" "$$t.bak" "$$t.new" "$(DESTDIR)/etc/pkgusr/stacks/.shipped/$${x#stacks/}" \
+	        && echo "    $${x#stacks/} removed (a release dropped it)"; \
+	done; true
 	@chmod 755 $(DESTDIR)/etc/pkgusr/stacks/*.sh 2>/dev/null || true
 	@echo "==> bash completion -> $(COMPDIR)"
 	@# Optional, and a missing one must not take the tools down with it:
@@ -312,7 +326,7 @@ install:
 	@if [ -f "$(COMPLETION)" ]; then \
 	    $(MKDIR) $(COMPDIR); \
 	    $(INSTALL) -m 644 $(COMPLETION) $(COMPDIR)/lfs; \
-	    for t in blfs packagemanager lfs-helper; do \
+	    for t in blfs packagemanager usermanager lfs-helper; do \
 	        ln -sf lfs "$(COMPDIR)/$$t"; \
 	    done; \
 	else \
@@ -353,23 +367,35 @@ install:
 	    echo "    (not shipped: $(TESTS))"; \
 	fi
 	@# YOUR OWN TOOLS ARE INSTALLED BY THEIR STEP, NOT HERE (1.14.594).  This
-	@# copies stacks/mytools/ to /etc/pkgusr/stacks; /usr/bin/cursor stayed
+	@# copies stacks/systemtools/ to /etc/pkgusr/stacks; /usr/bin/cursor stayed
 	@# the old one -- "cursor dose not change the cursor".  Name the ones that
 	@# differ from what is installed (or are new beside them), and the step.
 	@d=""; m=""; any=""; \
-	for l in $$(sed -n "s/^'file|\([^|]*\)|\([^|]*\)|\([^|]*\)|.*/\1|\2|\3/p" stacks/mytools/install_mytools); do \
+	p="$$(sed -n 's/^[[:space:]]*collector_prefix[[:space:]]*=[[:space:]]*//p' \
+	      "$(DESTDIR)/etc/pkgusr/packagemanager.conf" 2>/dev/null | tail -n1)"; \
+	p="$${p%%[[:space:]]*}"; p="$${p%_}"; \
+	case "$$p" in ""|*[!A-Za-z0-9_-]*) p=sysgroup ;; esac; \
+	for l in $$(sed -n "s/^'file|\([^|]*\)|\([^|]*\)|\([^|]*\)|.*/\1|\2|\3/p" stacks/systemtools/install_systemtools); do \
 	    n="$${l%%|*}"; r="$${l#*|}"; u="$${r%%|*}"; t="$${r#*|}"; \
+	    [ "$$n" = systemtools ] && n="$${p}_tools"; \
 	    f="$(DESTDIR)$${t:-/usr/bin}/$$n"; \
-	    if [ -e "$$f" ]; then any=1; cmp -s "stacks/mytools/$$u" "$$f" || d="$$d $$n"; \
+	    if [ -e "$$f" ]; then any=1; cmp -s "stacks/systemtools/$$u" "$$f" || d="$$d $$n"; \
 	    else m="$$m $$n"; fi; \
 	done; \
 	[ -n "$$any" ] || m=""; \
 	if [ -n "$$d$$m" ]; then \
 	    echo ""; \
-	    echo "==> your own tools (mytools) are not the ones shipped here:"; \
+	    echo "==> the system tools (systemtools) are not the ones shipped here:"; \
 	    [ -z "$$d" ] || echo "    changed:$$d"; \
 	    [ -z "$$m" ] || echo "    new:$$m"; \
-	    echo "    their step installs them:  packagemanager stack base --only mytools --run"; \
+	    echo "    their step installs them:  packagemanager stack base --only systemtools --run"; \
+	fi
+	@l=""; for x in $(DROPPED); do [ -e "$$x" ] && l="$$l $$x"; done; \
+	if [ -n "$$l" ]; then \
+	    echo ""; \
+	    echo "==> a release dropped these; this repo still has them (an unzip keeps"; \
+	    echo "    what it does not ship).  Not installed.  Once, in the repo:"; \
+	    echo "    git rm -r$$l"; \
 	fi
 	@echo ""
 	@echo "Installed.  Check with:"
@@ -379,7 +405,7 @@ install:
 uninstall:
 	@for t in $(TOOLS); do rm -fv "$(BINDIR)/$$t" "$(MANDIR)/$$t.1"; done
 	@rm -fv "$(MAN7DIR)/lfs-pkgusr.7" "$(MAN7DIR)/lfs-pkgusr-build.7"
-	@for t in lfs blfs packagemanager lfs-helper; do \
+	@for t in lfs blfs packagemanager usermanager lfs-helper; do \
 	    rm -fv "$(COMPDIR)/$$t"; \
 	done
 	rm -rfv $(SHAREDIR)

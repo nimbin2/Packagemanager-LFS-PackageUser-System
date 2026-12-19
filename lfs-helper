@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.597)
+# AI-modified: Claude Opus 5.5 (1.14.612)
 
 # --------------------------------------------------------------------------- #
 # Read ourselves ONCE, before doing anything.
@@ -50,7 +50,7 @@ set -u
 # Bump on every change that alters behaviour.  `lfs-helper --version` makes it
 # possible to tell at a glance whether the copy inside the chroot is the one
 # that was just fixed -- guessing at that has wasted a lot of time.
-LFS_HELPER_VERSION="1.14.597"
+LFS_HELPER_VERSION="1.14.612"
 
 # A fingerprint of this file's own contents.  A hand-maintained version number
 # goes stale the moment someone forgets to bump it -- and the reason for
@@ -1188,14 +1188,17 @@ _pfind() {
     rm -rf "$out"
 }
 
-snapshot_dirs() {
-    # PRUNE, DO NOT FILTER.  `-not -path "$SRCROOT/*"` hides a path AFTER find
-    # has walked into it, so every scan still descended /usr/src -- every
-    # package's unpacked source and build tree, LLVM's and WebKit's included
-    # -- and threw the answer away.  Each phase ended with five such walks:
-    # nvtop's two-second install sat for minutes on "scanning the tree".
-    # -prune does not descend.  The pruned directory itself is still listed,
-    # exactly as the filter listed it.
+# PRUNE, DO NOT FILTER.  `-not -path "$SRCROOT/*"` hides a path AFTER find
+# has walked into it, so every scan still descended /usr/src -- every
+# package's unpacked source and build tree, LLVM's and WebKit's included
+# -- and threw the answer away.  Each phase ended with five such walks:
+# nvtop's two-second install sat for minutes on "scanning the tree".
+# -prune does not descend.
+#
+# ONE LIST OF WHAT THE SNAPSHOTS SKIP (1.14.611: written out in each).
+# _snap_find <expression>: the expression follows the skipped directories'
+# own `-type d`, so it decides what a skipped one prints and what is kept.
+_snap_find() {
     local r="${SNAP_ROOT%/}"
     local PF_NOSPLIT=("$SRCROOT" "$r/dev" "$r/proc" "$r/sys" "$r/run" "$r/tmp"
                       "$r/sources" "$r/build" "$r/root" "$r/home")
@@ -1203,9 +1206,14 @@ snapshot_dirs() {
         \( -path "$SRCROOT" -o -path "$r/dev" -o -path "$r/proc" \
            -o -path "$r/sys" -o -path "$r/run" -o -path "$r/tmp" \
            -o -path "$r/sources" -o -path "$r/build" \
-           -o -path "$r/root" -o -path "$r/home" \) -type d -print -prune \
-        -o -type d -print \
-        2>/dev/null | LC_ALL=C sort
+           -o -path "$r/root" -o -path "$r/home" \) -type d "$@" \
+        2>/dev/null
+}
+
+# The pruned directory itself is still listed, exactly as the filter
+# listed it.
+snapshot_dirs() {
+    _snap_find -print -prune -o -type d -print | LC_ALL=C sort
 }
 
 snapshot() {
@@ -1218,17 +1226,8 @@ snapshot() {
     # comm report files as new that are not, and miss files that are -- silently,
     # since comm cannot tell.  A package user's profile sets LC_ALL=POSIX and
     # root's shell may not, so the two sides really can differ.
-    local r="${SNAP_ROOT%/}"
-    # pruned, not filtered -- see snapshot_dirs
-    local PF_NOSPLIT=("$SRCROOT" "$r/dev" "$r/proc" "$r/sys" "$r/run" "$r/tmp"
-                      "$r/sources" "$r/build" "$r/root" "$r/home")
-    _pfind "${SNAP_ROOT:-/}" -xdev \
-        \( -path "$SRCROOT" -o -path "$r/dev" -o -path "$r/proc" \
-           -o -path "$r/sys" -o -path "$r/run" -o -path "$r/tmp" \
-           -o -path "$r/sources" -o -path "$r/build" \
-           -o -path "$r/root" -o -path "$r/home" \) -type d -prune \
-        -o \( -type f -o -type l \) -print \
-        2>/dev/null | LC_ALL=C sort
+    # pruned, not filtered -- see _snap_find
+    _snap_find -prune -o \( -type f -o -type l \) -print | LC_ALL=C sort
 }
 
 # --------------------------------------------------------------------------- #
@@ -2699,8 +2698,6 @@ grant_dir_access() {
     fi
     add_to_group "$owner" "$grp"
     add_to_group "$user"  "$grp"
-    real_chgrp "$grp" "$dir" 2>/dev/null
-    real_chmod g+rwx "$dir" 2>/dev/null
 
     # Share exactly the directory that was asked for -- nothing below it.
     #
@@ -2725,10 +2722,7 @@ grant_dir_access() {
     mkdir -p "$(dirname "$GRANTED")"
     grep -qxF "$grp|$user|$owner" "$GRANTED" 2>/dev/null \
         || echo "$grp|$user|$owner" >> "$GRANTED"
-    local rel
-    rel="$(printf '%s\n' "${dir#${SNAP_ROOT%/}}" | _canon_dirs)"
-    grep -qxF "$rel|$grp" "$COLLECTOR_MAP" 2>/dev/null \
-        || echo "$rel|$grp" >> "$COLLECTOR_MAP"
+    _record_collector_dir "$dir" "$grp"
 }
 
 # Read a failed build's log, find every directory the package could not write
@@ -2753,7 +2747,14 @@ unwritable_dirs_from_log() {
     _tail="$(tail -c 524288 "$log" 2>/dev/null \
              | grep -aE "Permission denied|Operation not permitted|cannot (create|remove|touch|open)|[Cc]an'?t create|[Dd]o not have write permissions|[Cc]annot mkdir|couldn't copy|No such file or directory" \
              | grep -avE "^[[:space:]]*(File \"|Traceback|at .* line )" \
+             | sed -E 's# at /[^ ]+ line [0-9]+\.?##g' \
              | head -n 100)"
+    # PERL NAMES ITS OWN SOURCE ON THE SAME LINE (1.14.607):
+    #     mkdir /usr/lib/perl5/5.44/site_perl/File: Permission denied at
+    #     /usr/lib/perl5/5.44/core_perl/ExtUtils/Install.pm line 470.
+    # The path after "at" is the module that SAID it, not a directory that
+    # refused -- perl-file-sharedir-install's repair made core_perl/ExtUtils
+    # group-writable for nothing.  The " at <file> line <n>." goes.
     # A RELATIVE PATH NEEDS THE `cd` THAT PRECEDED IT.
     #
     # git's install pipes into tar:
@@ -3693,11 +3694,7 @@ share_new_dir_with_tree_owner() {
         "${COLLECTOR_PREFIX}_"*)
             grp="$_pgrp"
             ok "# $dir -> group $_pgrp (inherited from its parent directory)"
-            soft "could not give $dir to group $grp" -- real_chgrp "$grp" "$dir"
-            soft "$dir is group $grp but not group-writable -- the grant will not take" \
-                -- real_chmod g+rwx "$dir"
-            add_to_group "$user" "$grp" >/dev/null 2>&1 || true
-            _record_collector_dir "$dir" "$grp"
+            _give_dir_to_group "$dir" "$grp" "$user"
             return 0 ;;
     esac
 
@@ -3711,12 +3708,7 @@ share_new_dir_with_tree_owner() {
         grp="$(sanitise_group_name "$_pre")"
         ok "# $dir -> group $grp (decided before)"
         group_exists "$grp" || create_collector_group "$grp" || return 1
-        soft "could not give $dir to group $grp" -- real_chgrp "$grp" "$dir"
-        soft "$dir is group $grp but not group-writable -- the grant will not take" \
-            -- real_chmod g+rwx "$dir"
-        add_to_group "$powner" "$grp" >/dev/null 2>&1 || true
-        add_to_group "$user"   "$grp" >/dev/null 2>&1 || true
-        _record_collector_dir "$dir" "$grp"
+        _give_dir_to_group "$dir" "$grp" "$powner" "$user"
         return 0
     done
 
@@ -3748,13 +3740,21 @@ share_new_dir_with_tree_owner() {
     fi
 
     group_exists "$grp" || create_collector_group "$grp" || return 1
+    _give_dir_to_group "$dir" "$grp" "$powner" "$user"
+    ok "# $dir -> group $grp (owner $user, + $powner)"
+}
+
+# Hand <dir> to collector group <group>: the group, its write bit, the
+# accounts that install there as members, and a line in the map.  The three
+# ways share_new_dir_with_tree_owner decides a group end here (1.14.611:
+# each had its own copy).
+_give_dir_to_group() {   # <dir> <group> <member>...
+    local dir="$1" grp="$2" m; shift 2
     soft "could not give $dir to group $grp" -- real_chgrp "$grp" "$dir"
     soft "$dir is group $grp but not group-writable -- the grant will not take" \
         -- real_chmod g+rwx "$dir"
-    add_to_group "$powner" "$grp" >/dev/null 2>&1 || true
-    add_to_group "$user"   "$grp" >/dev/null 2>&1 || true
+    for m in "$@"; do add_to_group "$m" "$grp" >/dev/null 2>&1 || true; done
     _record_collector_dir "$dir" "$grp"
-    ok "# $dir -> group $grp (owner $user, + $powner)"
 }
 
 # THE ANSWER GOES INTO THE MAP (1.14.574).  A directory shared through this
@@ -5145,16 +5145,12 @@ exit 0
 EOF
     chmod 755 "$WRAPPERS/ldconfig"
 
-    cat > "$WRAPPERS/install" <<'EOF'
-#!/bin/bash
-# Drop -o/-g (ownership), refuse setuid/setgid modes, and never re-create or
-# re-mode a directory that already exists.  Packages routinely do
-#     install -m 0755 -d /usr/sbin
-# for no good reason; as a package user that fails with
-#     install: cannot change permissions of '/usr/sbin': Operation not permitted
-# The directory is already there and correctly set up, so there is nothing to do.
-real=/usr/bin/install
-
+    # ONE RECORDER, WRITTEN INTO BOTH WRAPPERS THAT REFUSE A SETID MODE
+    # (install and chmod).  Each wrapper stands alone in the package user's
+    # PATH, so the text goes into each -- from here, once (1.14.611: it was
+    # pasted into both heredocs).
+    local _sid_fn
+    _sid_fn="$(cat <<'EOF'
 # CHECK BEFORE REDIRECTING.  `printf >> file 2>/dev/null || echo ...` does
 # not work: the shell itself reports the failed redirection ("Permission
 # denied") before printf ever runs, and 2>/dev/null on printf cannot
@@ -5169,6 +5165,22 @@ real=/usr/bin/install
             echo "***  apply it as root instead:  lfs-helper setid --run" >&2
         fi
     }
+EOF
+)"
+
+    { cat <<'EOF'
+#!/bin/bash
+# Drop -o/-g (ownership), refuse setuid/setgid modes, and never re-create or
+# re-mode a directory that already exists.  Packages routinely do
+#     install -m 0755 -d /usr/sbin
+# for no good reason; as a package user that fails with
+#     install: cannot change permissions of '/usr/sbin': Operation not permitted
+# The directory is already there and correctly set up, so there is nothing to do.
+real=/usr/bin/install
+
+EOF
+      printf '%s\n' "$_sid_fn"
+      cat <<'EOF'
 args=(); skipped=""; _setid_mode=""
 
 # BUNDLED SHORT OPTIONS FIRST, or none of the rules below see what they are
@@ -5346,6 +5358,7 @@ else
 fi
 exit 0
 EOF
+    } > "$WRAPPERS/install"
 
     # A SERVICE ACCOUNT IS ROOT'S JOB.
     #
@@ -5391,25 +5404,14 @@ fi
 exec "$real" "$@"
 EOF
 
-    cat > "$WRAPPERS/chmod" <<'EOF'
+    { cat <<'EOF'
 #!/bin/bash
 # Allow everything except setuid/setgid, which a package user must not set.
 real=/usr/bin/chmod
 
-# CHECK BEFORE REDIRECTING.  `printf >> file 2>/dev/null || echo ...` does
-# not work: the shell itself reports the failed redirection ("Permission
-# denied") before printf ever runs, and 2>/dev/null on printf cannot
-# suppress it -- which is how the recorder's own message came to fail an
-# install that had finished.
-    _sid_record() {   # _sid_record <line>
-        local f="$HOME/.pkgusr-setid.requests"
-        if [ -w "$f" ] || { [ ! -e "$f" ] && [ -w "$HOME" ]; }; then
-            printf '%s\n' "$1" >> "$f"
-        else
-            echo "*** (could not record: $1)" >&2
-            echo "***  apply it as root instead:  lfs-helper setid --run" >&2
-        fi
-    }
+EOF
+      printf '%s\n' "$_sid_fn"
+      cat <<'EOF'
 me="$(id -un)"
 for a in "$@"; do
     case "$a" in
@@ -5453,6 +5455,7 @@ done
 [ "$targets" -eq 0 ] && exit 0
 exec "$real" "${args[@]}"
 EOF
+    } > "$WRAPPERS/chmod"
 
     # tar, for the same reason as cp.
     #
@@ -5600,30 +5603,26 @@ ensure_install_dirs_writable() {
 diagnose_paths_from_log() {
     local log="$1" user="$2" p shown=0
     [ -f "$log" ] || return 0
-    local paths
-    # tail only, and cap the results: see unwritable_dirs_from_log for why
+    # only the paths named on an error line
+    #
     # A PERL MAN PAGE HAS COLONS IN ITS NAME.
     #
     # /usr/share/man/man3/XML::Parser.3 was reported as
     #     /usr/share/man/man3/XML   missing; parent ... is drwxrwxr-t
-    # -- the class below had no ":" in it, so the name was cut at the first
-    # one, and the report named a file that has never existed while the one
-    # that could not be replaced went unmentioned.  A trailing colon (the
-    # message's own "path: Permission denied") is stripped afterwards.
-    paths="$(tail -c 524288 "$log" 2>/dev/null | grep -aoE "/[A-Za-z0-9._/+:-]{6,}" \
-             | sed 's/:*$//' \
-             | grep -vE "^/(proc|sys|dev|tmp)/" | sort -u \
-             | while IFS= read -r p; do
-                   case "$p" in
-                       */lib/perl5/*|*/usr/*) echo "$p" ;;
-                   esac
-               done)"
-    # only the ones named on an error line
+    # -- the class had no ":" in it, so the name was cut at the first one,
+    # and the report named a file that has never existed while the one that
+    # could not be replaced went unmentioned.  The message's own colon
+    # ("path: Permission denied") and a compiler's ":12:5" go afterwards.
+    # (1.14.610: the colon-aware match sat on a second list nothing read;
+    # this one, the one reported, still cut the name.)
     local errpaths
     # Require at least two slashes: a bare "/GDBM_File.pm" is the tail of a
     # RELATIVE path in the message (lib/GDBM_File.pm), not a real target.
-    errpaths="$(grep -iE "couldn't|cannot|no such file|permission denied|failed" "$log" 2>/dev/null \
-                | grep -oE "/[A-Za-z0-9._/+-]{6,}" \
+    # The tail only, like every other log scan here.
+    errpaths="$(tail -c 524288 "$log" 2>/dev/null \
+                | grep -iE "couldn't|cannot|no such file|permission denied|failed" \
+                | grep -oE "/[A-Za-z0-9._/+:-]{6,}" \
+                | sed -E 's/:+$//; s/(:[0-9]+)+$//' \
                 | sort -u \
                 | while IFS= read -r p; do
                       # keep real targets: either inside the tree we track, or
@@ -7053,6 +7052,260 @@ _stop_build_leftovers() {   # [<account>] <why>
     return 0
 }
 
+# A CGROUP PER BUILD (1.14.598).  "As we are able to run the build script
+# completely I think it's time to think about namespaces and cgroups".
+# Every build runs in /sys/fs/cgroup/builds/<account>:
+#   cpu.weight       low (build_cpu_weight, 20 of the usual 100): a -j24 build
+#                    takes what the desktop leaves, not the other way round
+#   memory.high/max  build_memory_high / build_memory_max, unset by default: a
+#                    runaway build is slowed or killed alone, not the desktop
+#   cgroup.kill      what the build left running (a test suite's dbus-daemon,
+#                    an interrupted make) goes with it, whatever its terminal
+#   memory.peak,     what it used, said after it and kept in its log
+#   cpu.stat
+#   cgroup.freeze    lfs-helper builds --pause / --resume
+# Settings: /etc/pkgusr/packagemanager.conf (build_cpu_weight=,
+# build_memory_high=, build_memory_max=; sizes as the kernel reads them: 40G).
+# No cgroup v2 (a tree without /sys/fs/cgroup, an old kernel): builds run as
+# before.  A build inside a tree gets its own name (-in-<root>): the host's
+# p_gcc and the tree's are two builds.
+#
+# PAM CAN MOVE IT OUT.  su opens a PAM session; where pam_elogind is in
+# that stack, elogind gives the new session a cgroup of its own and moves su
+# there.  So the build is not only started inside its cgroup: what runs
+# under its su is kept there (_cg_follow), until it ends.
+CG_ROOT="${LFS_CGROUP_ROOT:-/sys/fs/cgroup}"
+
+_cg_ok() {
+    [ -r "$CG_ROOT/cgroup.controllers" ] && [ -w "$CG_ROOT/cgroup.subtree_control" ]
+}
+_cg_conf() {   # <key> <default>
+    local f="${LFS_PM_CONF:-/etc/pkgusr/packagemanager.conf}" v=""
+    [ -r "$f" ] && v="$(sed -n "s/^$1=[[:space:]]*//p" "$f" | tail -n1)"
+    printf '%s' "${v:-$2}"
+}
+_cg_enable() {   # <dir> -- the controllers its children may use, one by one
+    local d="$1" c
+    for c in cpu memory pids; do
+        grep -qw "$c" "$d/cgroup.controllers" 2>/dev/null || continue
+        grep -qw "$c" "$d/cgroup.subtree_control" 2>/dev/null && continue
+        echo "+$c" 2>/dev/null > "$d/cgroup.subtree_control" || true
+    done
+}
+_cg_rootname() {   # empty on the machine itself; -in-<dev.ino> inside a tree
+    local me init
+    me="$(stat -c %d:%i / 2>/dev/null)" || return 0
+    # where /proc/1/root cannot be read, `lfs build-system chroot enter`
+    # says so: it sets LFS_IN_CHROOT=1 (1.14.601)
+    init="$(stat -L -c %d:%i /proc/1/root/. 2>/dev/null)" \
+        || { [ "${LFS_IN_CHROOT:-}" = 1 ] && printf -- '-in-%s' "${me//:/.}"; return 0; }
+    [ -z "$init" ] || [ "$me" = "$init" ] || printf -- '-in-%s' "${me//:/.}"
+}
+_cg_build_new() {   # <account> -> the build's cgroup, made and set; empty: none
+    _cg_ok || return 0
+    local b="$CG_ROOT/builds" d v
+    mkdir -p "$b" 2>/dev/null || return 0
+    _cg_enable "$CG_ROOT"
+    _cg_enable "$b"
+    d="$b/$1$(_cg_rootname)"
+    # one build per account at a time: an old one is what a crash left
+    [ ! -d "$d" ] || _cg_end "$d" quiet
+    mkdir "$d" 2>/dev/null || [ -d "$d" ] || return 0
+    v="$(_cg_conf build_cpu_weight 20)"
+    [ -z "$v" ] || echo "$v" 2>/dev/null > "$d/cpu.weight" || true
+    v="$(_cg_conf build_memory_high '')"
+    [ -z "$v" ] || echo "$v" 2>/dev/null > "$d/memory.high" || true
+    v="$(_cg_conf build_memory_max '')"
+    [ -z "$v" ] || echo "$v" 2>/dev/null > "$d/memory.max" || true
+    printf '%s\n' "$d"
+}
+_cg_enter() {   # <dir> -- this (sub)shell and all it starts
+    [ -n "${1:-}" ] || return 0
+    echo "$BASHPID" 2>/dev/null > "$1/cgroup.procs" || true
+}
+_cg_tree() {   # <pid> -> it and every process below it
+    ps -e -o pid=,ppid= 2>/dev/null | awk -v t="$1" '
+        { kid[$2] = kid[$2] " " $1 }
+        END {
+            q = t
+            while (q != "") {
+                n = split(q, a, " "); q = ""
+                for (i = 1; i <= n; i++) {
+                    if (a[i] == "" || seen[a[i]]) continue
+                    seen[a[i]] = 1; print a[i]
+                    if (a[i] in kid) q = q kid[a[i]]
+                }
+            }
+        }'
+}
+_cg_follow() {   # <dir> <file the build's top pid is written to>
+    local d="$1" pf="$2" top="" n=0 p rel
+    rel="${d#"$CG_ROOT"}"
+    while [ -z "$top" ] && [ "$n" -lt 200 ]; do
+        top="$(cat "$pf" 2>/dev/null)"
+        [ -n "$top" ] || sleep 0.05
+        n=$((n + 1))
+    done
+    [ -n "$top" ] || return 0
+    n=0
+    while kill -0 "$top" 2>/dev/null; do
+        for p in $(_cg_tree "$top"); do
+            [ "$(sed -n 's/^0:://p' "/proc/$p/cgroup" 2>/dev/null)" = "$rel" ] && continue
+            echo "$p" 2>/dev/null > "$d/cgroup.procs" || true
+        done
+        n=$((n + 1))
+        if [ "$n" -lt 25 ]; then sleep 0.2; else sleep 2; fi
+    done
+}
+_cg_human_bytes() {
+    awk -v b="${1:-0}" 'BEGIN { split("B KiB MiB GiB TiB", u, " "); i = 1
+        while (b >= 1024 && i < 5) { b /= 1024; i++ }
+        printf (i == 1 ? "%d %s" : "%.1f %s"), b, u[i] }'
+}
+_cg_human_usec() {
+    awk -v u="${1:-0}" 'BEGIN { s = int(u / 1000000); h = int(s / 3600); m = int((s % 3600) / 60)
+        if (h) printf "%dh%02dm", h, m; else if (m) printf "%dm%02ds", m, s % 60; else printf "%ds", s }'
+}
+_cg_used() {   # <dir> <seconds it ran> -> "CPU 2h10m (11.3 cores on average), peak memory 6.2 GiB"
+    local d="$1" secs="${2:-0}" us pk out=""
+    us="$(awk '$1 == "usage_usec" {print $2}' "$d/cpu.stat" 2>/dev/null)"
+    pk="$(cat "$d/memory.peak" 2>/dev/null)"
+    if [ -n "$us" ]; then
+        out="CPU $(_cg_human_usec "$us")"
+        [ "${secs:-0}" -gt 0 ] && out="$out ($(awk -v u="$us" -v s="$secs" 'BEGIN { printf "%.1f", u / 1000000 / s }') cores on average)"
+    fi
+    [ -z "$pk" ] || out="${out:+$out, }peak memory $(_cg_human_bytes "$pk")"
+    printf '%s' "$out"
+}
+_cg_end() {   # <dir> [quiet] -- what is left in it stopped, the cgroup removed
+    local d="$1" q="${2:-}" n left
+    [ -d "$d" ] || return 0
+    left="$(grep -c . "$d/cgroup.procs" 2>/dev/null)"
+    if [ "${left:-0}" -gt 0 ]; then
+        [ -n "$q" ] || warn "$(basename "$d"): $left process(es) the build left running -- stopped with it"
+        echo 1 2>/dev/null > "$d/cgroup.kill" \
+            || kill -KILL $(cat "$d/cgroup.procs" 2>/dev/null) 2>/dev/null || true
+        for n in 1 2 3 4 5 6 7 8 9 10; do
+            grep -q . "$d/cgroup.procs" 2>/dev/null || break
+            sleep 0.2
+        done
+    fi
+    rmdir "$d" 2>/dev/null || true
+}
+
+# A /tmp OF ITS OWN PER BUILD (1.14.600).  "the tmp dir is trashed!!!" was
+# swept up after each build (1.14.584); now a build never writes the real
+# /tmp at all.  A package user's build runs in a mount namespace of its own
+# where /tmp, /var/tmp and /dev/shm are its own: /tmp/.pkgbuild-<account>
+# on the real /tmp (root's, 0700 -- nobody else looks in), removed when the
+# build is over, with whatever a test suite left there.  A path under /tmp
+# the run itself needs (its script's directory, its working directory) is
+# bound into it.  The network is NOT cut: cargo, go and meson fetch while
+# they build, and a test that needs the network fails without it anyway.
+# Off: build_private_tmp=no in /etc/pkgusr/packagemanager.conf (or
+# LFS_BUILD_PRIVATE_TMP=no).  Where no private mount namespace can be made
+# -- a tree whose / is no mount point -- builds run as before.
+_ns_ok() {
+    case "${LFS_BUILD_PRIVATE_TMP:-$(_cg_conf build_private_tmp yes)}" in
+        no|0|off) return 1 ;;
+    esac
+    [ "$(id -u)" = 0 ] && command -v unshare >/dev/null 2>&1 || return 1
+    unshare --mount --propagation private true 2>/dev/null
+}
+_ns_tmp_dir() {   # <account> -> its /tmp, on the real one
+    printf '%s/.pkgbuild-%s%s' "${LFS_BUILD_TMP_ROOT:-/tmp}" "$1" "$(_cg_rootname)"
+}
+# run INSIDE the new mount namespace, as root, before su: what it mounts is
+# seen by nobody outside.  A mount that fails leaves that one as it was.
+_ns_inner() {   # <its /tmp dir> [<path under /tmp it needs>...] -- <command...>
+    local bt="$1" k ok=1; shift
+    local keep=()
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do keep+=("$1"); shift; done
+    [ $# -gt 0 ] && shift
+    mkdir -p "$bt/tmp" "$bt/var-tmp" && chmod 1777 "$bt/tmp" "$bt/var-tmp" || ok=0
+    for k in "${keep[@]}"; do
+        [ "$ok" = 1 ] || break
+        mkdir -p "$bt/tmp/${k#/tmp/}" && mount --bind "$k" "$bt/tmp/${k#/tmp/}" || ok=0
+    done
+    # /var/tmp first: after /tmp is covered, $bt (on it) is out of reach
+    if [ "$ok" = 1 ] && [ -d /var/tmp ]; then
+        mount --bind "$bt/var-tmp" /var/tmp || echo "# /var/tmp stays shared (bind failed)" >&2
+    fi
+    if [ "$ok" = 1 ]; then
+        mount --rbind "$bt/tmp" /tmp || echo "# /tmp stays shared (bind failed)" >&2
+    else
+        echo "# /tmp stays shared (its own could not be made)" >&2
+    fi
+    if [ -d /dev/shm ]; then
+        mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs /dev/shm 2>/dev/null \
+            || echo "# /dev/shm stays shared" >&2
+    fi
+    exec "$@"
+}
+
+# after run_phase_as's run (its locals: _cg _cg_pf _cg_fpid _cg_t0): the
+# follower stopped, what the build used said and kept in its log, the
+# cgroup ended -- before the leftovers check, which then finds nothing
+_cg_done() {   # <account> <log>
+    [ -n "${_cg:-}" ] || return 0
+    if [ -n "${_cg_fpid:-}" ]; then
+        kill "$_cg_fpid" 2>/dev/null
+        wait "$_cg_fpid" 2>/dev/null
+    fi
+    [ -z "${_cg_pf:-}" ] || rm -f "$_cg_pf"
+    local used
+    used="$(_cg_used "$_cg" $(( $(date +%s) - ${_cg_t0:-$(date +%s)} )))"
+    if [ -n "$used" ]; then
+        say "# $1 used: $used"
+        printf '# cgroup %s: %s\n' "$(basename "$_cg")" "$used" 2>/dev/null >> "$2" || true
+    fi
+    _cg_end "$_cg"
+    _cg=""
+}
+
+# lfs-helper builds [--pause|--resume] [<account>]: the builds running now, in
+# their cgroups -- what each holds and uses; a build paused stays where it is
+# (cgroup.freeze) until it is resumed.
+cmd_builds() {
+    local act="" only="" d n c
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --pause)  act=1 ;;
+            --resume) act=0 ;;
+            -*)       die "builds: unknown option $1" ;;
+            *)        only="$1" ;;
+        esac
+        shift
+    done
+    if ! _cg_ok; then
+        say "no cgroup v2 at $CG_ROOT -- builds run without cgroups here"
+        return 0
+    fi
+    c="$(cat "$CG_ROOT/builds/cgroup.subtree_control" 2>/dev/null)"
+    say "# controllers for builds: ${c:-none yet (the first build enables them)}"
+    for want in cpu memory pids; do
+        grep -qw "$want" "$CG_ROOT/cgroup.controllers" 2>/dev/null \
+            || say "#   $want: not in this kernel (CONFIG_$(case $want in cpu) echo CGROUP_SCHED ;; memory) echo MEMCG ;; pids) echo CGROUP_PIDS ;; esac))"
+    done
+    n=0
+    for d in "$CG_ROOT"/builds/*/; do
+        [ -d "$d" ] || continue
+        d="${d%/}"
+        [ -z "$only" ] || [ "$(basename "$d")" = "$only" ] || [ "$(basename "$d")" = "$only$(_cg_rootname)" ] || continue
+        n=$((n + 1))
+        if [ -n "$act" ]; then
+            echo "$act" 2>/dev/null > "$d/cgroup.freeze" || { warn "$(basename "$d"): cannot freeze (cgroup.freeze)"; continue; }
+        fi
+        printf '  %-32s %3s proc  %10s now  %s%s\n' "$(basename "$d")" \
+            "$(grep -c . "$d/cgroup.procs" 2>/dev/null || echo 0)" \
+            "$(_cg_human_bytes "$(cat "$d/memory.current" 2>/dev/null || echo 0)")" \
+            "$(_cg_used "$d" 0)" \
+            "$(grep -q '^frozen 1' "$d/cgroup.events" 2>/dev/null && echo '   PAUSED' || { [ "$act" = 1 ] && echo '   pausing'; } || true)"
+    done
+    [ "$n" -gt 0 ] || say "  no build running${only:+ for $only}"
+    return 0
+}
+
 # WHAT A BUILD LEAVES IN /tmp GOES WITH IT (1.14.584).  "the tmp dir is
 # trashed!!!": 300 entries -- /tmp/xdg-p_<name> for every package user
 # (a login shell's profile makes one), and what test suites left behind.
@@ -7170,8 +7423,20 @@ run_phase_as() {
     if [ "$as_root" != 1 ] && have_su && user_exists "$owner"; then
         lease_files "$owner" "$script" "$phase" && _leased=1
     fi
+    # its cgroup (1.14.598): made here, entered by the run, kept by _cg_follow
+    local _cg _cg_pf="" _cg_fpid="" _cg_t0
+    _cg="$(_cg_build_new "$owner")"
+    _cg_t0="$(date +%s)"
+    if [ -n "$_cg" ]; then
+        _cg_pf="$(mktemp 2>/dev/null)" || _cg_pf=""
+        if [ -n "$_cg_pf" ]; then
+            _cg_follow "$_cg" "$_cg_pf" &
+            _cg_fpid=$!
+        fi
+    fi
     if [ "$as_root" = 1 ] || ! have_su || ! user_exists "$owner"; then
-        ( [ -n "$cwd" ] && cd "$cwd"; eval "env $envpass bash '$script' '$phase'" ) \
+        ( _cg_enter "$_cg"; [ -z "$_cg_pf" ] || echo "$BASHPID" > "$_cg_pf"
+          [ -n "$cwd" ] && cd "$cwd"; eval "env $envpass bash '$script' '$phase'" ) \
             2>&1 | tee "$log"
         rc=${PIPESTATUS[0]}
     else
@@ -7179,12 +7444,30 @@ run_phase_as() {
         # Ctrl+C: su ends, this shell waits for it, the trap notes it --
         # then the build's own processes are stopped and the signal goes on
         local _rpa_sig=""
+        # its own /tmp (1.14.600): unshare runs _ns_inner, which execs su --
+        # one process all along, so the cgroup's follower keeps its pid
+        local _bt="" _ns=() _k _keep=()
+        if _ns_ok; then
+            _bt="$(_ns_tmp_dir "$owner")"
+            rm -rf "$_bt" && mkdir -p "$_bt" && chmod 0700 "$_bt" || _bt=""
+        fi
+        if [ -n "$_bt" ]; then
+            for _k in "$(dirname "$script")" "$cwd"; do
+                case "$_k" in /tmp/?*) _keep+=("$_k") ;; esac
+            done
+            _ns=(unshare --mount --propagation private -- bash -c \
+                 "$(declare -f _ns_inner); _ns_inner \"\$@\"" _ns_inner "$_bt" "${_keep[@]}" --)
+        fi
         trap '_rpa_sig=INT' INT; trap '_rpa_sig=TERM' TERM; trap '_rpa_sig=HUP' HUP
-        su - "$owner" -c "env $envpass bash '$script' '$phase'" 2>&1 | tee "$log"
+        ( _cg_enter "$_cg"; [ -z "$_cg_pf" ] || echo "$BASHPID" > "$_cg_pf"
+          exec "${_ns[@]}" su - "$owner" -c "env $envpass bash '$script' '$phase'" ) 2>&1 | tee "$log"
         rc=${PIPESTATUS[0]}
         trap - INT TERM HUP
         # what the build left running: an interrupted one's make, a test
         # suite's gpg-agent or dbus-daemon
+        _cg_done "$owner" "$log"
+        # its /tmp goes with it -- whatever a test suite left in it
+        [ -z "$_bt" ] || rm -rf "$_bt"
         if [ -n "$_rpa_sig" ]; then
             _stop_build_leftovers "$owner" "after the run was interrupted"
         else
@@ -7193,6 +7476,7 @@ run_phase_as() {
         _sweep_build_tmp "$owner"
         [ -z "$_rpa_sig" ] || kill -s "$_rpa_sig" $$
     fi
+    _cg_done "$owner" "$log"            # the root run's (the su run's ended above)
     # A SINGLE-PHASE RUN KNOWS WHICH PHASE FAILED: ITS OWN.
     #
     # LAST_FAILED_PHASE was only set in the all|update branch below, and it
@@ -7596,7 +7880,7 @@ cmd_init_accounts() {
 
     say ""
     hint "  '$main' can be given access to application users with:"
-    hint "      packagemanager user create <app> --shared --launcher"
+    hint "      usermanager create <app> --shared --launcher"
     say ""
     mark_done init-accounts
 }
@@ -7693,15 +7977,21 @@ _has_password() {   # <user>
 }
 
 _package_already_owns_files() {
-    local owner="$1" d
+    local owner="$1" d h
     _pkg_owned_n=0
     [ -n "$owner" ] || return 1
     user_exists "$owner" || return 1
+    # NOT ITS HOME (1.14.607): /usr/src/pkgusr/<account> is under /usr and
+    # holds the unpacked source -- perl-file-sharedir-install, three files
+    # installed, "already owns 74".  Counted there, a build that installed
+    # nothing at all passed as "a re-run over its own work".
+    h="${SNAP_ROOT%/}$(getent passwd "$owner" 2>/dev/null | cut -d: -f6)"
+    [ "$h" != "${SNAP_ROOT%/}" ] || h="/nonexistent"
     while IFS= read -r d; do
         d="${SNAP_ROOT%/}$d"
         [ -d "$d" ] || continue
-        _pkg_owned_n=$(( _pkg_owned_n + $(find "$d" -xdev -user "$owner" \
-                          \( -type f -o -type l \) 2>/dev/null | head -200 | wc -l) ))
+        _pkg_owned_n=$(( _pkg_owned_n + $(find "$d" -xdev -path "$h" -prune -o -user "$owner" \
+                          \( -type f -o -type l \) -print 2>/dev/null | head -200 | wc -l) ))
         [ "$_pkg_owned_n" -gt 0 ] && return 0
     done < <(install_dirs_list)
     return 1
@@ -8054,7 +8344,7 @@ cmd_build() {
     [ "$as_root" = 1 ] || pregrant_python_sitedirs "$owner" "$s"
     # Stage the install where the package supports it, so a cancel cannot
     # leave the live system half-updated.
-    local _stage="" 
+    local _stage=""
     if [ "${_force_stage:-auto}" != no ] \
        && { [ "${_force_stage:-auto}" = yes ] \
             || _phase_can_stage "$staged" "$phase" "$name"; }; then
@@ -10469,7 +10759,7 @@ cmd_check_toolchain() {
 
 # Has the copied-in export already been applied?
 _groups_already_imported() {
-    local f="$STATE_GROUPS/collector-groups.import" first
+    local f="$STATE_GROUPS/collector-groups.import"
     [ -f "$f" ] || return 0
     [ -f "$COLLECTOR_MAP" ] || return 1
     # every dir decision in the file must be in the map
@@ -11854,11 +12144,6 @@ _adopt_pkgusr_tools() {
 # engine's private runner/retry/wrapper/recorder block -- the one loop does
 # all of that, for every caller.
 
-# The desktop user that u_ application accounts serve.  Was hardcoded in the
-# engine; now read from config, same default so an existing system behaves
-# identically.
-_pm_home_user() { echo "${LFS_HOME_USER:-n76310}"; }
-
 # Stage an already-downloaded tarball into the account's home, so an install
 # never dials out for a file that is sitting in /sources.
 _pm_stage_source() {
@@ -11892,134 +12177,6 @@ _pm_add_account() {
     cmd_sort_users --run >/dev/null 2>&1 || true
 }
 
-_pm_user_in_group() {
-    grep "^$2:" "$ETC/group" 2>/dev/null | sed "s/.*://g;s/,/\n/g" | grep -qw "^$1$"
-}
-
-_pm_add_collector_group() {
-    local group_name="$1"
-    if ! echo "$group_name" | grep -qw "audio"; then
-        if ! echo "$group_name" | grep -q "^u_"; then
-            echo "$group_name" | grep -q "^nimgnu_" ||
-                group_name="nimgnu_$1"
-        fi
-    fi
-    say ""
-    say "Create collector group $group_name"
-    if grep -q "^$group_name:" "$ETC/group" && grep -q "^$group_name:" "$ETC/passwd"; then
-        ok "group and user exist"
-        return 0
-    fi
-    if ! assume_yes; then
-        printf 'create collector account %s? [y/N]: ' "$group_name"
-        local check; read -e -r check
-        [ "$check" = "y" ] || die "declined creating collector group $group_name"
-    fi
-    _pm_add_account "$group_name"
-}
-
-_pm_join_group() {
-    local user="$1" group_name="$2"
-    if ! echo "$group_name" | grep -qw "audio"; then
-        if ! echo "$group_name" | grep -q "^u_"; then
-            echo "$group_name" | grep -q "^nimgnu_" ||
-                group_name="nimgnu_$2"
-        fi
-    fi
-    _pm_user_in_group "$user" "$group_name" && {
-        ok "$user is already in $group_name"; return 0; }
-    usermod -a -G "$group_name" "$user" \
-        || warn "could not add $user to $group_name"
-    _pm_user_in_group "$user" "$group_name" \
-        && ok "$user is now in $group_name"
-}
-
-# install_groups=( ... ) in the script: offer collector-group membership.
-_pm_check_groups() {
-    local script="$1" user="$2" group check
-    grep -q "^install_groups=(.*)" "$script" || return 0
-    [ "${_pm_sourced:-0}" = 1 ] \
-        || eval "$(grep --color=never "^install_groups=(.*)" "$script")"
-    warn "This user may need to be added to collector groups:"
-    for group in "${install_groups[@]}"; do
-        [ "$group" = "python-dependencies" ] && group="nimgnu_python-modules"
-        # resolve to the collector-prefixed group if that is the one that exists
-        if ! grep -q -E "^$group:" "$ETC/group" \
-           && grep -q -E "^nimgnu_$group:" "$ETC/group"; then
-            group="nimgnu_$group"
-        fi
-        if _pm_user_in_group "$user" "$group"; then
-            ok "$user is already in $group"
-            continue
-        fi
-        grep -q -E "^$group:" "$ETC/group" || _pm_add_collector_group "$group"
-        if assume_yes; then
-            warn " usermod -a -G $group $user  (--yes)"
-            _pm_join_group "$user" "$group"
-        else
-            warn "By adding to a group the user gets access to all files of the group"
-            say " usermod -a -G $group $user"
-            printf '[y/N]: '
-            read -e -r check
-            [ "$check" = "y" ] && _pm_join_group "$user" "$group"
-        fi
-    done
-    return 0
-}
-
-_pm_groups_of_dir() {
-    local dir="$1" d
-    for d in "$dir"/*; do
-        [ -e "$d" ] && stat -c %G "$d"
-    done | sort -u
-}
-
-# nimgnu_ collector accounts: take over the named directories.
-_pm_install_collector_dirs() {
-    local user="$1" g f old_group check param dir
-    say ""
-    say "Install directories for collector group $user"
-    for dir in "${nimgnu_groups_dir[@]}"; do
-        old_group="$(stat -c %G "$dir" 2>/dev/null)"
-        say "Found groups in $dir:"
-        _pm_groups_of_dir "$dir"
-        for g in $(_pm_groups_of_dir "$dir"); do
-            if [ "$g" = "$old_group" ]; then
-                say "nothing to change"
-            else
-                _pm_join_group "$g" "$old_group" >/dev/null 2>&1 || true
-            fi
-        done
-        for f in "$dir"/*; do
-            [ -e "$f" ] || continue
-            # give the group the user's own rights on each entry
-            chmod "g=$(stat -c %A "$f" | cut -c2-4)" "$f"
-        done
-        su -c "mkdir -p '$dir'" "$user" 2>/dev/null || mkdir -p "$dir"
-        if [ -d "$dir" ]; then
-            param=""
-            if [ "${nimgnu_groups_dir_recrusive:-}" = "true" ]; then
-                if assume_yes; then
-                    param="-R"
-                else
-                    say "change permission recursive for $user on: $dir"
-                    printf '[y/N]: '
-                    read -e -r check
-                    [ "$check" = "y" ] && param="-R"
-                fi
-            fi
-            { chgrp $param "$user" "$dir" && chmod $param 775 "$dir"; } \
-                || warn "could not hand $dir to group $user"
-        else
-            warn "$dir: is not a valid directory"
-        fi
-        if [ -n "$old_group" ] && [ "$user" != install ] && [ "$user" != root ] \
-           && [ "$old_group" != root ] && [ "$user" != "$old_group" ]; then
-            _pm_join_group "$user" "$old_group"
-        fi
-    done
-}
-
 # THE MAIN USER'S DIRECTORIES ARE THE MAIN USER'S (1.14.556).  `mkdir -p`
 # as root made ~/.local and ~/.local/share root's on the machine: no program
 # of the user's could make its own ~/.local/share/<dir> any more.  Each
@@ -12044,82 +12201,6 @@ _pm_user_dirs() {   # _pm_user_dirs <user> <home> <dir below the home>...
             fi
         done
     done
-}
-
-# u_ application accounts: pam su rule, shared dir, launcher + .desktop entry.
-_pm_install_app_user() {
-    local user="$1" script="$2" home="$3"
-    local home_user home_user_dir t linenumber s_dir_nam app
-    home_user="$(_pm_home_user)"
-    home_user_dir="/home/$home_user"
-    say ""
-    say "Install application user $user (for $home_user)"
-    if [ -f "$ETC/pam.d/su_u_user" ]; then
-        linenumber="$(wc -l < "$ETC/pam.d/su_u_user")"
-        if sed "${linenumber}q;d" "$ETC/pam.d/su_u_user" | grep -q "success=1 default=ignore"; then
-            t="success=ignore default=1"
-        else
-            t="success=1 default=ignore"
-        fi
-        grep -q "$user).*USER.*\<$user\>.*\<$home_user\>" "$ETC/pam.d/su_u_user" ||
-            sed -i "$((1+$(grep -n 'case "$PAM_USER" in' "$ETC/pam.d/su_u_user" | sed "s/\:.*$//g")))i\ \ $user) USERS=\"$user $home_user\"; ;;" "$ETC/pam.d/su_u_user"
-        say "modified pam.d/su_u_user"
-    else
-        warn "$ETC/pam.d/su_u_user does not exist -- su rules not installed"
-    fi
-    chmod -R 0750 "$home"
-
-    if grep -q "^install_groups=(" "$script"; then
-        eval "$(grep "^install_groups=(" "$script")"
-        _pm_check_groups "$script" "$user"
-        if echo "${install_groups[@]}" | grep -wq u_xdg_runtime; then
-            rm -f "$home/.bash_profile"
-            ln -s /etc/pkgusr/skel-u_xdg/.bash_profile "$home/.bash_profile"
-            chmod 755 "$home/.bash_profile" 2>/dev/null
-            chown "$user:" "$home/.bash_profile"
-        fi
-    fi
-    if grep -q "^shared=true" "$script"; then
-        s_dir_nam="$(echo "$user" | sed "s/^u_//g")"
-        mkdir -p "$home/${s_dir_nam^}_shared"
-        chmod g+sw "$home/${s_dir_nam^}_shared"
-        chmod 770 "$home/${s_dir_nam^}_shared"
-        chown -R "$user:" "$home/${s_dir_nam^}_shared"
-        ln -sf "$home/${s_dir_nam^}_shared" "$home_user_dir/Shared" 2>/dev/null
-        chown -R "$home_user:" "$home_user_dir/Shared/${s_dir_nam^}_shared" 2>/dev/null
-    fi
-    if grep -q "^app=" "$script"; then
-        eval "$(grep "^app=" "$script")"
-        if command -v "$app" >/dev/null 2>&1; then
-            if [ ! -f "$home_user_dir/bin/$app" ] \
-               && ! _pm_user_dirs "$home_user" "$home_user_dir" "$home_user_dir/bin" "$home_user_dir/.local/share/applications" 2>/dev/null; then
-                warn "$home_user_dir/bin points at $(readlink "$home_user_dir/bin"), which is not there (not mounted?) -- no launcher for $app yet"
-            elif [ ! -f "$home_user_dir/bin/$app" ]; then
-                cat > "$home_user_dir/bin/$app" << PMEOF
-#!/bin/bash
-
-su - u_$app -c "$app \$(echo "\${@}" | sed "s/\"/\\\\\"/g")"
-PMEOF
-                cat > "$home_user_dir/.local/share/applications/$app.desktop" << PMEOF
-[Desktop Entry]
-Name=${app^}
-Exec=script -c "$home_user_dir/bin/$app" /dev/null
-Terminal=false
-Type=Application
-Icon=${app}
-StartupWMClass=${app^}
-PMEOF
-                chown "${home_user}:" "$home_user_dir/bin/$app"
-                chmod +x "$home_user_dir/bin/$app"
-                chown "${home_user}:" "$home_user_dir/.local/share/applications/$app.desktop"
-                ok "created $home_user_dir/bin/$app and its .desktop entry"
-            fi
-        else
-            warn "$app not found -- launcher not created"
-        fi
-    fi
-    usermod -a -G "$user" "$home_user" 2>/dev/null \
-        || warn "could not add $home_user to group $user"
 }
 
 cmd_pm_install() {
@@ -12187,9 +12268,8 @@ cmd_pm_install() {
         say "# $user_name is an existing package with files recorded -- not asking"
     fi
 
-    # Phased scripts carry their metadata (install_groups, nimgnu_groups_dir,
-    # app=, shared=) as top-level assignments; sourcing is how the engine read
-    # them, so it is how this reads them.
+    # Phased scripts carry their metadata as top-level assignments; sourcing
+    # is how the engine read them, so it is how this reads them.
     local _pm_sourced=0
     if grep -q "^install_pkg() {" "$install_script"; then
         _pm_sourced=1
@@ -12222,8 +12302,6 @@ cmd_pm_install() {
     _now_home="$(_recorded_home_for "$user_name")"
     [ -n "$_now_home" ] && home="$_now_home"
     mkdir -p "$home/log"
-
-    _pm_check_groups "$install_script" "$user_name"
 
     # The canonical, editable script (edit THIS to keep changes across
     # re-installs), the runtime copy the loop executes, a read-only record of
@@ -12299,12 +12377,6 @@ cmd_pm_install() {
     chown "$user_name:" "$home"/install_* 2>/dev/null
     chown -R "$user_name:" "$home/log/" 2>/dev/null
 
-    # The special installers, keyed on what the account IS.
-    case "$user_name" in
-        nimgnu_*) _pm_install_collector_dirs "$user_name" ;;
-        u_*)      _pm_install_app_user "$user_name" "$install_script" "$home" ;;
-    esac
-
     # THE ONE LOOP.  Phased scripts go through cmd_build -- same wrappers,
     # same grant-and-retry, same records, same failure box as every other
     # install on this system.  A rare old-style script (no dispatcher) still
@@ -12343,7 +12415,8 @@ cmd_pm_install() {
     # symlinks belong to the package that installs the library, and its own
     # `make install` creates them.
     soft "could not refresh the library cache (ldconfig -X)" -- ldconfig -X
-    warn "Installed. Refreshing mandb in the background..."
+    # news, not a warning (1.14.602: it came out as "WARN Installed.")
+    ok "Installed (the man page index refreshes in the background)."
     setsid mandb >/dev/null 2>&1 </dev/null & disown 2>/dev/null || true
     return 0
 }
@@ -13862,7 +13935,7 @@ cmd_setup_system() {
     _ss_head 6
     if _ss_kernel_done; then ok "  done"
     else
-        lfs-kernel --run || { _ss_stop 6 "see lfs-kernel's message (ESP mounted in here? kernel.conf?)"; return 1; }
+        lfs-kernel --run || { _ss_stop 6 "lfs-kernel's message above says why"; return 1; }
         mkdir -p "$STATE_PROGRESS" && uname -r > /dev/null && date -Iseconds > "$(_ss_kernel_mark)"
     fi
 
@@ -14519,12 +14592,11 @@ lfs-helper pm-install <account> <script>
 
 What /usr/bin/packagemanager_install used to be (item 6, step 7): resolve the
 account name, confirm, create the account if needed (with the home repair),
-stage the tarball from /sources, offer collector-group membership, keep the
-install_last/diff records, run the nimgnu_/u_ special installers -- then hand
-the script to the ONE build loop (cmd_build --script).
+stage the tarball from /sources, keep the install_last/diff records -- then
+hand the script to the ONE build loop (cmd_build --script).  Application
+accounts are usermanager's (1.14.610: the old u_/nimgnu_ installers went).
 
-Driven by packagemanager; honours PM_YES, PM_MODE, PM_NO_AUTO_FIX and
-LFS_HOME_USER (the desktop user u_ application accounts serve).
+Driven by packagemanager; honours PM_YES, PM_MODE and PM_NO_AUTO_FIX.
 EOF
         ;;
       fix-home)
@@ -14680,6 +14752,8 @@ Follow the build:
     lfs-helper health                 is the set-up system in a happy state?
     lfs-helper renumber-user [--run]  the main user to uid 1000 (main_uid=)
     lfs-helper clean-tmp [--run]      what builds left in /tmp and /var/tmp
+    lfs-helper builds [--pause|--resume] [<account>]
+                                      the builds running now (their cgroups)
     lfs-helper list                   every step and its state
                                       ('next --all' does the same)
     lfs-helper check-toolchain        can this compiler build anything?
@@ -14804,6 +14878,7 @@ case "${1:-}" in
     health)        shift; cmd_health "$@" ;;
     renumber-user) shift; cmd_renumber_user "$@" ;;
     clean-tmp)     shift; cmd_clean_tmp "$@" ;;
+    builds)        shift; cmd_builds "$@" ;;
     import-groups) shift; cmd_import_groups "$@" ;;
     prune-locales) shift; cmd_prune_locales "$@" ;;
     strip)         shift; cmd_strip "$@" ;;

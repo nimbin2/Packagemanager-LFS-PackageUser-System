@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.572)
+# AI-modified: Claude Opus 5.5 (1.14.603)
 # lid.sh -- closing the lid suspends the laptop; `lid off` keeps it awake.
 #
 # WHAT THE BOOK LEFT.  The acpid page's lid example runs
@@ -13,7 +13,7 @@
 #   /etc/acpi/lid.sh       on "close": suspend, unless /run/lid/keep-awake
 #                          exists; writes "mem" to /sys/power/state itself
 #                          (s2idle or S3, whatever /sys/power/mem_sleep says)
-# The switch is the `lid` command (mytools).  /run is empty after a boot, so
+# The switch is the `lid` command (systemtools).  /run is empty after a boot, so
 # every boot starts with suspend-on-close; power-perms makes /run/lid
 # writable for the power group, so `lid off` needs no root.
 set -u

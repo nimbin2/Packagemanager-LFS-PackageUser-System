@@ -1,4 +1,5 @@
 # Bash completion for the LFS package-user toolchain.
+# AI-modified: Claude Opus 5.5 (1.14.609)
 #
 #   install:  cp lfs-completion.bash /usr/share/bash-completion/completions/lfs
 #             ln -sf lfs /usr/share/bash-completion/completions/blfs
@@ -110,7 +111,7 @@ _lfs_complete() {
 
     # second word: either a nested subcommand, or an argument
     case "$cmd" in
-        build-system|user|nimgnu|pip|script|snapshot)
+        build-system|nimgnu|pip|script|snapshot)
             if [ "$COMP_CWORD" = 2 ]; then
                 COMPREPLY=($(compgen -W \
                     "$(_lfs_tool_subcommands "$tool" "$cmd")" -- "$cur"))
@@ -137,4 +138,5 @@ _lfs_complete() {
 complete -F _lfs_complete lfs
 complete -F _lfs_complete blfs
 complete -F _lfs_complete packagemanager
+complete -F _lfs_complete usermanager
 complete -F _lfs_complete lfs-helper

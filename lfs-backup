@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.590)
+# AI-modified: Claude Opus 5.5 (1.14.611)
 # lfs-backup -- back up the configuration files you changed, and put them on
 # another system without overwriting anything there.
 #
@@ -110,7 +110,7 @@
 # accounts' logins): created 0600, root.
 set -u
 
-VERSION="1.3.22"
+VERSION="1.3.25"
 PROG="lfs-backup"
 CONF="${LFS_BACKUP_CONF:-/etc/pkgusr/backup.conf}"
 # ROOT: the tree to read from (create) and write to (restore).  / on a
@@ -143,6 +143,31 @@ SECRET_RE='^/etc/(shadow|gshadow)$|^/etc/sysconfig/wpa_supplicant/|^/etc/sysconf
 ALWAYS_NEW='^/etc/(passwd|group|shadow|gshadow)$'
 
 say()  { printf '%s\n' "$*"; }
+# ONE TABLE LAYOUT (1.14.608), as packagemanager's stack show: columns as
+# wide as their content, the UPPERCASE header dim on a terminal, two spaces
+# between, the last column not padded.  `list` and `create` collect their
+# rows (SECTION, PATH, NOTE) in ROWS and print them at the end.
+ROWS=()
+row() { ROWS+=("$1"$'\t'"$2"$'\t'"${3:-}"); }
+rows_print() {
+    local d="" z=""
+    [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && { d=$'\033[2m'; z=$'\033[0m'; }
+    [ "${#ROWS[@]}" -gt 0 ] || return 0
+    { printf 'SECTION\tPATH\tNOTE\n'; printf '%s\n' "${ROWS[@]}"; } \
+    | awk -F'\t' -v ind="  " -v d="$d" -v z="$z" '
+        { n++; nf[n] = NF
+          for (i = 1; i <= NF; i++) { c[n, i] = $i; if (length($i) > w[i]) w[i] = length($i) } }
+        END {
+            for (r = 1; r <= n; r++) {
+                s = ""
+                for (i = 1; i <= nf[r]; i++)
+                    s = s (i < nf[r] ? sprintf("%-" w[i] "s  ", c[r, i]) : c[r, i])
+                sub(/ +$/, "", s)
+                print (r == 1 ? d : "") ind s (r == 1 ? z : "")
+            }
+        }'
+    ROWS=()
+}
 note() { printf '#  %s\n' "$*"; }
 warn() { printf '!! %s\n' "$*" >&2; }
 die()  { warn "$*"; exit 1; }
@@ -383,7 +408,7 @@ resolve() {
     local dl ds db dlab dargs
     for dl in "${deferred[@]+"${deferred[@]}"}"; do
         IFS=$'\t' read -r ds db dlab dargs <<< "$dl"
-        # shellcheck disable=SC2086 -- the line's words, on purpose
+        # shellcheck disable=SC2086 # the line's words, on purpose
         resolve_links "$ds" "$db" "$dlab" $dargs
     done
 }
@@ -394,7 +419,7 @@ emit() {   # emit <scope> <home> <path-in-ROOT> <label> [<app> <unit> <kind>]
     case "$name" in "$base"/*) [ "$scope" = system ] || name="~/${name#$base/}" ;; esac
     local x
     for x in "${EXCLUDES[@]+"${EXCLUDES[@]}"}"; do
-        # shellcheck disable=SC2053 -- a pattern, on purpose
+        # shellcheck disable=SC2053 # a pattern, on purpose
         [[ "$name" == $x ]] && return
     done
     # A FILE IS TAKEN ONCE, by the first section that names it (1.3.15):
@@ -529,8 +554,7 @@ ag_add() {   # ag_add <label> <unit> <file>
 ag_print() {
     local k
     for k in ${AG_K[@]+"${AG_K[@]}"}; do
-        printf '  %-9s %-48s %d file(s), %s\n' "${k%%$'\t'*}" "$(unit_show "${k#*$'\t'}")" \
-            "${AG_N[$k]}" "$(human "${AG_S[$k]}")"
+        row "${k%%$'\t'*}" "$(unit_show "${k#*$'\t'}")" "${AG_N[$k]} file(s), $(human "${AG_S[$k]}")"
     done
 }
 
@@ -543,14 +567,13 @@ U_CUR=""; U_LAB=""; U_N=0; U_S=0; U_LINES=()
 u_flush() {
     [ -n "$U_CUR" ] || return 0
     if [ "$U_N" -gt "$DIR_LINES" ]; then
-        printf '  %-9s %-48s %d file(s), %s%s\n' "$U_LAB" "${U_CUR#=}/" "$U_N" "$(human "$U_S")" \
-            "$([ "${U_CUR#=}" != "$U_CUR" ] && printf '   (whole)')"
+        row "$U_LAB" "${U_CUR#=}/" "$U_N file(s), $(human "$U_S")$([ "${U_CUR#=}" != "$U_CUR" ] && printf ' (whole)')"
     else
-        printf '%s\n' "${U_LINES[@]}"
+        ROWS+=("${U_LINES[@]}")
     fi
     U_CUR=""; U_LAB=""; U_N=0; U_S=0; U_LINES=()
 }
-u_add() {   # u_add <label> <unit> <file> <its own line>
+u_add() {   # u_add <label> <unit> <file> <its own row: SECTION TAB PATH TAB NOTE>
     if [ "$2" != "$U_CUR" ] || [ "$1" != "$U_LAB" ]; then u_flush; U_CUR="$2"; U_LAB="$1"; fi
     U_N=$((U_N + 1))
     U_S=$((U_S + $(stat -L -c %s "$3" 2>/dev/null || echo 0)))
@@ -565,25 +588,26 @@ do_list() {
         if [ "$scope" = missing ]; then
             u_flush
             if [ "$name" = app ]; then
-                printf '  %-9s %-48s (no application account has it)\n' "$label" "$APFX* $src"
+                row "$label" "$APFX* $src" "(no application account has it)"
             else
-                printf '  %-9s %-48s (not there)\n' "$label" "$src"
+                row "$label" "$src" "(not there)"
             fi
             m=$((m + 1)); continue
         fi
         n=$((n + 1))
         [ "$scope" = app ] && { ag_add "$label" "$unit" "$src"; continue; }
         if [ "$kind" = link ]; then
-            printf -v ln '  %-9s %-48s link -> %s' "$label" "$name" "$(readlink "$src")"
+            ln="$label"$'\t'"$name"$'\t'"link -> $(readlink "$src")"
         elif [ -L "$src" ]; then
-            printf -v ln '  %-9s %-48s -> %s' "$label" "$name" "$(readlink -f "$src")"
+            ln="$label"$'\t'"$name"$'\t'"-> $(readlink -f "$src")"
         else
-            printf -v ln '  %-9s %s' "$label" "$name"
+            ln="$label"$'\t'"$name"$'\t'
         fi
-        if [ "${unit:--}" != - ]; then u_add "$label" "$unit" "$src" "$ln"; else u_flush; printf '%s\n' "$ln"; fi
+        if [ "${unit:--}" != - ]; then u_add "$label" "$unit" "$src" "$ln"; else u_flush; ROWS+=("$ln"); fi
     done < <(resolve)
     u_flush
     ag_print
+    rows_print
     say ""
     note "$n file(s) to back up, $m entr(y/ies) with nothing there  (config: $CONF)"
 }
@@ -735,7 +759,7 @@ do_create() {
         # A LINK KEPT AS A LINK (1.3.16): its target, as written; no file
         if [ "$kind" = link ]; then
             link="$(readlink "$src")"
-            u_flush; say "  $label  $name   (a link -> $link: kept as a link)"
+            u_flush; row "$label" "$name" "link -> $link (kept as a link)"
             [ "$RUN" = 1 ] && printf '%s\t%s\t%s\t%s\t%s\t@%s\t%s\n' "$scope" "$name" 777 \
                 "$(uname_of "$(stat -c %u "$src")")" "$(gname_of "$(stat -c %g "$src")")" "$link" "$label" >> "$stage/manifest"
             n=$((n + 1)); continue
@@ -747,8 +771,8 @@ do_create() {
         if [ "$scope" = app ]; then
             ag_add "$label" "$unit" "$src"
         else
-            local ln="  $label  $name$([ "$link" != - ] && printf '   (link -> %s: the file is stored)' "$link")"
-            if [ "${unit:--}" != - ]; then u_add "$label" "$unit" "$src" "$ln"; else u_flush; say "$ln"; fi
+            local ln="$label"$'\t'"$name"$'\t'"$([ "$link" != - ] && printf 'link -> %s (the file is stored)' "$link")"
+            if [ "${unit:--}" != - ]; then u_add "$label" "$unit" "$src" "$ln"; else u_flush; ROWS+=("$ln"); fi
         fi
         [ "$RUN" = 1 ] || { n=$((n + 1)); continue; }
         ar="$(arch_rel "$scope" "$name")"
@@ -761,6 +785,7 @@ do_create() {
     done < <(resolve)
     u_flush
     ag_print
+    rows_print
     # A PROGRAM STILL RUNNING writes its databases while they are copied:
     # cookies.sqlite without its -wal is a login lost.  Said, not refused.
     if [ -z "$ROOT" ] && [ "${#AG_K[@]}" -gt 0 ]; then
@@ -955,6 +980,18 @@ load_plan() {   # load_plan <file>
     [ -z "$bad" ] || die "$1: lines $bad are not  action | state | kind:section | name | target  (a plan from lfs-backup 1.2.1 or older: write a new one)"
     bad="$(printf '%s\n' "$PLAN_MAP" | awk -F'\t' '$2 != "restore" && $2 != "skip" { printf "%s ", $1 }')"
     [ -z "$bad" ] || die "$1: an action is neither restore nor skip for: $bad"
+}
+
+# The name a manifest line is restored to: its plan line's target under
+# --plan (1 when the plan skips it), the name itself without one.  restore
+# and the merge of .new files read the plan the same way (1.14.611: each
+# had its own copy).
+plan_target() {   # plan_target <scope> <name>
+    [ -n "$PLAN" ] || { printf '%s' "$2"; return 0; }
+    local line
+    line="$(printf '%s\n' "$PLAN_MAP" | awk -F'\t' -v n="$1:$2" '$1 == n { print; exit }')"
+    [ -n "$line" ] && [ "$(printf '%s' "$line" | cut -f2)" = restore ] || return 1
+    printf '%s' "$line" | cut -f3-
 }
 
 do_restore() {
@@ -1391,13 +1428,8 @@ do_merge() {
     while IFS=$'\t' read -r scope name mode owner group link label unit; do
         case "$scope" in ''|\#*|app) continue ;; esac   # app data never leaves a .new
         selected "$scope" "${label:-$scope}" || continue
-        local planned="$name"
-        if [ -n "$PLAN" ]; then
-            local line
-            line="$(printf '%s\n' "$PLAN_MAP" | awk -F'\t' -v n="$scope:$name" '$1 == n { print; exit }')"
-            [ -n "$line" ] && [ "$(printf '%s' "$line" | cut -f2)" = restore ] || continue
-            planned="$(printf '%s' "$line" | cut -f3-)"
-        fi
+        local planned
+        planned="$(plan_target "$scope" "$name")" || continue
         t="$(target_for "$scope" "$planned")"
         [ -n "$t" ] && [ -f "$t.new" ] && list+=("$t")
     done < "$tmp/manifest"
@@ -1632,13 +1664,8 @@ do_clean() {
         case "$scope" in ''|\#*|app) continue ;; esac   # app data never leaves a .new
         selected "$scope" "${label:-$scope}" || continue
         rel="${name#\~/}"
-        local planned="$name"
-        if [ -n "$PLAN" ]; then
-            local line
-            line="$(printf '%s\n' "$PLAN_MAP" | awk -F'\t' -v n="$scope:$name" '$1 == n { print; exit }')"
-            [ -n "$line" ] && [ "$(printf '%s' "$line" | cut -f2)" = restore ] || continue
-            planned="$(printf '%s' "$line" | cut -f3-)"
-        fi
+        local planned
+        planned="$(plan_target "$scope" "$name")" || continue
         target="$(target_for "$scope" "$planned")"
         [ -n "$target" ] || continue
         [ -f "$target.new" ] || { gone=$((gone + 1)); continue; }

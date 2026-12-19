@@ -1,7 +1,7 @@
 # system.stack -- the whole machine in one run: desktop, network, the base
 # (your tools, shell, PAM, the accounts), services, applications and tools.
-# stack-version: 1.14.597
-# AI-modified: Claude Opus 5.5 (1.14.576)
+# stack-version: 1.14.612
+# AI-modified: Claude Opus 5.5 (1.14.603)
 #
 #   packagemanager stack system --run --keep-going
 #
@@ -22,7 +22,7 @@ include sway
 # 2. wired and wireless networking (net-wifi.conf for the interface)
 include network
 
-# 3. the base: mytools, the shell, filesystem tools, PAM -- and what the
+# 3. the base: systemtools, the shell, filesystem tools, PAM -- and what the
 #    application accounts share.  The accounts are `app` lines in their
 #    stacks (sway.stack made the browser's and mpv's above, apps.stack makes
 #    its own below).  `cfg app-users` there adds what needs PAM, built in

@@ -9,16 +9,17 @@ SysV book (`lfs-sysvbook`: 13.1-sysv); BLFS from the **systemd** stable book
 (13.1-systemd), with the svn book -- the **System V Edition** -- for the
 pages that need SysV commands (media.stack `from-book svn`, elogind).
 
-    all six tools at 1.14.597  (lfs-backup has its own: 1.3.22)
-    lfs               de92c61
-    lfs-helper        61792d6
-    packagemanager    0768565
-    blfs              fe359fb
-    lfs-phases        3d59db0
-    lfs-kernel        488af7e   (no version line of its own)
-    lfs-backup        e494cea   (1.3.22; replaces lfs-config)
+    all seven tools at 1.14.612  (lfs-backup has its own: 1.3.25)
+    lfs               1755822
+    lfs-helper        aae1865
+    packagemanager    f66fdbb
+    usermanager       c164294   (1.14.609: the application accounts, out of packagemanager)
+    blfs              d86023a
+    lfs-phases        bc95f27
+    lfs-kernel        9feb3f0   (no version line of its own)
+    lfs-backup        bc0b7a0   (1.3.25; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             943 PASS, 0 FAIL  (make check as root, overlay copy)
+    suite             957 PASS, 0 FAIL  (make check as root, overlay copy)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -76,60 +77,108 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
 
 ---
 
-## What to do next, in order
+## What the user asked, newest first
 
-**In the repo** (unzip does not delete what a release dropped):
+What is left to do is in NEXT-TASK.md -- one list, kept there.  Below:
+each request and what answered it.
 
-    git rm packagemanager_install stacks/modules-off.sh
+116. "Ok so think if we should do anything else before the next run and do
+   so." -- 1.14.612: what changed since the last full run (1.14.607)
+   checked against what the run needs (usermanager reaches the tree:
+   TOOLS line and sync-tools; every subcommand of the four Python tools
+   parses -- 139 of them); the one gap was the network: git sources and
+   systemtools' downloads now get the retries tarballs and lfs-kernel
+   already had.
 
-**In the chroot**, after `make install && lfs run` on the host:
+115. "Now check for duplicated code over the scripts" -- 1.14.611: every
+   function and every run of lines compared, in each tool and across
+   them; each copy merged, the copies tools must carry held identical.
 
-1. The new account and the accounts from the stacks:
+114. "I'll do a new full build of the system. So before I do it please
+   cleanup all scripts, make sure they are perfectly build." -- 1.14.610:
+   pyflakes and shellcheck over every tool, every real finding fixed, and
+   a suite block that keeps it so.
 
-       packagemanager stack apps --only libreoffice --run
-       packagemanager stack base --only app-users --run
-
-2. What the last updates left (1.14.494-496):
-
-       packagemanager clean-old xxhash fcft --run      # their clean was undone
-       packagemanager stack update system --run        # gst-plugins-rs main -> 0.15.x,
-                                                       # vulkan-tools/libva-utils to releases
-       packagemanager stack sway --only fonts --run    # Nerd Fonts 3.3.0 -> newest
-
-   and `packagemanager info opencv` -- if it is not `current`, the 1.14.495
-   false failure is still recorded: `packagemanager update opencv --reinstall --run`.
-
-**On the booted new system:**
-
-3. Wi-Fi WORKS (12-03 16:13): after the manual fix the network restart
-   is clean (ifconfig.wlan0 joins with wpa_supplicant-wlan0.conf), and
-   wifiStudium joined HN1X (EAP, mt7925e, 5 GHz) and was online.  Left: a
-   WARN "dhcpcd is already running" for enp195s0f0 on a network restart.
-   Before: (12-03 13:39 boot) the `wifi` script worked; the
-   boot path still FAILs three times: no group wpa_supplicant, and
-   ifconfig.wlp194s0 + ifconfig.wlp194s0.bak-20261202-140732 are still in
-   /etc/sysconfig.  Manual fix given (groupadd, mv both to
-   .net-wifi-backup, `wifi disconnect`, network restart); 1.14.508 makes
-   net-wifi do it on the next stack run.
-   Earlier: still down after the second boot (12-02 14:10).  The net-wifi that ran
-   was an OLD one -- it left ifconfig.wlp194s0.bak-20261202-140732 next to
-   the profiles, which the boot brought up -- so no group was made.  The
-   user was given the manual fix (groupadd -r wpa_supplicant, move the
-   duplicate and the .bak out, ifup wlan0).  Confirm net-wifi.sh in the
-   chroot says 1.14.503 before relying on it.  Swap: fixed (boot shows OK).
-   Needed: ifconfig.wlan0 + wpa_supplicant-wlan0.conf (boot),
-   ifconfig.enp195s0f0, and /etc/sysconfig/wpa_supplicant/ (one file per
-   SSID, read by `wifi connect`).  wifi0 and wlp7s0f4u2 confs are unused.
-   `wifi` (1.14.504) WORKS: wifiHome joined, got 192.168.2.102 and was
-   online once the router had finished restarting.  1.14.505 shows every
-   step and asks on failure: `packagemanager stack services --only mytools
-   --run` again.  Not known: whether HN1X's ca_cert exists, and
-   nSchnellererKeks pins one bssid (50:04:b8:4e:fc:93).
-   Once, the alias's `su` said "Authentication token manipulation error"
-   (su/PAM, not wifi; the next su worked) -- watch for it again.
-4. sway: `exec xdg-runtime-share` in the sway config, or no account can open
-   a window.  Where the user's sway config lives is not known (the old
-   system's `~/.config/sway` held only backgroundImg.jpg); asked.
+113. "what do you think about splitting the packagemanager tasks and user
+   tasks in two separated scripts? so we have packagemanager and
+   usermanager (which can be just bash id guess)" -- advised Python (the
+   code moved as tested, not rewritten), `user app-lines` to `stack
+   app-lines`, no forward for `packagemanager user`; "check" -> 1.14.609.
+112. "One table layout" chosen of the two offers -> 1.14.608.
+111. "the media stack shall get installed from svn (need newest versions
+   there..)" -- the offer struck, recorded as decided.  "what about the
+   other tasks? can we do something now" -- asked: the table layout (not
+   the network opt-in) -> 1.14.608.
+110. The fourth full run (12-19, from scratch with 1.14.607): exit 0 after
+   9h 48m, health 9 of 9, 17 files from the backup.  Not booted yet.
+109. A perl module's install in the fourth run (perl-file-sharedir-install):
+   "are thoose warnings ok? ... it says 'update' but actually its the build
+   of the system" -> 1.14.607 (three defects); "update" = installed in
+   another version and replaced (LFS's own chapters, a stack's git) --
+   explained, unchanged.
+108. The third full run (12-18) stopped at step 6 after 2h 31m: the
+   linux-firmware clone was cut off ("curl 56 Recv failure: Connection
+   reset by peer", "early EOF"), and lfs-kernel said "Fix FIRMWARE_ONLY
+   above" -- nothing in the config.  -> 1.14.606.
+107. "the lfs-backup is not propperly backing up the youtube user (im not
+   logged in ...) we are missing a dir or so (same for the gemini)" --
+   the Browser's README: cookies/history/logins in
+   ~/.local/share/wkview/<profile>/, cache in ~/.cache/wkview (safe to
+   delete); [app:homes] takes the first, so no dir is missing.  Asked for
+   the dry restore (--only homes) and the archive's manifest units: IN
+   USE HERE (mv wkview wkview.old, restore again), waiting for the
+   account (--account bard=gemini), or not in the archive.  No answer yet.
+106. "if there is anything you want to do before the next run, do it
+   now." -> checked: the kernel (USER_NS is a `need` in kernel-sway.sh),
+   Signal in the sandbox (extracted, no FUSE), WebKit's own bwrap inside
+   app-sandbox (works); found the tools' first install failing under
+   pipefail -> 1.14.605.
+105. "nimgnu_old -> bash: /root/mount-nimgnu_old.sh: No such file" -- the
+   user's own alias (no tool defines it); [root:shell] carries root's
+   .bashrc/.bash_aliases, not other files in /root, so the script stayed
+   behind.  "i still have the mytools command ... bash commands to remove
+   the old stuff (no fix in packagemanager for that! as mytools will not
+   exist in future.)" -> commands given; 1.14.604 takes the mytools-only
+   migration of 1.14.603 out again.
+104. The chroot's builds had their cgroup (p_tesseract-in-36.256: 11m01s,
+   14.4 cores, peak 5.5 GiB) and left no /tmp.  "a systemscript make_beep
+   ... the defaultuser and the root user can use ... an arg for the
+   length, the pause and repetition"; "im not happy with the name mytools
+   ... nimgnu_tools or whatever" -- asked how far: "Named after each
+   system" -> 1.14.603.
+103. The second full run (12-17): `lfs run --setup-system` exit 0 after
+   8h 42m (real 522 min, user 3814 min); health 9 of 9; the merge took 13
+   files from the backup (~/.bashrc, the sway config, /etc/profile,
+   /etc/vimrc, sshd_config and the host keys), fstab merged, none left
+   as .new.  "WARN Installed. Refreshing mandb in the background... why is
+   this even a warning" -> 1.14.602.
+102. "so what about the next tasks, all done? can we clean that file?" --
+   yes in the tools.  NEXT-TASK.md rewritten as the one short list of
+   what is left on the machine; this section's old steps (12-04: the
+   chroot's stack runs, Wi-Fi, the sway exec line) were done or
+   overtaken by the fresh full run of 12-16, and are gone.
+101. The machine's make check of 1.14.600: 941 / 14 (12-16) -> 1.14.601:
+   Python's output order, syswatch on the real power files, EUID=0;
+   modules-off.sh left in the repo (git rm).
+100. "maybe before the next full run we can finish some next tasks" -- the
+   one that mattered for the run: its builds (in the chroot) had no
+   cgroup -> 1.14.601.  The rest are checks on the machine.
+99. Step 2, my call as asked: a build's own /tmp, /var/tmp and /dev/shm
+   (1.14.600).  The network stays during builds (cargo/go/meson fetch);
+   told the user why, and that it can come as an opt-in later.
+98. "Almost sounds like cgroups are not needed for shared users ... I don't
+   really want to limit their memory" -- agreed, skipped.  "Namespaces for
+   apps.  As long as the normal functionalities keep working (shared dir,
+   shared desktop and so) and it needs to stay easy clearly configurable.
+   I'll let you implement both before I do the next full run, so for
+   being true better you decide on what's next."  -> 1.14.599 (apps),
+   then build namespaces.
+97. "As we are able to run the build script completely I think it's time to
+   think about namespaces and cgroups" -- proposed: 1 a cgroup per build,
+   2 namespaces for builds (private /tmp, no net, own pids), 3 app
+   accounts (cgroup + bubblewrap).  "Ok, just if there is nothing
+   important in the next tasks ... I'm mostly interested in 3. For having
+   isolated memory I'd guess".  -> 1.14.598 (step 1).
 96. The user's dmesg after 1.14.596: `zzz test` at 1029 s came back whole
    (Wi-Fi reconnected).  A real `zzz hibernate` (ACPI S4) at 1099 s WOKE --
    they ran dmesg in it -- but "mt7925e: Message 00020015 (seq 7) timeout
@@ -493,10 +542,6 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
    <archive> --only logins --run`.  The old host may have u_bard where the
    new one has u_gemini: `--account bard=gemini`.
 
-**Offered, not started:** the media stack on the 13.1 stable book instead of
-svn; the shared table (`_print_table`) for `lfs build-system list`,
-`lfs-kernel`, `lfs-backup list` and `books`.
-
 ---
 
 ## The tools
@@ -606,6 +651,443 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.612 -- before the next full run: git sources survive a cut connection
+
+  * A GIT SOURCE HAD ONE TRY.  Tarballs get three rounds over every mirror,
+    lfs-kernel's clones four tries (1.14.606); a stack's git entry --
+    clone, fetch, submodules -- had one, and one reset connection stops a
+    stack run hours in.  lfs-phases' _pp_git_net: four tries, 15 s apart
+    and doubling (FETCH_TRIES / FETCH_RETRY_WAIT in the environment), a
+    half clone cleared between them.  A refusal (no such repository, a
+    password wanted) and a local path are not the network: one try, and
+    the clone's own explanation as before.
+  * systemtools' two downloads (sway_start, seatd-user) and its git kind
+    get the same rule (_net).
+  * CHECKED, NOTHING TO CHANGE: usermanager reaches the tree (the TOOLS
+    line make install writes, sync-tools reads); no caller of the removed
+    `packagemanager user` is left; `--help` of all 139 subcommands of
+    lfs, packagemanager, usermanager and blfs parses; set-book takes the
+    self-made 13.1-sysv book; the LFS sources (retries, mirrors, IPv4
+    fallback) and the svn book (a failed refresh reads the cached one)
+    were already safe.
+  * Suite: "a git source or download the network cut off is fetched
+    again; a refusal is not".  957 PASS.
+
+## 1.14.611 -- duplicated code, merged
+
+  * HOW IT WAS FOUND: every Python function hashed (as written, and with
+    names and constants blanked), every shell function hashed, and every
+    run of 5+ code lines compared within and across the tools.
+  * WITHIN A TOOL, ONE COPY.
+    - packagemanager: cmd_script_status carried verify's closing block,
+      dead (its states never occur there) -- gone; install and update
+      share _plan_reason, `links` one _print_link_tree, the two restamps
+      one _write_stamped, info and list one _stack_source_entries, `stack`
+      and `update --stack` one _use_stack_books; the missing-tools warning
+      reads _build_tools_used instead of a second scan.
+    - lfs: set-default and build-system set-book (twice: the set-default
+      alias was its own function) share _book_must_exist -- set-book now
+      gets the full check (did you mean, offline); the two prefixes one
+      _account_prefix; the two snapshot commands one _snapshot_cmd; the
+      two ownership loops one _build_dirs_not_owned.
+    - blfs: one _stream_to for both downloads; deps, rdeps and order find
+      a package with _anchor_or_exit -- rdeps skipped resolve_anchor, so
+      `blfs rdeps mako` failed where `deps mako` worked.
+    - usermanager: create and setup take one option list (_account_args).
+    - lfs-helper: snapshot and snapshot_dirs one _snap_find; the three
+      hand-overs in share_new_dir_with_tree_owner one _give_dir_to_group;
+      grant_dir_access ran chgrp/chmod twice (once silently) and wrote the
+      map with its own copy of _record_collector_dir; the setid recorder is
+      written into the install and chmod wrappers from one place (the
+      wrappers it writes are byte for byte the same).
+    - lfs-backup: restore and the .new merge read the plan with one
+      plan_target.  lfs-kernel: set and del rewrite kernel.conf with one
+      _conf_rewrite -- a set now also drops a later assignment of the same
+      key, which, sourced, would have won over the value just set.
+  * ACROSS TOOLS each stays one file, so a copy is kept -- word for word:
+    _build_id, _build_leftovers, _stop_build_leftovers, _print_table,
+    _fn_body and _dev_nodes_broken (lfs's had drifted in wording), the
+    table awk of lfs-kernel and lfs-backup, and usermanager's copies.
+  * LEFT ON PURPOSE: the stack scripts' one-line note()/warn() (each runs
+    alone), argparse options install and update both take, the tar and cp
+    wrappers' five-line stderr capture (separate generated scripts).
+  * Suite: block "one copy of each piece of code" -- the shared helpers
+    one text, no two functions with one body, no run of 6 shell / 7
+    Python code lines twice in a tool.  Wrappers in tests come from
+    make_wrappers (_wrapper) instead of being cut out of the source: one
+    test had been skipping itself silently since the cut stopped matching.
+
+## 1.14.610 -- every script clean before a full build
+
+  * pyflakes over the seven Python tools: clean but for the two readline
+    imports (line editing, on purpose).  shellcheck -S error over every
+    shell tool: clean.  Warnings read one by one; what is left is on
+    purpose (literal ~ in lfs-backup, case globs, locals of one name in
+    several functions).
+  * ONE STACK DIRECTORY.  Six readers of a STACK_DIR that was never
+    defined (behind a globals() guard), two of PM_STACK_DIR, seven of the
+    bare path.  `_installed_stacks_dir()` says it once; PM_STACK_DIR moves
+    it, as the stack files' own checks already assumed.  cmd_stack and
+    _setid_table use `_stack_dirs()`.
+  * THE FAILURE REPORT CUT PERL MAN PAGES AT THE FIRST COLON.  The
+    colon-aware match (XML::Parser.3) sat on a list nothing read; the one
+    reported still cut the name.  Moved over, a compiler's ":12:3" dropped,
+    the dead list gone, the log tail only.
+  * A COMMAND IN A MESSAGE.  app-users.sh said "so `su - u_<name>` will keep
+    asking" in double quotes: bash ran the backticks.  Quoted plainly now.
+  * Three `# shellcheck disable=SC… -- reason` directives disabled nothing
+    (the reason needs `#`).  Fixed in lfs-backup and sway-session.sh.
+  * RETIRED: lfs-helper's u_/nimgnu_ installers from packagemanager_install
+    (_pm_install_app_user, _pm_install_collector_dirs, _pm_check_groups and
+    four helpers; 217 lines).  They read install_groups=/nimgnu_groups_dir
+    lines nothing writes any more, hard-coded one system's prefix and
+    n76310, and duplicated what usermanager does.
+  * Dead code: a first _book_label overridden further down, unused imports
+    (usermanager, lfs, packagemanager), unused locals (a _required_graph
+    and a Tarjan map computed and dropped, a VERSION "# from:" read and
+    ignored, seen_anchors twice in blfs), f-strings with no fields, LEGACY
+    and MAIN_HOME in two stack scripts, trailing blanks.
+  * Suite: the pyflakes check has no STACK_DIR exception and reads
+    usermanager; the system.stack check sets PM_STACK_DIR.  955 PASS.
+
+## 1.14.609 -- usermanager: the application accounts, split out of packagemanager
+
+  * HOW IT WAS CUT: an ast walk from the ten cmd_user_* entry points (names
+    a function assigns itself are not references -- `main` the desktop user
+    is not main()).  117 names / 2 400 lines; what the package side still
+    reaches stays in packagemanager too.  58 definitions MOVED (1 720 lines:
+    launchers, the template, desktop entries, icons, app homes, the hub,
+    access kinds, PAM, purge/delete, ...), 53 COPIED (config, messages,
+    _run, _user_exists, collector-group helpers, _launcher_hides, ...).
+    usermanager is GENERATED from packagemanager's own source -- each node
+    with the comment block directly above it, in source order -- plus its
+    own header, parser (the old `user` subparsers with usub = top level)
+    and main.  pyflakes: no undefined name in either (STACK_DIR in
+    packagemanager was flagged before, guarded by a globals() test).
+  * THE STACKS STAY packagemanager's: `user app-lines` is now the stack
+    verb `packagemanager stack app-lines [--account|--existing|--names]`
+    (cmd_stack_app_lines).  usermanager's _write_renamed_launchers needed
+    the stacks' app entries: its _app_entries_all runs `packagemanager
+    stack app-lines` (beside it, else PATH) and splits the " | " lines --
+    the same contract app-users.sh reads; a line without " | " (a note on
+    stdout: the book-mismatch warning here) is skipped; "-" is unset, an
+    icon of "-" is kept ("no icon").  usermanager carries no stack parser.
+  * No forward: `packagemanager user` is gone (help: "(application users)
+    their own tool now: usermanager --help").  app-users.sh: UM =
+    APP_USERS_UM / usermanager for setup, create, launcher, remove-launcher;
+    $PM stack app-lines.  Every "packagemanager user X" in lfs-helper, lfs,
+    README, apps.stack, skel-u_xdg/.bash_profile and the moved code says
+    "usermanager X".
+  * A seventh tool: Makefile TOOLS (bin, man page from --help, the chroot's
+    tools list, tool-stamps), lfs _OUR_TOOLS and _TOOLS_FALLBACK,
+    packagemanager's _OUR_TOOLS (a copy: both), the completion (registered,
+    linked on install, removed on uninstall; `user` gone from its nested
+    commands), README's tool table.  Version: TOOL_VERSION in usermanager
+    too -- the bump seds `packagemanager usermanager`, and its marker.
+  * Tests: 23 blocks read the moved code from packagemanager.  By rule:
+    _slice_def / sed '/^def X/' of a moved X -> "$um_src"; a grep whose
+    pattern packagemanager no longer has and usermanager has (checked with
+    grep itself) -> "$um_src"; a Python block that calls only moved names
+    -> usermanager; four that need both load both (pm and um).  Blocks
+    wholly about accounts: their pmt -> "$um_src".  app-users.sh runs keep
+    their stub packagemanager: _au_um makes a usermanager that hands its
+    words on as `user ...`, _au_pm asks `stack app-lines` as `user
+    app-lines`.  New block: help/version, no user command left, the 53
+    copies IDENTICAL (ast, source text), app-lines parsed from a stub,
+    app-users.sh, TOOLS/completion/lfs, no "packagemanager user" anywhere.
+
+## 1.14.608 -- one table layout for the lists
+
+  * As packagemanager's _print_table (stack show): columns as wide as
+    their content, an UPPERCASE header (dim on a terminal), two spaces,
+    the last column unpadded.
+  * lfs-kernel _table (awk, TAB rows, header first, C_D/C_0): `list` KIND
+    VERSION; `config list` CONFIG KERNEL SAVED; `enable --list` NAME STATE
+    WHAT, STATE "enabled" when the row's CONFIG_SET_<ROW> is set.
+  * lfs-backup row/rows_print (ROWS array): `list` and `create` collect
+    SECTION PATH NOTE and print one table at the end (create's lines came
+    while it copied).  PATH before NOTE: the tests read "path  *note".
+    u_add's last argument is a TAB row now.  lfs-backup 1.3.23.
+  * lfs and blfs: a copy of _print_table (separate scripts).  lfs books:
+    BOOK WGET-LIST USE; the site's list BOOK INIT STATE; snapshot list:
+    NAME SIZE TAKEN NOTE (note; progress; toolchain).  blfs books: BOOK
+    VERSION FETCHED USE FILE (no [brackets]); available: BOOK VERSION
+    INIT USE.  Store:/Default: lines unchanged (packagemanager reads them).
+  * packagemanager books: one table per store, BOOK SIZE STATE; "not
+    used" yellow, "not cached" red (_STATE_COLOR), the fetch hint under
+    the table.  _book_in_use("blfs") took the first [bracketed] file --
+    alphabetical, the bug _current_blfs_book had fixed -- now the default.
+  * Not a table, left: `lfs build-system list` is a checklist ([ ] step).
+
+## 1.14.607 -- a perl module's install: the right directory, no perllocal
+
+  * unwritable_dirs_from_log took every absolute path on a permission
+    line.  Perl's "mkdir .../site_perl/File: Permission denied at
+    .../core_perl/ExtUtils/Install.pm line 470." gave core_perl/ExtUtils
+    (the module that SAID it): the repair made it group-writable to
+    nimgnu_perl, permanently, and site_perl only came along because the
+    same group shares it.  The _tail now drops " at /<file> line <n>."
+    (sed).  Reproduced with the old slice: both dirs; now site_perl only.
+  * lfs-phases _pp_layout (every pkgusr_run): PERL_MM_OPT gets
+    NO_PERLLOCAL=1 (kept if set; a script's own options kept).  Every
+    MakeMaker module appended to core_perl/perllocal.pod, owned by the
+    first: each later one ended in "WARN a shared registry file could not
+    be updated".  Tried here (EU::MM 7.70): perllocal 1 -> 0, the module
+    installed.  The shared-registry handling stays for other families.
+  * _package_already_owns_files counted `find <install dir> -user acct`
+    -- /usr/src/pkgusr/<acct> is under /usr, so the unpacked source
+    counted: "already owns 74 file(s)" for a module of three, and a build
+    that installed NOTHING passed as "a re-run over its own work".  The
+    account's home is pruned.
+  * On the machine (the run's tree), once, the wrong grant:
+      chgrp p_perl /usr/lib/perl5/5.44/core_perl/ExtUtils
+      chmod g-w   /usr/lib/perl5/5.44/core_perl/ExtUtils
+      sed -i '\#^/usr/lib/perl5/5.44/core_perl/ExtUtils|#d' \
+          /usr/src/lfs-pkgusr/groups/collector-map
+
+## 1.14.606 -- a cut firmware fetch is tried again, and named
+
+  * lfs-kernel _net_try <what> <dir to clear or ""> <command as $acct>:
+    FETCH_TRIES (4) attempts, FETCH_RETRY_WAIT (15 s, doubling: 15, 30,
+    60), a broken clone's directory removed between tries; after the last
+    FETCH_WHY = "<what> failed N times (git's error above) -- a cut
+    connection, most likely; nothing in the config.  Run the same command
+    again."  Used by every network git call of the kernel step: the
+    firmware clone (sparse and whole), pull, both sparse-checkout sets
+    (with a partial clone they fetch blobs), and v4l2loopback's clone and
+    pull (no directory cleared there: $d is made by root beforehand).
+  * The stop for an embedded-firmware config prints FETCH_WHY when it is
+    set, else the old "Fix FIRMWARE_ONLY above."  setup-system's step 6
+    stop: "lfs-kernel's message above says why" instead of the guesses
+    "(ESP mounted in here? kernel.conf?)".
+  * git.kernel.org answers "filtering not recognized by server": the
+    sparse clone's --filter=blob:none is ignored and the whole current
+    tree comes down (4885 objects) -- the long transfer that broke.  Not
+    changed: FIRMWARE_GIT is the user's setting in kernel.conf.
+  * kernel.conf documents FETCH_TRIES / FETCH_RETRY_WAIT (commented).
+
+## 1.14.605 -- before the next run: the tools' first install, checked
+
+  * install_pkg's removal read installed.lst with `sort -u "$list"
+    2>/dev/null | while`: on a fresh system there is none, and under
+    `set -euo pipefail` the failed sort failed the step (reproduced: rc 2).
+    lfs-phases runs phases under set -e WITHOUT pipefail, so the run would
+    likely have passed -- by luck.  Now `{ [ -f "$list" ] && sort -u
+    "$list" || true; } | while`.  Test: the first install under set -euo
+    pipefail installs and writes installed.lst.
+  * The suite leaked its temporary files: 63 Python snippets call
+    tempfile.mkdtemp() and never remove it -- a `make install DESTDIR=`
+    tree of 27 MB among them, about 1 GB of /tmp per make check (here
+    18 280 of them, 29 GB, filled the disk; on the machine /tmp may be
+    RAM).  The preamble exports TMPDIR=/tmp/lfsscratch.XXXXXX (1777, named
+    like the counters, which nothing sweeps); cleanup removes it with $T.
+    A full make check now leaves no /tmp/tmp* at all.  On the machine,
+    once: the old leftovers are /tmp/tmp* dirs owned by root.
+  * Looked at and fine, no change:
+    - WebKit (browser-mini/-big and every browser account) runs its web
+      processes in its own bwrap; nested inside app-sandbox it works here
+      (outer pid 1 bwrap, /tmp private; inner --proc mount OK).  The
+      suite's "Can't mount proc" (1.14.599) was the suite's namespaces.
+    - CONFIG_USER_NS: kernel-sway.sh `need`s it (webkit's sandbox), so a
+      kernel without it fails that stack -- bwrap is covered.
+    - Signal: APPIMAGE_EXTRACT_AND_RUN=1, no FUSE (fusermount's setuid
+      would not work under bwrap's no_new_privs); extracts into the
+      sandbox's private /tmp, as it did into /tmp before.
+
+## 1.14.604 -- the tools do not know the name mytools
+
+  * The user: "no fix in packagemanager for that! as mytools will not
+    exist in future."  Out again: the old name in install_pkg's removal
+    (installed.lst alone decides now), systemtools.sh's removal of the
+    home's install_mytools, stacks/mytools* in the Makefile's DROPPED
+    (modules-off.sh and packagemanager_install stay), the "called mytools
+    before" lines.  The test block checks no tool file says mytools; its
+    make-install leftover example is modules-off.sh.
+  * The old pieces went by hand (the reply's commands): /usr/bin/mytools,
+    /etc/pkgusr/stacks/mytools{,.sh} (+ .shipped, .bak, .new), the home's
+    install_mytools, `cfg mytools` in progress/stacks/*.done; git rm in
+    the repo; then the systemtools step.
+
+## 1.14.603 -- make_beep; mytools is systemtools, listed as <prefix>_tools
+
+  * stacks/systemtools/make_beep (python3, /usr/bin): `make_beep [length]
+    [pause] [repeat]`, seconds (300ms works), defaults 0.35 0.15 3, limits
+    0.05-10 / 0-10 / 1-50.  440 Hz with overtones 2/3/4 at .28/.10/.04,
+    15 ms raised-cosine attack, a slow fade, a raised-cosine release: no
+    click; LOUDNESS 0.45 (peak about a third).  One WAV (tone made once,
+    silence between) in a mkstemp file, removed after.  Plays: for every
+    runtime dir -- PIPEWIRE_RUNTIME_DIR, XDG_RUNTIME_DIR, then the desktop
+    user's (/etc/pkgusr/desktop-user: /run/user/<uid>, /tmp/xdg-<user>,
+    /tmp/xdg-<uid>, as syswatch looks) -- pw-play if pipewire-0 accepts a
+    connect, paplay on pulse/native; then aplay; then the terminal bell
+    and exit 1.  So root plays on the desktop's server.  MAKE_BEEP_WAV:
+    write the sound there, play nothing (tests); MAKE_BEEP_DESKTOP_USER_FILE.
+  * The rename, by the user's choice ("Named after each system"):
+    stacks/mytools -> stacks/systemtools, mytools.sh -> systemtools.sh,
+    install_mytools -> install_systemtools, `cfg systemtools`,
+    MYTOOLS_* -> SYSTEMTOOLS_*.  The package user was never p_mytools: it
+    is p_<desktop user> (p_n76310), so nothing changes hands.  The listing
+    command is <collector_prefix>_tools (nimgnu_tools): _tools_cmd in
+    install_systemtools, tools_cmd in the listing, the same sed in the
+    Makefile's changed-tools report -- collector_prefix from
+    packagemanager.conf, trailing _ dropped, "sysgroup" (packagemanager's
+    default) when unset or odd.  The listing says the name it runs as
+    ($0), headings "the system tools" / "the lfs-pkgusr tools".
+  * install_pkg records what it installed in $HOME/installed.lst; a path
+    the run before recorded (or <dest>/mytools, the old name) that this
+    run does not install, and that the account owns, is removed and said.
+    A file no run recorded is never touched.  systemtools.sh removes the
+    home's old install_mytools.
+  * Makefile DROPPED := stacks/modules-off.sh stacks/mytools.sh
+    stacks/mytools packagemanager_install: not installed from the repo,
+    removed from /etc/pkgusr/stacks (with .bak/.new/.shipped), and named
+    as `git rm -r ...` while the repo has them.  The "modules-off is back"
+    FAIL is gone: a leftover is the Makefile's business now.
+  * On the machine: make install, then `packagemanager stack base --only
+    systemtools --run` (base.stack's entry is new, so the stack runs it):
+    installs make_beep and nimgnu_tools, removes /usr/bin/mytools.
+
+## 1.14.602 -- a finished install is no warning
+
+  * lfs-helper, after a package installs: `warn "Installed. Refreshing
+    mandb in the background..."` printed "WARN" on stderr for good news.
+    Now `ok "Installed (the man page index refreshes in the background)."`.
+    The other warn lines were read: all are real warnings or parts of one.
+  * NEXT-TASK: after the full run of 12-17 -- the boot entry, make check,
+    the cgroup lines in the build logs, the apps in their sandbox.
+    `lfs-backup merged` is done (the run's own output).
+
+## 1.14.601 -- cgroup v2 inside the chroot; open tasks tidied
+
+  * The chroot's /sys is a fresh sysfs: /sys/fs/cgroup in it was empty,
+    so every build of a full run (all in the chroot) went without the
+    1.14.598 cgroup.  lfs: _cgroup_mount(lfs, run) -- if the kernel has
+    cgroup2 (/proc/filesystems) and $LFS/sys is mounted, `mount -t
+    cgroup2 -o nosuid,nodev,noexec` on $LFS/sys/fs/cgroup (the host's own
+    hierarchy); a failure says one line and the builds run as before.
+    Called by `chroot prepare` (after the mounts) and `chroot enter`
+    (a chroot prepared earlier has none).  Not in _KERNFS (optional:
+    the "all mounted" counts stay).  _chroot_unmount takes it off before
+    the kernfs (else /sys is busy).
+  * lfs-helper _cg_rootname: where /proc/1/root cannot be read (this
+    sandbox; not a real machine), LFS_IN_CHROOT=1 (set by `chroot enter`)
+    still gives the -in-<dev.ino> name.
+  * Tried live: a tmpfs tree with sysfs; mounted, a build cgroup made
+    inside it as builds/tsb-in-48.1, entered, ended and removed; `chroot
+    unmount` took cgroup, proc, sys, dev off in that order.
+  * The private /tmp in the chroot works where $LFS is a mount point
+    (the probe says otherwise and it is skipped).
+  * The machine's make check of 1.14.600: 941 / 14.  All in the tests:
+    - 571/574 (/dev/null put back): Python's stdout is buffered into a
+      pipe, stderr not -- the warning came out before the lines printed
+      ahead of it.  This sandbox has PYTHONUNBUFFERED=1, the machine not.
+      The suite's preamble exports it.  Reproduced here with
+      `env -u PYTHONUNBUFFERED` and the export taken out: the same 8.
+    - 518 (swbr told the battery levels): syswatch read the machine's
+      /sys/power/state and /proc/cmdline, could hibernate, said
+      "hibernate in 60 s" instead of "poweroff" -- and WROTE "disk" to
+      /sys/power/state; the suite's namespaces refused it, so it fell to
+      the stub poweroff.  It also logged into the machine's syslog.  The
+      preamble now sets SYSWATCH_POWER_STATE/CMDLINE/LOG=/dev/null,
+      SYSWATCH_POWEROFF=/bin/false, ZZZ_STATE/DISK=/dev/null,
+      ZZZ_LOGGER=true; a block that needs one sets its own.  syswatch:
+      SYSWATCH_LOG, a file instead of syslog.
+    - 592: `EUID=0 . bashrc` -- EUID is readonly ("EUID: readonly
+      variable", noise); the suite runs as root anyway.
+    - "modules-off is back": stacks/modules-off.sh in the user's repo
+      (an unzip does not delete): `git rm stacks/modules-off.sh`.
+    1.14.601's make check ran with PYTHONUNBUFFERED unset, as on the machine.
+  * NEXT-TASK: the stale items (first boot, cursor, boot-entry) moved to
+    "Done"; the data partition: no tool runs mkfs.  The suite's old
+    "command not found" noise: none left in make check's log.
+
+## 1.14.600 -- a build's own /tmp, /var/tmp and /dev/shm (step 2)
+
+  * lfs-helper: _ns_ok (root, unshare, `unshare --mount --propagation
+    private true` works; build_private_tmp=no / LFS_BUILD_PRIVATE_TMP=no
+    off), _ns_tmp_dir <acct> -> /tmp/.pkgbuild-<acct>[-in-<root>]
+    (LFS_BUILD_TMP_ROOT), _ns_inner (inside the namespace, as root, before
+    su): $bt/tmp and $bt/var-tmp 1777; the run's script dir and cwd, if
+    under /tmp, bound into $bt/tmp first; /var/tmp bound BEFORE /tmp is
+    covered (after it $bt is out of reach); mount --rbind $bt/tmp /tmp;
+    a tmpfs on /dev/shm; a failed mount leaves that one shared and says
+    so; exec su.  run_phase_as (package users only; root steps unchanged):
+    `exec "${_ns[@]}" su - ...` inside the cgroup subshell -- unshare
+    execs bash which execs su: one pid, the follower keeps it.  After the
+    build, after _cg_done: rm -rf $bt.  $bt is root's 0700.
+  * No network cut: cargo/go/meson fetch while building; a test that needs
+    the network fails anyway.  No pid namespace: the cgroup already ends
+    what a build leaves.
+  * Tried live here: inside /tmp held only the bound dir, its file
+    readable, junk in /tmp and /var/tmp landed in $bt, /dev/shm empty,
+    the host's /tmp untouched and no mount leaked.
+  * The suite exports LFS_BUILD_PRIVATE_TMP=no (stub builds write marks
+    into $T under /tmp); its own block turns it on.  One new block.
+
+## 1.14.599 -- the application accounts' programs in namespaces of their own
+
+  * stacks/app-sandbox (new; app-users.sh installs it as /usr/bin/app-sandbox,
+    APP_USERS_SANDBOX_SRC/_DST): runs as the account, bwrap --ro-bind / /,
+    --dev-bind /dev, --proc /proc, --tmpfs /tmp /dev/shm (/var/tmp if
+    there), --unshare-pid --unshare-ipc --die-with-parent, --unshare-net
+    with --no-net; writable binds: $HOME (after the tmpfs: a private=yes
+    home in /dev/shm works), every hub dir it may write (-w); into its /tmp:
+    one find over the real /tmp for entries it owns or whose gid is one of
+    its groups (the user's runtime dir via <prefix>xdg-runtime -- wayland,
+    pipewire, the player; /tmp/open-<acct> via its own group; its
+    /tmp/runtime-<acct>), not links, not .X11-unix and friends.  A stat per
+    entry took minutes on the sandbox's 18k-entry /tmp.
+  * Off: app_sandbox=no in /etc/pkgusr/packagemanager.conf (read at each
+    start).  No bwrap, or bwrap refusing the real arguments (probed with
+    them: a container refused --proc), runs the program without, says so on
+    stderr and to syslog.  --show [--no-net] [<account>] (su to it).
+  * App lines: sandbox=yes|no, net=yes|no (_APP_KEYS, checked yes/no);
+    _app_line appends private | sandbox | net only as far as one differs
+    (a plain line is unchanged); app-users.sh reads f11/f12 and passes
+    --no-sandbox/--no-net to `user launcher`; _write_launcher(sandbox,
+    net); the template: SANDBOX=/NET=, _sbx in front of the program
+    (APP_SANDBOX_BIN, default /usr/bin/app-sandbox; missing: warned, run
+    without).  net=no on libreoffice and tesseract.
+  * base.stack: `book bubblewrap` before app-users.
+  * Tried live here (bwrap 0.9, unprivileged): /tmp held only the shared
+    dir, a root file in /tmp gone, its hub dir writable, another not, /usr
+    read-only, 5 processes, empty /dev/shm, --no-net: lo only; four
+    generated launchers through it (plain, net=no, private, sandbox=no).
+  * Older launcher tests run with APP_SANDBOX_BIN=/nonexistent (on the
+    machine the real one would hide their fakes in /tmp).
+  * Tests: one new block.
+
+## 1.14.598 -- a cgroup per build (step 1 of cgroups/namespaces)
+
+  * lfs-helper: CG_ROOT (LFS_CGROUP_ROOT), _cg_ok, _cg_enable (cpu memory
+    pids, one write each: one missing would fail a combined write),
+    _cg_build_new <acct> -> builds/<acct>[-in-<dev.ino> in a tree]; sets
+    cpu.weight (build_cpu_weight=20), memory.high/max (build_memory_high=,
+    build_memory_max=, unset) from /etc/pkgusr/packagemanager.conf
+    (LFS_PM_CONF).  run_phase_as: the run is a subshell that enters the
+    cgroup and writes its pid; `exec su` (or the root eval) inside it.
+    _cg_follow (background, root) walks the tree under that pid (ps
+    pid/ppid) and moves back what is elsewhere: pam_elogind, where it is
+    in su's stack, gives the new session its own cgroup and moves su.
+    _cg_done (after the run, before _stop_build_leftovers): follower
+    stopped, "# <acct> used: CPU 2h10m (13.0 cores on average), peak
+    memory 6.2 GiB" said and appended to the log, _cg_end: cgroup.kill
+    what is left (warned), rmdir.
+  * lfs-helper builds [--pause|--resume] [<acct>]: running builds, procs,
+    memory now, CPU so far, PAUSED (cgroup.freeze / cgroup.events).
+  * lfs-kernel: row `cgroups` (CGROUPS MEMCG CGROUP_SCHED FAIR_GROUP_SCHED
+    CGROUP_PIDS), in the P14s row.
+  * Tried live on the sandbox's cgroup2 (kernel 6.18, hybrid, no
+    controllers): made, entered, a child moved out was moved back by the
+    follower, a setsid daemon left behind was killed by cgroup.kill, rmdir.
+  * Next (the user's interest, step 3): app accounts.  Their memory is
+    already private (other uid: no ptrace, no /proc/<pid>/mem); cgroups
+    add LIMITS.  The launcher runs as the desktop user, who cannot move a
+    process out of its cgroup (common-ancestor rule) -- a root hook at
+    login (pam_exec, already used for su) puts the session into a cgroup
+    delegated to the user; launchers then make apps/<u_x> below it.
+  * Tests: one new block.
 
 ## 1.14.597 -- after a wake, the Wi-Fi the wake took down comes back up
 

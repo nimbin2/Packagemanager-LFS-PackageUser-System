@@ -170,7 +170,7 @@ offline. The rest needs the network `resolv` just gave you.
 | `/etc/pkgusr/stacks/machine.conf` | this machine's build options (`[mesa] gallium-drivers = radeonsi`, `[iptables] configure_args = --enable-nftables`, `[dbus] systemd = disabled`; `install_after = <command>` runs at the end of the install, from the source top). Merged into generated scripts when they are born, so set it **before** the stack runs |
 | `/etc/pkgusr/stacks/package-fixes.conf` | workarounds the tools ship. Replaced on every `lfs run`; put yours in `machine.conf`, which wins |
 | `/etc/pkgusr/stacks/*.stack` | which packages, in order; `avoid` lines; `expect=` feature probes; `app` lines -- the application accounts (options in the header of `apps.stack`). git and tarball entries follow the newest release (`ref=latest`, `{version}`) |
-| `/etc/pkgusr/desktop-user` | the login that owns the desktop. Set once with `LFS_DESKTOP_USER=<name>`; `sway-session` and `mytools` both read the file |
+| `/etc/pkgusr/desktop-user` | the login that owns the desktop. Set once with `LFS_DESKTOP_USER=<name>`; `sway-session` and `systemtools` both read the file |
 
 Files under `/etc/pkgusr/` are yours once edited. `make install` updates a
 copy you never touched, otherwise it lands as `.new`
@@ -222,7 +222,7 @@ packagemanager stack apps --run               # zathura, imv, gparted, libreoffi
 packagemanager stack network --check-refs
 packagemanager stack network --run            # wpa_supplicant, iptables-nft, openvpn, wireguard
                                               #   (kernel: lfs-kernel enable tun wireguard)
-packagemanager stack base --run               # mytools, shell-env, filesystem tools, PAM, app-users
+packagemanager stack base --run               # systemtools, shell-env, filesystem tools, PAM, app-users
 packagemanager stack services --run           # bootscripts, fcron, acpid, bluez, power, lid, leds, syswatch
 packagemanager stack dev --run                # gdb -- nothing needs it, so it goes last
 packagemanager stack tools --run              # trans, jq -- same: nothing needs them
@@ -424,7 +424,7 @@ Things a first boot commonly still wants:
   lfs_swapfile 32G` before the session, `lfs-kernel enable hibernate`
   before the kernel; `zzz status` on the booted system.
 - **desktop:** log in on the active tty as the desktop user, run `sway`.
-  The seat comes from `/usr/bin/seatd-<user>`, a setuid wrapper `mytools`
+  The seat comes from `/usr/bin/seatd-<user>`, a setuid wrapper `systemtools`
   built for that one name. If it fails, the launcher checks the wrapper,
   `/run/udev` and whether this tty is the active console.
 

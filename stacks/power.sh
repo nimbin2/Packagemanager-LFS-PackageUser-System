@@ -1,10 +1,10 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.451)
+# AI-modified: Claude Opus 5.5 (1.14.603)
 # power.sh -- delegate shutdown, reboot and suspend to a GROUP.
 #
 # A PACKAGE USER OWNS FILES, NOT IDENTITY.  halt, poweroff and reboot have to
 # become root and are therefore root's, with a group deciding who may run
-# them -- the same shape as seatd-<user> in mytools.  This step does only
+# them -- the same shape as seatd-<user> in systemtools.  This step does only
 # what a package user may not: the group, the membership, the setuid bits,
 # and one boot script.
 #

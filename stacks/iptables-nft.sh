@@ -1,4 +1,5 @@
 #!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.610)
 # iptables-nft.sh -- point the generic iptables names at the nft backend.
 #
 # BUILDING NFTABLES SUPPORT DOES NOT SWITCH TO IT.  `--enable-nftables`
@@ -18,7 +19,6 @@
 set -u
 
 NFT=/usr/sbin/xtables-nft-multi
-LEGACY=/usr/sbin/xtables-legacy-multi
 fail=0
 note() { echo "#  $*"; }
 warn() { echo "!! $*"; fail=1; }

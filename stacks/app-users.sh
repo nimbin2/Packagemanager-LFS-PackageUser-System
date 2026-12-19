@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.577)
+# AI-modified: Claude Opus 5.5 (1.14.610)
 # app-users.sh -- create the application accounts the stacks declare.
 #
 # THE STACKS ARE THE ONE PLACE (1.14.501).  Every account is an `app` line
@@ -8,7 +8,7 @@
 # app-users.conf ships empty; lines in it are still read, so nothing a
 # machine kept there by hand stops working.
 #
-# Everything here goes through `packagemanager user setup`, which is
+# Everything here goes through `usermanager setup`, which is
 # idempotent and already knows how to join the session group, make the home
 # unreadable to others, and write a launcher.  This step is the part that
 # reads a FILE instead of a command line, plus the two things no per-account
@@ -25,6 +25,8 @@ CONF="${APP_USERS_CONF:-/etc/pkgusr/stacks/app-users.conf}"
 PAM_FILE="${APP_USERS_PAM:-/etc/pam.d/su_u_user}"
 PROFILE_D="${APP_USERS_PROFILE_D:-/etc/profile.d}"
 PM="${APP_USERS_PM:-packagemanager}"
+# the accounts themselves: usermanager (1.14.609; it was `usermanager`)
+UM="${APP_USERS_UM:-usermanager}"
 MARKER="# written by stacks/app-users.sh -- safe to delete, regenerated"
 fail=0
 note() { echo "#  $*"; }
@@ -44,7 +46,7 @@ if [ "${1:-}" = --check ]; then
     [ -n "$_pfx" ] || _pfx="u_"
     [ -x "${APP_USERS_XRS:-/usr/bin/xdg-runtime-share}" ] || exit 1
     _inst=",$(getent group install 2>/dev/null | cut -d: -f4),"
-    for _a in $( { $PM user app-lines --names 2>/dev/null
+    for _a in $( { $PM stack app-lines --names 2>/dev/null
                    awk -F'|' '$1 !~ /^[[:space:]]*(#|@|account[[:space:]]|name[[:space:]]|user[[:space:]]|$)/ { gsub(/[[:space:]]/, "", $1); print $1 }' "$CONF"
                  } | sort -u ); do
         _h="$(getent passwd "$_pfx$_a" | cut -d: -f6)"
@@ -75,7 +77,7 @@ fi
 # the account its package runs as, next to the package:
 #     app    claws-mail run=claws-mail share=display dir=yes
 # The stack runs this script for that account alone (APP_USERS_ONLY), at
-# that point of the stack.  Its lines come from `packagemanager user
+# that point of the stack.  Its lines come from `usermanager
 # app-lines`, and are read together with this file's lines for the same
 # account, so an account's access is the union of all of them wherever they
 # are written.  A full run (cfg app-users) reads the stack lines of the
@@ -84,9 +86,9 @@ fi
 ONLY="${APP_USERS_ONLY:-}"
 case "$ONLY" in ""|[a-z0-9_-]*) ;; *) warn "APP_USERS_ONLY='$ONLY' is not an account"; exit 1 ;; esac
 if [ -n "$ONLY" ]; then
-    STACK_LINES="$($PM user app-lines --account "$ONLY" 2>/dev/null || true)"
+    STACK_LINES="$($PM stack app-lines --account "$ONLY" 2>/dev/null || true)"
 else
-    STACK_LINES="$($PM user app-lines --existing 2>/dev/null || true)"
+    STACK_LINES="$($PM stack app-lines --existing 2>/dev/null || true)"
 fi
 
 # ASK, DO NOT GUESS.  `packagemanager env --system` writes these facts to
@@ -121,16 +123,16 @@ note "shared hub: $HUB"
 
 # CONFIRM THE COMMAND EXISTS BEFORE THE LOOP.  Every line would otherwise
 # fail the same way, three times, with the parser's error rather than ours.
-if ! $PM user setup --help >/dev/null 2>&1; then
-    warn "'$PM user setup' is not available -- nothing here can run"
-    note "   check:  $PM user --help"
+if ! $UM setup --help >/dev/null 2>&1; then
+    warn "'$UM setup' is not available -- nothing here can run"
+    note "   check:  $UM --help   (make install puts it in /usr/bin)"
     exit 1
 fi
 echo
 
 # ---- 1. the accounts, then their launchers ---------------------------------
 # ONE ACCOUNT, SEVERAL LAUNCHERS.  A line is
-#     account | name | app | share | dir | desktop | launcher | groups | icon | private
+#     account | name | app | share | dir | desktop | launcher | groups | icon | private | sandbox | net
 # so browser-mini, browser-big, google and duckduckgo can all run as
 # u_browser.  `name` empty means the account's own name.  The account gets
 # the union of the `share` lists of its lines, a shared directory
@@ -141,7 +143,7 @@ echo
 trim() { printf '%s' "${1:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
 declare -A A_SHARE A_DIR A_GROUPS
 accounts=""
-L_ACCT=(); L_NAME=(); L_APP=(); L_DESK=(); L_LAUNCH=(); L_ICON=(); L_PRIV=()
+L_ACCT=(); L_NAME=(); L_APP=(); L_DESK=(); L_LAUNCH=(); L_ICON=(); L_PRIV=(); L_SBX=(); L_NET=()
 format=new
 S_ACCT=(); S_CMD=()
 while IFS= read -r raw || [ -n "$raw" ]; do
@@ -163,7 +165,7 @@ while IFS= read -r raw || [ -n "$raw" ]; do
             continue ;;
         @*) warn "line '$raw': unknown directive -- skipped"; continue ;;
     esac
-    IFS='|' read -r f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 <<< "$raw"
+    IFS='|' read -r f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 <<< "$raw"
     f1="$(trim "$f1")"
     # the header tells the format
     case "$f1" in
@@ -173,12 +175,18 @@ while IFS= read -r raw || [ -n "$raw" ]; do
     if [ "$format" = old ]; then
         acct="$f1"; lname="$f1"; app="$(trim "$f2")"; share="$(trim "$f3")"
         dir="$(trim "$f4")"; desktop="$(trim "$f5")"; launcher="$(trim "$f6")"
-        groups="$(trim "$f7")"; icon=""; priv=no
+        groups="$(trim "$f7")"; icon=""; priv=no; sbx=yes; net=yes
     else
         acct="$f1"; lname="$(trim "$f2")"; app="$(trim "$f3")"; share="$(trim "$f4")"
         dir="$(trim "$f5")"; desktop="$(trim "$f6")"; launcher="$(trim "$f7")"
         groups="$(trim "$f8")"; icon="$(trim "$f9")"; priv="$(trim "$f10")"
+        sbx="$(trim "$f11")"; net="$(trim "$f12")"
     fi
+    # sandbox= / net= (1.14.599): yes unless the line says no
+    sbx="${sbx:-yes}"; net="${net:-yes}"
+    case "$sbx$net" in yesyes|yesno|noyes|nono) ;;
+        *) warn "${lname:-$acct}: sandbox=$sbx net=$net -- each is yes or no -- skipped"; continue ;;
+    esac
     case "$acct" in *[!a-z0-9_-]*|"") warn "line '$raw': account '$acct' is not a plain name -- skipped"; continue ;; esac
     [ -z "$ONLY" ] || [ "$acct" = "$ONLY" ] || continue
     [ -n "$lname" ] && [ "$lname" != - ] || lname="$acct"
@@ -220,30 +228,31 @@ while IFS= read -r raw || [ -n "$raw" ]; do
     L_DESK+=("$desktop"); L_LAUNCH+=("$launcher"); L_ICON+=("$icon")
     # private=yes: every run in a fresh home in memory, nothing stays
     L_PRIV+=("${priv:-no}")
+    L_SBX+=("$sbx"); L_NET+=("$net")
 done < <(cat "$CONF"; [ -z "$STACK_LINES" ] || printf '\naccount | name\n%s\n' "$STACK_LINES")
 
 # ONLY WHAT CHANGES IS SHOWN (1.14.547).  Every account was set up again on
 # every run, and each one printed its chmod, its usermods and its groups --
-# 21 accounts, a screen each, for nothing that had changed.  `user setup
-# --quiet` and `user launcher --quiet` print only a change or a warning.
+# 21 accounts, a screen each, for nothing that had changed.  `usermanager setup
+# --quiet` and `usermanager launcher --quiet` print only a change or a warning.
 names="" n_acc=0
 for name in $accounts; do
-    # CREATE IT IF IT IS NOT THERE: `user setup` needs an existing account,
-    # `user create` makes one and then applies the same setup.
+    # CREATE IT IF IT IS NOT THERE: `usermanager setup` needs an existing
+    # account, `usermanager create` makes one and then applies the same setup.
     if id "$PREFIX$name" >/dev/null 2>&1; then
-        set -- user setup "$name" --quiet
+        set -- setup "$name" --quiet
     else
         note "$PREFIX$name does not exist yet -- creating it"
-        set -- user create "$name"
+        set -- create "$name"
     fi
     set -- "$@" --access "${A_SHARE[$name]:-none}"
     [ "${A_DIR[$name]:-}" = yes ] && set -- "$@" --share-dir
     [ -n "${A_GROUPS[$name]:-}" ] && set -- "$@" --groups "${A_GROUPS[$name]}"
-    if $PM "$@"; then
+    if $UM "$@"; then
         names="$names $name"; n_acc=$((n_acc + 1))
     else
         warn "$name: setup failed -- not added to the PAM list, no launchers"
-        note "   $PM $*"
+        note "   $UM $*"
     fi
 done
 
@@ -252,16 +261,18 @@ for i in "${!L_NAME[@]}"; do
     case " $names " in *" $acct "*) ;; *) continue ;; esac
     # a menu entry runs the launcher, so either one needs the launcher
     [ "${L_LAUNCH[$i]}" = yes ] || [ "${L_DESK[$i]}" = yes ] || continue
-    set -- user launcher "$acct" "${L_NAME[$i]}" --app "${L_APP[$i]}"
+    set -- launcher "$acct" "${L_NAME[$i]}" --app "${L_APP[$i]}"
     [ "${L_DESK[$i]}" = yes ] || set -- "$@" --no-desktop
     [ -n "${L_ICON[$i]}" ] && set -- "$@" --icon "${L_ICON[$i]}"
     [ "${L_PRIV[$i]:-no}" = yes ] && set -- "$@" --private
-    $PM "$@" --quiet || warn "${L_NAME[$i]} (as $PREFIX$acct): launcher failed"
+    [ "${L_SBX[$i]:-yes}" = no ] && set -- "$@" --no-sandbox
+    [ "${L_NET[$i]:-yes}" = no ] && set -- "$@" --no-net
+    $UM "$@" --quiet || warn "${L_NAME[$i]} (as $PREFIX$acct): launcher failed"
 done
 [ "$n_acc" -gt 0 ] && note "$n_acc account(s) and their launchers checked -- any change is shown above"
 # A LAUNCHER LEFT IN FRONT OF A SYSTEM COMMAND goes: a line renamed from
 # git to git-nimbin left ~/bin/git, and `git` kept opening a browser.
-$PM user remove-launcher --hiding --run || warn "could not check ~/bin for launchers hiding a command"
+$UM remove-launcher --hiding --run || warn "could not check ~/bin for launchers hiding a command"
 echo
 
 # NO ACCOUNT YET IS NO ERROR: on a new machine this step can come before
@@ -362,12 +373,11 @@ fi
 names="$(printf '%s' "$names" | sed 's/^ *//')"
 
 # ---- 1b. a line that STOPPED asking for a shared directory -----------------
-# `user setup` makes what the line asks for; it never takes away, so an
+# `usermanager setup` makes what the line asks for; it never takes away, so an
 # account switched from dir=yes to dir=no keeps its /home/Shared/<Name> --
 # and /etc/profile.d/shared-dirs.sh keeps exporting $SHARED_<NAME> for it.
 # An EMPTY leftover is removed here (nothing can be lost).  One with files in
 # it is yours: this says where it is and what would remove it.
-MAIN_HOME="$(getent passwd "$MAIN" | cut -d: -f6)"
 for name in $accounts; do
     [ "${A_DIR[$name]:-}" = yes ] && continue
     cap="$(printf '%s' "$name" | cut -c1 | tr '[:lower:]' '[:upper:]')$(printf '%s' "$name" | cut -c2-)"
@@ -546,6 +556,29 @@ if [ -f "$PAM_FILE" ]; then
 fi
 echo
 
+# ---- 2b. app-sandbox: each program in namespaces of its own (1.14.599) ---
+# The launchers run it as the account: its own /tmp, /var/tmp, /dev/shm,
+# processes and System V IPC, the system read-only, no network with net=no
+# (the app line's sandbox= and net=).  Installed from the stacks directory
+# beside this script; it needs bwrap (base.stack builds bubblewrap first).
+_sbx_src="${APP_USERS_SANDBOX_SRC:-$(dirname "$0")/app-sandbox}"
+_sbx_dst="${APP_USERS_SANDBOX_DST:-/usr/bin/app-sandbox}"
+if [ -f "$_sbx_src" ]; then
+    if ! cmp -s "$_sbx_src" "$_sbx_dst"; then
+        if install -m 755 "$_sbx_src" "$_sbx_dst" 2>/dev/null; then
+            chown root:root "$_sbx_dst" 2>/dev/null
+            note "wrote $_sbx_dst (each program in its own namespaces; what one gets: app-sandbox --show <account>)"
+        else
+            warn "could not install $_sbx_dst -- the launchers run their programs without a sandbox"
+        fi
+    fi
+    command -v "${APP_USERS_BWRAP:-bwrap}" >/dev/null 2>&1 \
+        || note "no bwrap: programs run WITHOUT their sandbox until  packagemanager install bubblewrap --run"
+else
+    warn "$_sbx_src is missing -- no app-sandbox (make install brings it)"
+fi
+echo
+
 # ---- 3. the shell variables ----------------------------------------------
 # ENUMERATE, DO NOT LIST.  The fragment reads the hub at login, so an
 # account added to the conf file shows up in the next shell without this
@@ -639,7 +672,7 @@ fi
 # ---- 3b. the session group, applied by the session -------------------------
 # Shared accounts reach the main user's display through the XDG runtime
 # directory, which needs the group <prefix>_xdg-runtime (created and joined
-# by `user setup`).  The directory is made fresh at every boot (and chmod-ed
+# by `usermanager setup`).  The directory is made fresh at every boot (and chmod-ed
 # 0700 by whatever creates it), so root cannot set its group once and for
 # all: the main user's own session has to.  Two pieces, both idempotent:
 #   /usr/bin/xdg-runtime-share        run in the session (sway: exec it) --
@@ -753,7 +786,7 @@ if [ ! -d "$(dirname "$PAM_SU")" ]; then
     # PAM.  Adding a line to a file pam never reads would look like a fix
     # and change nothing.
     warn "no $(dirname "$PAM_SU") -- Linux-PAM is not installed here"
-    note "   so `su - ${PREFIX}<name>` will keep asking for a password."
+    note "   so 'su - ${PREFIX}<name>' will keep asking for a password."
     note "   The accounts, groups, shared directories and launchers above are"
     note "   all real and working; only PASSWORDLESS su needs pam."
     note "   To get it, deliberately:"
@@ -821,7 +854,7 @@ if [ "$fail" = 0 ]; then
     set -- $names
     echo "# app-users: done.  accounts:${names:- none yet}"
     if [ $# -gt 0 ]; then
-        echo "#   what they can reach:  packagemanager user list"
+        echo "#   what they can reach:  usermanager list"
         echo "#   try one:              su - ${PREFIX}${1}   # no password"
     fi
 else

@@ -1,12 +1,18 @@
-lfs-pkgusr 1.14.597: after a wake, the Wi-Fi the wake took down comes back up
+1.14.612: git sources survive a cut connection
 
-- syswatch: notices every wake (suspend or hibernation) and sets a
-  wireless interface back up that was up before the sleep and is down
-  after it -- the MT7925 driver fails its restore after hibernation,
-  resets itself, and leaves the interface closed.  Tries for a minute,
-  logs the wake and the result; an interface that was down stays down.
-- README: what syswatch does after a wake.
-- Tests: one new block.
+Checked what changed since the last full run (1.14.607) against what the
+next one needs.  usermanager reaches the tree, every subcommand parses,
+no caller of the removed `packagemanager user` is left.  The one gap was
+the network.
+
+- lfs-phases: _pp_git_net -- a git source's clone, fetch and submodule
+  update get four tries, 15 s apart and doubling (FETCH_TRIES,
+  FETCH_RETRY_WAIT), a half clone cleared between them.  A refusal (no
+  such repository, a password wanted) and a local path get one try.
+- systemtools: its downloads and git kind get the same rule (_net).
+- Suite: a block for both.
+
+Suite: 957 PASS, 0 FAIL.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011fX6Wu4ytSyonAjwWr4mSA

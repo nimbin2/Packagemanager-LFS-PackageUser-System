@@ -1,12 +1,12 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.573)
+# AI-modified: Claude Opus 5.5 (1.14.603)
 # syswatch.sh -- the machine-state service: battery alerts and the critical
 # poweroff, the battery and per-process CPU for the bar to show.
 #
 # "maybe its better we create something like a management service/program,
 # so my bar dose not have to do that" -- swbr read the battery, decided when
 # to warn, ran `poweroff` at 1 % (as the user: it needs root) and sampled
-# every process for its workspace dots.  /usr/sbin/syswatch (mytools) does
+# every process for its workspace dots.  /usr/sbin/syswatch (systemtools) does
 # that now, as root, from boot, bar or no bar; swbr shows what it writes.
 #
 # THIS WRITES, as root:
@@ -33,7 +33,7 @@ fail=0
 warn() { echo "!! $*"; fail=1; }
 note() { echo "#  $*"; }
 
-[ -x "$BIN" ] || { warn "$BIN is missing -- it comes with mytools: packagemanager stack base --only mytools --run"; exit 1; }
+[ -x "$BIN" ] || { warn "$BIN is missing -- it comes with systemtools: packagemanager stack base --only systemtools --run"; exit 1; }
 command -v python3 >/dev/null 2>&1 || { warn "python3 is missing: syswatch is a python3 program"; exit 1; }
 
 if [ ! -e "$CONF" ]; then

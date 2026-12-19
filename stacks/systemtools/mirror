@@ -1,0 +1,140 @@
+#!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.594)
+# mirror -- one screen shown on another, full screen, in one command.
+#
+#   mirror                  the laptop's screen full screen on the other one
+#                           (no laptop screen: the one you are on)
+#   mirror <from> [<to>]    output <from> shown on output <to>
+#   mirror region [<to>]    a part you draw with the mouse (slurp)
+#   mirror off              stop it
+#   mirror list             the screens, and what is mirrored now
+#
+# wl-mirror does the work.  --fullscreen-output asks for its window full
+# screen on the other screen; mirror checks that it got there, puts it
+# there if not, and gives the focus back to where you were: no click on the
+# mirror window, the keyboard stays on your own screen.  One mirror at a
+# time -- a new one replaces the old.  wl-mirror's own words, if it stops:
+# $XDG_RUNTIME_DIR/mirror.log.
+#
+# A hotkey in the sway config, if you like:
+#     bindsym $mod+p       exec mirror
+#     bindsym $mod+Shift+p exec mirror off
+set -u
+
+die()  { echo "mirror: $*" >&2; exit 1; }
+
+command -v swaymsg   >/dev/null 2>&1 || die "needs sway (swaymsg)"
+command -v wl-mirror >/dev/null 2>&1 || die "needs wl-mirror (the sway stack builds it)"
+command -v jq        >/dev/null 2>&1 || die "needs jq (the tools stack builds it)"
+
+outputs_json() {
+    swaymsg -t get_outputs -r 2>/dev/null || die "no sway here -- run it inside your sway session"
+}
+# active outputs: name, focused, description, mode
+outputs()  { outputs_json | jq -r '.[] | select(.active) | [.name, (.focused|tostring), "\(.make) \(.model)", "\(.current_mode.width)x\(.current_mode.height)"] | @tsv'; }
+focused()  { outputs | awk -F'\t' '$2 == "true" { print $1; exit }'; }
+# the laptop's own panel, when it is on
+builtin()  { outputs | awk -F'\t' '$1 ~ /^(eDP|LVDS|DSI)-/ { print $1; exit }'; }
+# where a program's window is: "<output> <fullscreen_mode>" (1 = full screen
+# on its workspace); empty while it has none
+win_where() {   # <pid>
+    swaymsg -t get_tree -r 2>/dev/null | jq -r --argjson p "$1" '
+        .nodes[]? | select(.type? == "output") | .name as $o
+        | [.. | objects | select(.pid? == $p)] | select(length > 0)
+        | "\($o) \(.[0].fullscreen_mode // 0)"' 2>/dev/null | head -n1
+}
+is_output() { outputs | awk -F'\t' -v o="$1" '$1 == o { f = 1 } END { exit !f }'; }
+# the one other screen; more than one is a choice for the user
+other_than() {
+    local o n
+    o="$(outputs | awk -F'\t' -v f="$1" '$1 != f { print $1 }')"
+    n="$(printf '%s' "$o" | grep -c .)"
+    [ "$n" = 0 ] && die "there is no other screen (mirror list)"
+    [ "$n" = 1 ] || die "more than one other screen -- name it: mirror $1 <$(printf '%s' "$o" | paste -sd'|')>"
+    printf '%s\n' "$o"
+}
+running() { pgrep -u "$(id -u)" -x wl-mirror; }
+
+stop() {
+    local p
+    p="$(running)"
+    [ -n "$p" ] || { echo "nothing is mirrored"; return 0; }
+    kill $p 2>/dev/null
+    local i
+    for i in $(seq 1 20); do [ -z "$(running)" ] && break; sleep 0.05; done
+    echo "stopped"
+}
+
+start() {   # <to> <what, for the message> <wl-mirror args...>
+    local to="$1" what="$2" back pid i log where
+    shift 2
+    back="$(focused)"
+    [ -z "$(running)" ] || stop >/dev/null
+    log="${XDG_RUNTIME_DIR:-/tmp}/mirror.log"
+    setsid -f wl-mirror --fullscreen-output "$to" "$@" >"$log" 2>&1
+    # setsid -f forks: find wl-mirror itself, then wait for its window
+    for i in $(seq 1 50); do
+        pid="$(running | head -n1)"
+        if [ -n "$pid" ] && swaymsg -t get_tree -r \
+                | jq -e --argjson p "$pid" '[.. | objects | select(.pid? == $p)] | length > 0' >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.1
+    done
+    if [ -z "$(running)" ]; then
+        echo "mirror: wl-mirror ended at once:" >&2
+        tail -n 5 "$log" 2>/dev/null | sed 's/^/  /' >&2
+        die "by hand: wl-mirror --fullscreen-output $to $*"
+    fi
+    # FULL SCREEN ON <to>, WHATEVER IS THERE ALREADY (1.14.594).  A screen
+    # plugged in gets a workspace of its own at once -- "the mirror failed
+    # cause the monitor kinda already was setup".  wl-mirror only asks; the
+    # window is checked, and moved and made full screen if it is elsewhere.
+    pid="$(running | head -n1)"
+    where="$(win_where "$pid")"
+    if [ -n "$pid" ] && [ "$where" != "$to 1" ]; then
+        swaymsg "[pid=$pid] fullscreen disable, move container to output $to, fullscreen enable" >/dev/null 2>&1
+        where="$(win_where "$pid")"
+        [ "$where" = "$to 1" ] \
+            || echo "mirror: the window is ${where:+on ${where%% *}, }not full screen on $to -- $log says why, maybe" >&2
+    fi
+    # the keyboard back on your own screen -- if you were on the one now
+    # covered by the mirror, on the screen it shows
+    [ "$back" != "$to" ] || back="${from:-}"
+    [ -z "$back" ] || [ "$back" = "$to" ] || swaymsg focus output "$back" >/dev/null 2>&1
+    echo "$what on $to -- stop it: mirror off"
+}
+
+case "${1:-}" in
+    off|stop)
+        stop ;;
+    list)
+        outputs | awk -F'\t' '{ printf "  %-10s %-12s %s%s\n", $1, $4, $3, ($2 == "true" ? "   <- you are here" : "") }'
+        [ -z "$(running)" ] && echo "  nothing is mirrored" || echo "  mirroring now -- stop it: mirror off" ;;
+    region)
+        command -v slurp >/dev/null 2>&1 || die "needs slurp (the sway stack builds it)"
+        from="$(focused)"
+        to="${2:-$(other_than "$from")}" || exit 1
+        is_output "$to" || die "no screen '$to' (mirror list)"
+        r="$(slurp -f '%x,%y %wx%h %o')" || exit 1
+        start "$to" "that region" --region "$r" "${r##* }" ;;
+    -h|--help|help)
+        sed -n '2,/^set -u/p' "$0" | sed '/^set -u/d; /^# AI-modified:/d; s/^# \{0,1\}//' ;;
+    "")
+        # THE LAPTOP'S SCREEN, not the focused one (1.14.594): the screen
+        # plugged in gets a workspace, the focus follows the mouse onto it,
+        # and `mirror` showed the new screen on the laptop.  Without a
+        # laptop screen: the one you are on.
+        from="$(builtin)"
+        [ -n "$from" ] || from="$(focused)"
+        [ -n "$from" ] || die "no screen has the focus"
+        to="$(other_than "$from")" || exit 1
+        start "$to" "$from" "$from" ;;
+    *)
+        from="$1"
+        is_output "$from" || die "no screen '$from' (mirror list)"
+        to="${2:-$(other_than "$from")}" || exit 1
+        is_output "$to" || die "no screen '$to' (mirror list)"
+        [ "$from" != "$to" ] || die "$from on itself?"
+        start "$to" "$from" "$from" ;;
+esac

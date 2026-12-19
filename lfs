@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.597)
+# AI-modified: Claude Opus 5.5 (1.14.612)
 # -*- coding: utf-8 -*-
 #
 # lfs -- Linux From Scratch book tool (follow one cached book)
@@ -61,7 +61,7 @@ except ImportError:
         "      packagemanager pip install beautifulsoup4\n")
     sys.exit(2)
 
-LFS_VERSION = "1.14.597"
+LFS_VERSION = "1.14.612"
 
 
 def _build_id():
@@ -131,7 +131,7 @@ def _paint(msg, colour, stream):
 # Piped or logged, every byte is what it was.  The same rule, the same
 # colours, in lfs, lfs-helper and packagemanager.
 _C_TAG = {"ERROR": "\033[1;31m", "WARN": "\033[1;33m", "NOTE": "\033[1;33m"}
-_OUR_TOOLS = ("lfs", "lfs-helper", "packagemanager", "blfs", "lfs-backup",
+_OUR_TOOLS = ("lfs", "lfs-helper", "packagemanager", "usermanager", "blfs", "lfs-backup",
               "lfs-kernel", "lfs-sysvbook", "lfs-phases")
 
 
@@ -809,6 +809,25 @@ def _explain_fetch_failure(e):
     return "(could not reach %s: %s -- use --local to skip)" % (LFS_SITE, e)
 
 
+def _print_table(head, rows, indent="  "):
+    """ONE TABLE LAYOUT (1.14.608), as packagemanager's stack show: columns
+    as wide as their content, the UPPERCASE header dim on a terminal, two
+    spaces between, the last column not padded."""
+    rows = [["" if c is None else str(c) for c in r] for r in rows]
+    w = [max([len(h)] + [len(r[i]) for r in rows if i < len(r)])
+         for i, h in enumerate(head)]
+
+    def _line(cells):
+        out = [c if i == len(cells) - 1 else c.ljust(w[i])
+               for i, c in enumerate(cells)]
+        return (indent + "  ".join(out)).rstrip()
+    dim = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    print(("\033[2m" if dim else "") + _line(list(head))
+          + ("\033[0m" if dim else ""))
+    for r in rows:
+        print(_line(r))
+
+
 def cmd_books(args):
     cfg = load_config()
     default = cfg.get("default")
@@ -816,10 +835,10 @@ def cmd_books(args):
     print(f"Cached books (in {books_dir()}):")
     if not cached:
         print("  (none)")
-    for v in sorted(cached):
-        mark = " *" if v == default else "  "
-        wl = "  [wget-list]" if os.path.isfile(wget_list_path(v)) else ""
-        print(f" {mark} {v}{wl}")
+    else:
+        _print_table(["BOOK", "WGET-LIST", "USE"],
+                     [[v, "yes" if os.path.isfile(wget_list_path(v)) else "",
+                       "default" if v == default else ""] for v in sorted(cached)])
     if default:
         print(f"default: {default}")
 
@@ -830,15 +849,12 @@ def cmd_books(args):
     except Exception as e:
         print("\n" + _explain_fetch_failure(e))
         return
-    sysv = [v for v in vers if "-systemd" not in v]
-    systemd = [v for v in vers if "-systemd" in v]
-    print(f"\nAvailable on the site ({len(vers)}):   * = cached")
-    print("  SysV:")
-    for v in sysv:
-        print(f"    {'*' if v in cached else ' '} {v}")
-    print("  systemd:")
-    for v in systemd:
-        print(f"    {'*' if v in cached else ' '} {v}")
+    print(f"\nAvailable on the site ({len(vers)}):")
+    _print_table(["BOOK", "INIT", "STATE"],
+                 [[v, "systemd" if "-systemd" in v else "SysV",
+                   "cached" if v in cached else ""]
+                  for v in [x for x in vers if "-systemd" not in x]
+                  + [x for x in vers if "-systemd" in x]])
     print("\nFetch:  lfs fetch <version>     One-off:  lfs --book <version> ... "
           "(auto-fetches)")
 
@@ -971,15 +987,11 @@ def cmd_snapshot(args):
             print("    %slfs snapshot save before-gcc --run" % sudo_prefix())
             return
         print("Snapshots in %s:\n" % snapshots_dir())
-        for name, path, size, info in snaps:
-            print("  %-24s %8s  %s" % (name, _human_size(size),
-                                       info.get("when", "")))
-            if info.get("note"):
-                print("  %-24s          %s" % ("", info["note"]))
-            if info.get("progress"):
-                print("  %-24s          %s" % ("", info["progress"]))
-            if info.get("toolchain"):
-                print("  %-24s          %s" % ("", info["toolchain"]))
+        _print_table(["NAME", "SIZE", "TAKEN", "NOTE"],
+                     [[name, _human_size(size), info.get("when", ""),
+                       "; ".join(x for x in (info.get("note"), info.get("progress"),
+                                             info.get("toolchain")) if x)]
+                      for name, path, size, info in snaps])
         print("\nRestore one with:  %slfs snapshot restore <name> --run"
               % sudo_prefix())
         return
@@ -1216,45 +1228,16 @@ def cmd_reset(args):
     next_step("%slfs build-system run" % sudo_prefix(), label="start again with:")
 
 
-def cmd_bs_set_default(args):
-    """Choose the book the SYSTEM is built from.
-
-    Separate from `lfs set-default`, which chooses the book packages are
-    installed from on a running system.  One command that quietly meant two
-    different things was the confusing part."""
-    ver = args.version
-    if not os.path.isfile(book_path(ver)):
-        known = []
-        try:
-            known = list(remote_versions())
-        except Exception:
-            known = []
-        if known and ver not in known:
-            sys.stderr.write("no such book: %s\n  see them all:  lfs books\n" % ver)
-            sys.exit(1)
-        sys.stderr.write("note: %s isn't downloaded yet -- fetching it now\n" % ver)
-        try:
-            _fetch_version(ver, set_default=False)
-        except Exception as e:
-            sys.stderr.write("fetch failed: %s\n" % e)
-            sys.exit(1)
-    cfg = load_config()
-    cfg["build_book"] = ver
-    save_config(cfg)
-    print(f"book for BUILDING the system set to {ver}")
-    if cfg.get("default") and cfg["default"] != ver:
-        print(f"  (packages are installed from {cfg['default']} -- "
-              f"lfs set-default changes that)")
-
-
-def cmd_set_default(args):
-    """Make a book the default -- but only if it actually exists.
+def _book_must_exist(ver):
+    """A book version is accepted only if it exists -- downloaded now when it
+    is not here yet.  Both settings (the book packages are installed from,
+    and the one the system is built from) go through this one check
+    (1.14.611: build-system set-book had a weaker copy of it, twice).
 
     This used to warn and save anyway, so a typo became the configured book and
     every later command failed with a 404 far from where the mistake was made
     ("book ls not cached -- fetching ... 404").  A setting that cannot work
     should not be accepted."""
-    ver = args.version
     if not os.path.isfile(book_path(ver)):
         # not cached: is it even a real version?
         known = []
@@ -1286,6 +1269,12 @@ def cmd_set_default(args):
         except Exception as e:
             sys.stderr.write("fetch failed: %s\n" % e)
             sys.exit(1)
+
+
+def cmd_set_default(args):
+    """Make a book the default for installing packages."""
+    ver = args.version
+    _book_must_exist(ver)
     cfg = load_config()
     cfg["default"] = ver
     save_config(cfg)
@@ -1868,11 +1857,12 @@ _SESSION_KEYS = [
 # it a file was found in 1.14.574: gdk-pixbuf's stack check, run as root
 # inside the tree, whose /dev is a bind mount of this one.
 _DEV_NODES = (("null", 1, 3), ("zero", 1, 5), ("random", 1, 8), ("urandom", 1, 9))
+_DEV_DIR = "/dev"          # packagemanager carries the same checker, word for word
 
 
-def _dev_nodes_broken(dev="/dev"):
-    """[(path, what is there)] for each node that is not the device."""
-    import stat as _st
+def _dev_nodes_broken(dev=None):
+    """[(path, what is there)] for each node that is not its device."""
+    dev = dev or _DEV_DIR
     bad = []
     for name, major, minor in _DEV_NODES:
         p = os.path.join(dev, name)
@@ -1881,11 +1871,11 @@ def _dev_nodes_broken(dev="/dev"):
         except OSError:
             bad.append((p, "missing"))
             continue
-        if not _st.S_ISCHR(st.st_mode) or os.major(st.st_rdev) != major \
+        if not stat.S_ISCHR(st.st_mode) or os.major(st.st_rdev) != major \
                 or os.minor(st.st_rdev) != minor:
-            kind = "a regular file of %d bytes" % st.st_size if _st.S_ISREG(st.st_mode) \
-                else "not the device %d,%d" % (major, minor)
-            bad.append((p, kind))
+            bad.append((p, "a regular file of %d bytes" % st.st_size
+                        if stat.S_ISREG(st.st_mode)
+                        else "not the device %d,%d" % (major, minor)))
     return bad
 
 
@@ -2344,6 +2334,22 @@ def cmd_bs_add_user(args):
         sys.exit(rc)
 
 
+def _build_dirs_not_owned(lfs, uid):
+    """The top build directories of $LFS (real ones, not links) that uid does
+    not own.  The check before a chapter 5-6 build and the fix-ownership
+    verify ask the same question (1.14.611: each had its own loop)."""
+    bad = []
+    for sub in ("tools", "usr", "lib64", "var", "etc"):
+        p = os.path.join(lfs, sub)
+        if os.path.isdir(p) and not os.path.islink(p):
+            try:
+                if os.stat(p).st_uid != uid:
+                    bad.append(p)
+            except OSError:
+                pass
+    return bad
+
+
 def _verify_lfs_ownership():
     """The book's 4.3 chown is what makes $LFS writable by the lfs user.  If it
     silently didn't apply, every later build fails deep inside `make install`
@@ -2363,15 +2369,7 @@ def _verify_lfs_ownership():
         want = _pwd.getpwnam("lfs").pw_uid
     except KeyError:
         return
-    bad = []
-    for sub in ("usr", "lib64", "var", "etc", "tools"):
-        p = os.path.join(lfs, sub)
-        if os.path.isdir(p) and not os.path.islink(p):
-            try:
-                if os.stat(p).st_uid != want:
-                    bad.append(p)
-            except OSError:
-                pass
+    bad = _build_dirs_not_owned(lfs, want)
     if not bad:
         print(f"# ownership check: {lfs} build dirs belong to lfs -- OK")
         return
@@ -3128,7 +3126,9 @@ def _indent(text, tab="\t"):
 def _fn_body(cmds, empty=": # (nothing to do in this phase)"):
     """A command block as a function body.  NOT indented: the books are full
     of heredocs (cat > file << "EOF" ... EOF), and an indented terminator is
-    no terminator.  The commands read exactly as the book prints them."""
+    no terminator.  The commands read exactly as the book prints them.  A
+    body of comments alone is a syntax error to bash, so it gets a command.
+    (lfs and blfs carry this word for word.)"""
     if not cmds or not cmds.strip():
         return empty
     body = cmds.strip("\n")
@@ -3348,15 +3348,7 @@ def _require_lfs_writable_by_lfs(lfs):
             f"  (to deliberately go back, run: {sudo_prefix()}lfs build-system "
             f"fix-ownership --run)\n")
         sys.exit(2)
-    bad = []
-    for sub in ("tools", "usr", "var", "etc", "lib64"):
-        p = os.path.join(lfs, sub)
-        if os.path.isdir(p) and not os.path.islink(p):
-            try:
-                if os.stat(p).st_uid != want:
-                    bad.append(p)
-            except OSError:
-                pass
+    bad = _build_dirs_not_owned(lfs, want)
     # also catch root-owned dirs NESTED inside those trees: a single root-owned
     # $LFS/var/lib is enough to break glibc's install (var/lib/nss_db), even
     # though $LFS/var itself looks fine.
@@ -3398,7 +3390,7 @@ def cmd_bs_fix_ownership(args):
                ("tools", "usr", "var", "etc", "lib64", "lib", "bin", "sbin",
                 "sources", PKGUSR_DIR)]
     targets = [p for p in targets if os.path.exists(p) and not os.path.islink(p)]
-    print(f"# would give 'lfs' ownership of:\n" +
+    print("# would give 'lfs' ownership of:\n" +
           "\n".join(f"    {p}" for p in targets))
     if not args.run:
         dry_run_note("apply")
@@ -3614,10 +3606,7 @@ def pkgusr_prefix():
 
     An explicitly empty value means "no prefix" and is not the same as unset.
     """
-    cfg = load_config()
-    v = cfg.get("pkgusr_prefix", "p") if "pkgusr_prefix" in cfg else "p"
-    v = (v or "").rstrip("_")
-    return (v + "_") if v else ""
+    return _account_prefix("pkgusr_prefix", "p")
 
 
 def cfguser_prefix():
@@ -3629,9 +3618,15 @@ def cfguser_prefix():
 
     An explicitly empty value means "no prefix" and is not the same as unset.
     """
+    return _account_prefix("cfguser_prefix", "cfg")
+
+
+def _account_prefix(key, default):
+    """The configured prefix with its one "_", "" for an explicitly empty
+    value, `default` when unset."""
     cfg = load_config()
-    v = cfg.get("cfguser_prefix", "cfg") if "cfguser_prefix" in cfg else "cfg"
-    v = (v or "").rstrip("_")
+    v = (cfg[key] if key in cfg else default) or ""
+    v = v.rstrip("_")
     return (v + "_") if v else ""
 
 
@@ -3870,8 +3865,8 @@ def cmd_config(args):
     print(f"  LFS         = {lfs}")
     print(f"  LFS_TGT     = {tgt}")
     print(f"  MAKEFLAGS   = {mk}")
-    print(f"  PATH        = $LFS/tools/bin:/usr/bin[:/bin]")
-    print(f"  CONFIG_SITE = $LFS/usr/share/config.site")
+    print("  PATH        = $LFS/tools/bin:/usr/bin[:/bin]")
+    print("  CONFIG_SITE = $LFS/usr/share/config.site")
     print("\nPaths:")
     print(f"  store            {store_dir()}")
     print(f"  books            {books_dir()}")
@@ -3931,6 +3926,38 @@ def _esp_bind(lfs, run=True):
               f"(the kernel installs there)")
         return inside
     warn(f"could not bind {esp} into the chroot -- the kernel step will ask for it")
+    return None
+
+
+def _cgroup_mount(lfs, run=True):
+    """cgroup v2 inside the chroot (1.14.601), for the builds' own cgroups.
+
+    The chroot's /sys is a fresh sysfs: /sys/fs/cgroup in it is an empty
+    directory, so every build in the chroot ran without its cgroup (no
+    memory limit, no `lfs-helper builds`, nothing ended with it).  Mounted
+    again here, cgroup2 is the host's own hierarchy; lfs-helper names the
+    chroot's builds builds/<account>-in-<dev.ino>, apart from the host's.
+    Optional: a kernel without cgroup2, or a mount that fails, leaves the
+    builds as they were.  `chroot unmount` takes it off before /sys.
+    Returns the mount point inside, or None.
+    """
+    inside = os.path.join(lfs, "sys/fs/cgroup")
+    sysd = os.path.realpath(os.path.join(lfs, "sys"))
+    try:
+        with open("/proc/mounts") as f:
+            mounted = {ln.split()[1].replace("\\040", " ") for ln in f if len(ln.split()) > 1}
+        with open("/proc/filesystems") as f:
+            has_v2 = any(ln.split()[-1:] == ["cgroup2"] for ln in f)
+    except OSError:
+        return None
+    if os.path.realpath(inside) in mounted:
+        return inside
+    if not run or not has_v2 or sysd not in mounted or not os.path.isdir(inside):
+        return None
+    if _run_bash(f'mount -t cgroup2 -o nosuid,nodev,noexec cgroup2 "{inside}" 2>/dev/null') == 0:
+        print("# cgroup2 in the chroot: each build in its own cgroup")
+        return inside
+    print("# no cgroup2 in the chroot (the mount failed): builds run without their cgroup")
     return None
 
 
@@ -4186,7 +4213,6 @@ def _auto_file_block(soup_or_raw, sid, dest_path):
     Returns a single shell command that writes the file, or None.
     """
     import re as _re
-    import shutil
     raw = soup_or_raw if isinstance(soup_or_raw, str) else str(soup_or_raw)
     i = raw.find('id="%s"' % sid)
     if i < 0:
@@ -4499,7 +4525,7 @@ def _find_helper_source(name="lfs-helper"):
 # never got it -- the same miss as lfs-kernel, one level down.  `make install`
 # now writes the TOOLS line to <prefix>/share/lfs-pkgusr/tools, read next;
 # the tuple is the last resort, and the suite holds it equal to TOOLS.
-_TOOLS_FALLBACK = ("lfs", "lfs-helper", "packagemanager", "blfs",
+_TOOLS_FALLBACK = ("lfs", "lfs-helper", "packagemanager", "usermanager", "blfs",
                    "lfs-sysvbook", "lfs-phases", "lfs-kernel", "lfs-backup")
 
 
@@ -5277,7 +5303,6 @@ def _run_choose_book():
 
     The checklist step is "choose and fetch a book" -- a choice, so ask for it
     instead of printing sixty versions and stopping."""
-    cfg = load_config()
     cached = sorted(cached_versions())
     if cached:
         print("\nAlready downloaded:")
@@ -5834,10 +5859,10 @@ def _refresh_chroot_tools(lfs, quiet=False):
                 dst_f = os.path.join(_stack_dst, fn)
                 # A STACK ENTRY MAY HAVE A DIRECTORY.
                 #
-                # stacks/mytools/install_mytools is the package-user script
-                # the mytools step runs, and this loop took files only -- so
+                # stacks/systemtools/install_systemtools is the package-user script
+                # the systemtools step runs, and this loop took files only -- so
                 # the directory never crossed into the chroot and the step
-                # died with "missing .../mytools/install_mytools".  The
+                # died with "missing .../systemtools/install_systemtools".  The
                 # Makefile had the same fault (1.14.102) and was fixed there;
                 # this is the second copy of the same walk.
                 if os.path.isdir(src_f):
@@ -6735,23 +6760,7 @@ def cmd_bs_set_book(args):
     installed from on a running system.  Having one command for both made it
     impossible to tell which you were setting."""
     ver = args.version
-    if not os.path.isfile(book_path(ver)):
-        known = []
-        try:
-            known = list(remote_versions())
-        except Exception:
-            known = []
-        if known and ver not in known:
-            sys.stderr.write("no such book: %s\n  see them all:  lfs books\n"
-                             % ver)
-            sys.exit(1)
-        sys.stderr.write("note: %s isn't downloaded yet -- fetching it now\n"
-                         % ver)
-        try:
-            _fetch_version(ver, set_default=False)
-        except Exception as e:
-            sys.stderr.write("fetch failed: %s\n" % e)
-            sys.exit(1)
+    _book_must_exist(ver)
     cfg = load_config()
     cfg["build_book"] = ver
     save_config(cfg)
@@ -7337,6 +7346,12 @@ def _chroot_unmount(lfs, run):
         print(f"# umount {_espin[len(lfs.rstrip('/')) + 1:]}  (the bound EFI partition)")
         if run:
             _run_bash(f'umount -v "{_espin}" || umount -lv "{_espin}"')
+    # cgroup2 sits on /sys: off first, or /sys is busy (1.14.601)
+    _cgin = _cgroup_mount(lfs, run=False)
+    if _cgin:
+        print("# umount sys/fs/cgroup")
+        if run:
+            _run_bash(f'umount -v "{_cgin}" || umount -lv "{_cgin}"')
     if not live:
         if not _espin:
             print("# nothing of ours is mounted.")
@@ -7583,6 +7598,7 @@ def cmd_bs_chroot(args):
                 sys.stderr.write(f"\n! failed: {label} (exit {rc})\n")
                 sys.exit(rc)
         _normalize_sources(lfs, run=True)
+        _cgroup_mount(lfs)
         write_chroot_env(lfs)
         install_helper(lfs)
         _copy_resolv_conf(lfs)
@@ -7666,6 +7682,8 @@ def cmd_bs_chroot(args):
         install_helper(lfs, quiet=True)
         write_chroot_env(lfs, quiet=True)
         scripts_dir = pkgusr_state(lfs, "scripts")
+        # cgroup2 for the builds: a chroot prepared before 1.14.601 has none
+        _cgroup_mount(lfs)
         _esp_bind(lfs)
         print(f"# entering chroot at {lfs}  (type 'exit' to leave)")
         print("#")
@@ -7807,7 +7825,6 @@ def cmd_bs_crosschain(args):
         for name, sid, tarpfx in chosen:
             path = ensure_crosschain_script(args, ver, name, sid, tarpfx,
                                             book_info=book_info)
-            import subprocess
             subprocess.run([editor, path], cwd="/")
         return
 
@@ -8010,32 +8027,20 @@ def _pkgusr_dir(lfs):
 
 # build/ is skipped too (1.14.570): chapters 5-6 unpack there, and a step
 # that failed left 30115 source files "installed by binutils-pass1".
-def _snapshot_cmd(lfs):
+def _snapshot_cmd(lfs, dirs=False):
     # /usr/src wholesale, not just the state directory inside it: the package
     # users' homes and their build trees are under there too, and lfs-helper's
-    # own scans already exclude it.  Two tools, one rule.
-    x = "usr/src"
-    return (f'find "{lfs}" -xdev \\( -type f -o -type l \\) '
-            f'-not -path "{lfs}/sources/*" -not -path "{lfs}/{x}/*" '
-            f'-not -path "{lfs}/build/*" '
-            f'-not -path "{lfs}/dev/*" -not -path "{lfs}/proc/*" '
-            f'-not -path "{lfs}/sys/*" -not -path "{lfs}/run/*" '
-            f'-not -path "{lfs}/tmp/*" 2>/dev/null | sort')
-
-
-def _snapshot_dirs_cmd(lfs):
-    x = "usr/src"
-    return (f'find "{lfs}" -xdev -type d '
-            f'-not -path "{lfs}/sources/*" -not -path "{lfs}/{x}/*" '
-            f'-not -path "{lfs}/build/*" '
-            f'-not -path "{lfs}/dev/*" -not -path "{lfs}/proc/*" '
-            f'-not -path "{lfs}/sys/*" -not -path "{lfs}/run/*" '
-            f'-not -path "{lfs}/tmp/*" 2>/dev/null | sort')
+    # own scans already exclude it.  Two tools, one rule.  The files and the
+    # directories are one walk with one list of what it skips (1.14.611: it
+    # was written out twice).
+    kind = "-type d" if dirs else "\\( -type f -o -type l \\)"
+    skip = " ".join(f'-not -path "{lfs}/{x}/*"' for x in (
+        "sources", "usr/src", "build", "dev", "proc", "sys", "run", "tmp"))
+    return f'find "{lfs}" -xdev {kind} {skip} 2>/dev/null | sort'
 
 
 def _take_snapshot(lfs, dirs=False):
-    import subprocess
-    cmd = _snapshot_dirs_cmd(lfs) if dirs else _snapshot_cmd(lfs)
+    cmd = _snapshot_cmd(lfs, dirs)
     r = subprocess.run(["bash", "-c", cmd], cwd="/",
                        capture_output=True, text=True)
     return set(r.stdout.splitlines())
@@ -8049,7 +8054,6 @@ def _run_tracked(name, script, as_lfs, lfs):
     already recorded instead of overwriting -- otherwise a harmless re-run would
     silently erase a correct manifest from an earlier successful run.
     Returns the install's exit code."""
-    import subprocess
     # progress/tree-snapshot -- the SAME file lfs-helper reads.
     #
     # These two tools hand the tree over to each other at the end of chapter 6:
@@ -8262,7 +8266,7 @@ def _install_pkgusr_skel(lfs, verbose=True):
 
 # The shared-user XDG profile.  skel-package above covers PACKAGE users;
 # shared application users get their session environment from this ONE file,
-# which `packagemanager user create --shared` links from
+# which `usermanager create --shared` links from
 # /etc/pkgusr/skel-u_xdg and fills in.  It used to arrive only via `make
 # install`, so a system that got its tools through this sync never had it and
 # every --shared creation warned about the missing file.
@@ -8941,8 +8945,7 @@ def cmd_script_fetch(args):
     if not sec["commands"]:
         fail("! %s has no build commands in the book." % name)
         sys.exit(1)
-    script = _ensure_lfs_script(args, lfs, name, sid, title, sec,
-                                args.regenerate)
+    _ensure_lfs_script(args, lfs, name, sid, title, sec, args.regenerate)
     print("    edit it, then:  lfs install --reinstall %s" % name)
 
 
@@ -9075,14 +9078,12 @@ def cmd_update(args):
         # script is regenerated whenever the book moves on, so its name_version
         # says what the book has -- using it here would compare the book with
         # itself and never report anything as out of date.
-        have, from_book = None, None
+        have = None
         vpath = os.path.join(lfs, "usr", "src", name, "VERSION")
         if os.path.isfile(vpath):
             for line in open(vpath):
                 line = line.strip()
-                if line.startswith("# from:"):
-                    from_book = line.split(":", 1)[1].strip()
-                elif line and not line.startswith("#") and have is None:
+                if line and not line.startswith("#") and have is None:
                     have = line
         if have is None and os.path.isfile(script):
             m = re.search(r'^name_version="([^"]+)"', open(script).read(), re.M)
@@ -9817,7 +9818,7 @@ def main():
     # and someone will type it
     q = bsub.add_parser("set-default", help="-> lfs build-system set-book")
     q.add_argument("version")
-    q.set_defaults(func=cmd_bs_set_default)
+    q.set_defaults(func=cmd_bs_set_book)
 
     q = bsub.add_parser("list", help="every build step and its state "
                         "(same as 'lfs-helper list' inside the chroot)")

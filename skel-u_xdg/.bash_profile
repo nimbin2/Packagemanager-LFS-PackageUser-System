@@ -1,13 +1,13 @@
 # /etc/pkgusr/skel-u_xdg/.bash_profile
-# AI-modified: Claude Opus 5.5 (1.14.463)
+# AI-modified: Claude Opus 5.5 (1.14.609)
 #
 # The login profile for SHARED package users -- the ones in the group on your
 # XDG runtime directory.  It is what lets a program running as its own account
 # reach your display, session bus and audio.
 #
 # Linked into a shared user's home by:
-#     packagemanager user create <name> --access display,audio
-#     packagemanager user setup  <name> --access display,audio
+#     usermanager create <name> --access display,audio
+#     usermanager setup  <name> --access display,audio
 #
 # XDG_RUNTIME_DIR below is written when the file is first installed, from the
 # configured main user.  Edit it if your session lives somewhere else.

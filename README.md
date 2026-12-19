@@ -35,6 +35,7 @@ Works **offline** from a downloaded copy of the books.
 | `lfs` | host | Drives the whole build, chapters 1-10 |
 | `lfs-helper` | inside the chroot | Builds each package as its user (bash, no Python needed) |
 | `packagemanager` | built system | Installs and updates packages |
+| `usermanager` | built system | The application accounts (`u_*`): their setup, launchers and shared directories |
 | `blfs` | built system | Reads the BLFS book, generates install scripts |
 | `lfs-sysvbook` | host | Grafts SysV init onto a systemd-only LFS book |
 | `lfs-phases` | everywhere | The runner every generated install script sources |
@@ -251,6 +252,33 @@ found on `PATH` or through `PKGUSR_LIB`.
 Scripts written by 1.13 and earlier carry their own runner and keep working;
 `--regenerate` produces the new shape.
 
+### Each build in its own cgroup and /tmp
+
+A package user's build has its own `/tmp`, `/var/tmp` and `/dev/shm` (a
+mount namespace); what it leaves there goes with it. The network stays: some
+builds fetch while they build (cargo, go, meson). Off:
+`build_private_tmp=no` in `/etc/pkgusr/packagemanager.conf`.
+
+Every build runs in `/sys/fs/cgroup/builds/<account>`:
+
+- low CPU priority: the desktop stays smooth during a `-j24` build;
+- what it used is printed after it and kept in its log
+  (`CPU 2h10m (13.0 cores on average), peak memory 6.2 GiB`);
+- what it left running (a test suite's daemon) is stopped with it.
+
+```sh
+lfs-helper builds              # the builds running now
+lfs-helper builds --pause      # freeze them; --resume goes on
+```
+
+Settings in `/etc/pkgusr/packagemanager.conf`: `build_cpu_weight=20`,
+`build_memory_high=`, `build_memory_max=` (e.g. `40G`; unset by default).
+Without cgroup v2 (`lfs-kernel enable cgroups`) builds run as before.
+
+The chroot of a full run gets cgroup v2 too (`chroot prepare` and `chroot
+enter` mount it); its builds are `builds/<account>-in-<id>`, and
+`lfs-helper builds` on the host lists them.
+
 ---
 
 ## Use the built system
@@ -406,7 +434,22 @@ app    browser      name=google share=display,audio dir=yes run="browser-mini ht
 | `dir=yes` | `/home/Shared/<Account>`, linked as `~/Shared` in both homes |
 | `run=` | The command; `{}` is what you type |
 | `name=` | The launcher (`~/bin/<name>` and a menu entry); default the account |
+| `sandbox=no` | Run it without its own namespaces (default: with) |
+| `net=no` | No network in its sandbox (LibreOffice, tesseract) |
 | `desktop=`, `launcher=`, `groups=`, `icon=`, `setup=` | See the header of `apps.stack` |
+
+Each program runs in namespaces of its own (`app-sandbox`, bubblewrap):
+
+- its own `/tmp`, `/var/tmp` and `/dev/shm`, holding only what is shared with
+  the account: your session's sockets (display, sound, the player) and the
+  files you open with it;
+- the system read-only; writable: its home and its `/home/Shared/<Account>`;
+- only its own processes, its own System V IPC;
+- no network with `net=no`.
+
+`app-sandbox --show u_<account>` says what one gets. `app_sandbox=no` in
+`/etc/pkgusr/packagemanager.conf` turns it off for every account. Without
+bwrap the program runs as before and says so.
 
 The browser's accounts are in `sway.stack`, mpv's in `media.stack`,
 LibreOffice's and Claws Mail's in `apps.stack`. One line per launcher; an
@@ -414,7 +457,7 @@ account with several launchers has several lines.
 `packagemanager stack base --only app-users --run` does what they share
 (su without a password, the session group, the shell variables) and
 re-applies every account. `app-users.conf` ships empty; old lines in it
-still work. `packagemanager user create <name> --access ... --launcher` makes
+still work. `usermanager create <name> --access ... --launcher` makes
 one by hand, to try something out. Application accounts are never in
 `install`.
 
@@ -460,9 +503,9 @@ Undoing them (take the `app` line out first):
 
 | Command | Removes |
 |---|---|
-| `packagemanager user remove-launcher <name> --run` | one launcher, its menu entry and icon |
-| `packagemanager user delete <account> --run` | the account; its home is archived to `/root` first |
-| `packagemanager user purge --run` | all of them, plus the session group, the profile fragments and the PAM wiring |
+| `usermanager remove-launcher <name> --run` | one launcher, its menu entry and icon |
+| `usermanager delete <account> --run` | the account; its home is archived to `/root` first |
+| `usermanager purge --run` | all of them, plus the session group, the profile fragments and the PAM wiring |
 
 A home with a browser profile in it is archived to `/root/u_<name>-home-<date>.tar.gz`
 (0600) before the account goes — logins, cookies and downloads that nothing
@@ -504,7 +547,7 @@ copied to a new interface when `COPY_WPA=yes`. A profile of yours
 (`ifconfig.wlan0` with `IFACE="wlp194s0"` in it) counts for that card, and a
 group a config names for its control socket is created.
 
-`wifi` (from `mytools`, run as root) joins one network by its name:
+`wifi` (from `systemtools`, run as root) joins one network by its name:
 
 ```sh
 wifi new <ssid>          # asks for the password, stores the derived key (0600)
@@ -520,7 +563,7 @@ One file per network in `/etc/sysconfig/wpa_supplicant/`. Settings
 
 ### Screens and cursor
 
-`mirror` (from `mytools`) shows one screen full screen on another, and the
+`mirror` (from `systemtools`) shows one screen full screen on another, and the
 keyboard stays on yours:
 
 ```sh
@@ -536,9 +579,18 @@ every login, before sway, and by GTK; sway changes at once, other programs
 when they start again. Root's password is asked once; then the setting is the
 desktop user's.
 
-`mytools` lists all of these tools and the system's, each with what it does;
-`mytools <name>` shows how to use one. `make install` does not install them;
-it names the ones that changed. Then: `packagemanager stack base --only mytools --run`.
+`make_beep [length] [pause] [repeat]` plays a warm warning sound (seconds;
+defaults 0.35 0.15 3), for the desktop user, root and every account that
+reaches the sound server: `make; make_beep`.
+
+### The system tools: `<name>_tools`
+
+All of the above come from `stacks/systemtools/`. The command that lists
+them is named after the system, from
+`collector_prefix` in `/etc/pkgusr/packagemanager.conf`: `nimgnu_tools` on
+nimgnu. It lists every tool with what it does; `nimgnu_tools <name>` shows
+how to use one. `make install` does not install them; it names the ones that
+changed. Then: `packagemanager stack base --only systemtools --run`.
 
 ---
 
@@ -551,7 +603,7 @@ them off at every boot and after a resume. Edit the list, then:
 
 ### Battery and CPU: syswatch
 
-`syswatch` (from `mytools`, a boot service of the services stack) does what
+`syswatch` (from `systemtools`, a boot service of the services stack) does what
 the bar should not have to:
 
 - warns at `ALERT_LEVELS` (default 30 20 10 5 %), once each on the way down;
