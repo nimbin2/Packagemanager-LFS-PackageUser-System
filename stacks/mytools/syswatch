@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.573)
+# AI-modified: Claude Opus 5.5 (1.14.597)
 """syswatch -- the machine's state, measured once, for whoever shows it.
 
 "maybe its better we create something like a management service/program, so
@@ -40,6 +40,17 @@ CRITICAL_RESERVE, 10 to CRITICAL_GRACE seconds; the cable stops it.  No time
 left for a warning, or 0 %: at once.  hibernate falls back to poweroff when
 the kernel has no resume= to wake from -- and the warning already says which.
 
+AFTER A WAKE (1.14.597): what the wake took down comes back up.  The
+MT7925 Wi-Fi, after hibernation: "Message 00020015 (seq 7) timeout ...
+Hardware became unavailable upon resume ... wiphy_resume returns -110" --
+cfg80211 closes the interface, the driver reloads its firmware, and nothing
+opens the interface again: no Wi-Fi until someone does.  syswatch notices
+the wake (CLOCK_BOOTTIME runs on while asleep, CLOCK_MONOTONIC does not),
+and a wireless interface that was up before and is down after is set up
+again (ip link set dev X up) -- for a minute, while the driver resets;
+wpa_supplicant and dhcpcd carry on by themselves.  One that was down
+before is left alone.  Logged: "woke after ...", "X: up again".
+
   syswatch            run in the foreground (logs to syslog)
   syswatch --daemon   detach; /run/syswatch.pid
   syswatch --once     one pass: read, write, warn, act -- then exit
@@ -60,6 +71,9 @@ POWER = ENV("SYSWATCH_POWER", "/sys/class/power_supply")
 PROC = ENV("SYSWATCH_PROC", "/proc")
 PIDFILE = ENV("SYSWATCH_PIDFILE", "/run/syswatch.pid")
 DESKTOP = ENV("SYSWATCH_DESKTOP_USER_FILE", "/etc/pkgusr/desktop-user")
+NET = ENV("SYSWATCH_NET", "/sys/class/net")
+IP = ENV("SYSWATCH_IP", "ip")
+WAKE_RETRY = 60         # seconds to keep setting an interface up after a wake
 
 DEFAULTS = {
     "BAT_INTERVAL": "10",
@@ -433,6 +447,81 @@ def one_pass(c, st, cpu_before):
     return b
 
 
+def asleep_total():
+    """Seconds asleep since boot, suspend and hibernation alike: BOOTTIME
+    counts them, MONOTONIC does not."""
+    try:
+        return (time.clock_gettime(time.CLOCK_BOOTTIME)
+                - time.clock_gettime(time.CLOCK_MONOTONIC))
+    except (AttributeError, OSError):
+        return 0.0
+
+
+def wireless():
+    """{name: up?} of the wireless interfaces (IFF_UP in flags)."""
+    out = {}
+    try:
+        names = os.listdir(NET)
+    except OSError:
+        return out
+    for n in names:
+        d = os.path.join(NET, n)
+        if not (os.path.isdir(os.path.join(d, "wireless"))
+                or os.path.exists(os.path.join(d, "phy80211"))):
+            continue
+        try:
+            with open(os.path.join(d, "flags")) as f:
+                out[n] = bool(int(f.read().strip(), 16) & 1)
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+class Wake:
+    """Brings back up, after a wake, the wireless interfaces the wake took
+    down (see AFTER A WAKE above)."""
+
+    def __init__(self):
+        self.slept = asleep_total()
+        self.was_up = {n for n, up in wireless().items() if up}
+        self.bring = {}                 # name -> give up at (monotonic)
+
+    def check(self, now=None):
+        now = time.monotonic() if now is None else now
+        s = asleep_total()
+        if s - self.slept > 2:
+            log("woke after %d s asleep" % (s - self.slept))
+            state = wireless()
+            for n in sorted(self.was_up):
+                if state.get(n) is False:
+                    self.bring[n] = now + WAKE_RETRY
+        self.slept = s
+        state = wireless()
+        for n in sorted(self.bring):
+            if n not in state:
+                del self.bring[n]           # gone (unplugged, renamed)
+            elif state[n]:
+                log("%s: up again after the wake" % n)
+                del self.bring[n]
+            elif now > self.bring[n]:
+                log("%s: still down %d s after the wake -- by hand: ip link set dev %s up"
+                    % (n, WAKE_RETRY, n))
+                del self.bring[n]
+            else:
+                try:
+                    subprocess.run([IP, "link", "set", "dev", n, "up"],
+                                   stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=10)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                if wireless().get(n):
+                    log("%s: up again after the wake" % n)
+                    del self.bring[n]
+        if not self.bring:              # what to bring back after the next one
+            self.was_up = {n for n, up in wireless().items() if up}
+        return bool(self.bring)
+
+
 def daemonize():
     if os.fork():
         os._exit(0)
@@ -474,10 +563,12 @@ def main(argv):
         % (c["BAT_INTERVAL"], c["CPU_INTERVAL"]))
     cpu_prev, cpu_t = cpu_sample(), time.monotonic()
     next_bat = 0.0
+    wake = Wake()
     while not flags["stop"]:
         if flags["reload"]:
             c, flags["reload"] = read_conf(), False
             log("settings read again")
+        busy = wake.check()
         now = time.monotonic()
         if now >= next_bat:
             one_pass(c, st, None)
@@ -492,7 +583,7 @@ def main(argv):
             cpu_prev, cpu_t = cur, now
         wait = min([next_bat - time.monotonic()]
                    + ([cpu_t + ci - time.monotonic()] if ci > 0 else []))
-        time.sleep(max(0.2, min(wait, 5)))
+        time.sleep(max(0.2, min(wait, 2 if busy else 5)))
     log("stopped")
     try:
         if "--daemon" in argv:

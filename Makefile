@@ -1,5 +1,5 @@
 # lfs-pkgusr -- install the package-user toolchain.
-# AI-modified: Claude Opus 5.5 (1.14.566)
+# AI-modified: Claude Opus 5.5 (1.14.594)
 #
 #   make install                    -> /usr
 #   make install PREFIX=/usr/local  -> /usr/local
@@ -351,6 +351,25 @@ install:
 	    $(INSTALL) -m 644 $(TESTS) $(SHAREDIR)/ && echo "    $(TESTS)"; \
 	else \
 	    echo "    (not shipped: $(TESTS))"; \
+	fi
+	@# YOUR OWN TOOLS ARE INSTALLED BY THEIR STEP, NOT HERE (1.14.594).  This
+	@# copies stacks/mytools/ to /etc/pkgusr/stacks; /usr/bin/cursor stayed
+	@# the old one -- "cursor dose not change the cursor".  Name the ones that
+	@# differ from what is installed (or are new beside them), and the step.
+	@d=""; m=""; any=""; \
+	for l in $$(sed -n "s/^'file|\([^|]*\)|\([^|]*\)|\([^|]*\)|.*/\1|\2|\3/p" stacks/mytools/install_mytools); do \
+	    n="$${l%%|*}"; r="$${l#*|}"; u="$${r%%|*}"; t="$${r#*|}"; \
+	    f="$(DESTDIR)$${t:-/usr/bin}/$$n"; \
+	    if [ -e "$$f" ]; then any=1; cmp -s "stacks/mytools/$$u" "$$f" || d="$$d $$n"; \
+	    else m="$$m $$n"; fi; \
+	done; \
+	[ -n "$$any" ] || m=""; \
+	if [ -n "$$d$$m" ]; then \
+	    echo ""; \
+	    echo "==> your own tools (mytools) are not the ones shipped here:"; \
+	    [ -z "$$d" ] || echo "    changed:$$d"; \
+	    [ -z "$$m" ] || echo "    new:$$m"; \
+	    echo "    their step installs them:  packagemanager stack base --only mytools --run"; \
 	fi
 	@echo ""
 	@echo "Installed.  Check with:"

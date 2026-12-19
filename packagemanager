@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.591)
+# AI-modified: Claude Opus 5.5 (1.14.597)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -189,7 +189,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.591"
+TOOL_VERSION = "1.14.597"
 
 
 def _build_id():
@@ -14004,10 +14004,16 @@ def _join_xdg_runtime_group(main, u, access=None, keep=()):
         cur = grp.getgrgid(os.stat(rt).st_gid).gr_name
     except (KeyError, ImportError, OSError):
         cur = ""
-    if cur != g or (os.stat(rt).st_mode & 0o777) != 0o710:
+    try:
+        mode = os.stat(rt).st_mode & 0o777
+    except OSError:
+        mode = 0
+    if cur != g or mode != 0o710:
         _run(["chgrp", g, rt])
         _run(["chmod", "0710", rt])     # enter, not list (was 0750)
-        printInfo(f"    {rt}: group {g}, 0710 (was {cur or '?'})")
+        # what it was, both halves: "(was nimgnu_xdg-runtime)" named the
+        # group it already had, and not the mode that had changed
+        printInfo(f"    {rt}: group {g}, 0710 (was {cur or '?'}, {mode:04o})")
 
 
 def _leave_session_groups(u, keep=()):
@@ -14385,7 +14391,11 @@ def _resolve_shared_level(args):
     if want:
         args.shared = True
     args.access_list = want
-    if want:
+    # NOT WITH --quiet (1.14.594): app-users runs `user setup --quiet` for
+    # 21 accounts, and this printed before the quiet part began -- twenty
+    # bare "access: display" lines, no account named.  The setup itself
+    # says it: "u_x: display -- groups ...".
+    if want and not getattr(args, "quiet", False):
         printInfo("  access: %s" % ", ".join(want))
     return args
 

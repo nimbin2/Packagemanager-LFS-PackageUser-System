@@ -9,16 +9,16 @@ SysV book (`lfs-sysvbook`: 13.1-sysv); BLFS from the **systemd** stable book
 (13.1-systemd), with the svn book -- the **System V Edition** -- for the
 pages that need SysV commands (media.stack `from-book svn`, elogind).
 
-    all six tools at 1.14.591  (lfs-backup has its own: 1.3.22)
-    lfs               96f8a56
-    lfs-helper        9b56a12
-    packagemanager    4cc0d95
-    blfs              ddd769e
-    lfs-phases        5ef4662
+    all six tools at 1.14.597  (lfs-backup has its own: 1.3.22)
+    lfs               de92c61
+    lfs-helper        61792d6
+    packagemanager    0768565
+    blfs              fe359fb
+    lfs-phases        3d59db0
     lfs-kernel        488af7e   (no version line of its own)
     lfs-backup        e494cea   (1.3.22; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             925 PASS, 0 FAIL  (make check as root, overlay copy)
+    suite             943 PASS, 0 FAIL  (make check as root, overlay copy)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -130,6 +130,39 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
 4. sway: `exec xdg-runtime-share` in the sway config, or no account can open
    a window.  Where the user's sway config lives is not known (the old
    system's `~/.config/sway` held only backgroundImg.jpg); asked.
+96. The user's dmesg after 1.14.596: `zzz test` at 1029 s came back whole
+   (Wi-Fi reconnected).  A real `zzz hibernate` (ACPI S4) at 1099 s WOKE --
+   they ran dmesg in it -- but "mt7925e: Message 00020015 (seq 7) timeout
+   ... Hardware became unavailable upon resume ... wiphy_resume returns
+   -110 ... failed to restore async"; the driver reloaded its firmware,
+   cfg80211 had closed the interface.  -> 1.14.597.
+95. Hibernation on the host: zzz hibernate powers off; at power-on "a few
+   lines" then black, mute LED lit, forced off.  The report: resume=
+   259:7 offset 533760 (right), mode platform, NOTHING in kern.log/sys.log
+   between the boot before (12:40) and the one after (12:42) -- no going
+   down, no wake-up (forced off within ~1 min, btrfs commits every 30 s).
+   The test commands I gave (echo test_resume ...; zzz hibernate; echo
+   platform) were "kinda trash".  -> 1.14.596.
+94. After the mytools step on the host, `cursor` works: "wokring, but im
+   getting asked each time for a password ... allow it the default user
+   always"; "a command that shows me all of thoose scripts we have
+   (mirror, cursor, ...) and what they do".  -> 1.14.595.
+93. "idk why we have the udev rule in the first place, so im gonna remove
+   it" (not ours: app-users does not write it).  "cursor dose not change
+   the cursor ... also not if i relaod sway" -- `cursor -h` showed
+   1.14.562's help: the host's /usr/bin/cursor was never reinstalled.
+   mirror: "as soon as u plug in a display it will get a new workspace.
+   so the mirror failed".  app-users printed twenty bare "access:" lines.
+   -> 1.14.594.
+92. After the 1.14.592 fixes in the chroot (passwd root, net-wifi rerun,
+   new bashrc; CHROOT back): "help me properly with that" (the udev mic
+   rule, the kernel options) -- "maybe make the CHROOT orange."
+   -> 1.14.593.
+91. The new system's first boot: `su` fails -- "The password hash "x" is
+   unknown to libcrypt"; "Starting wpa_supplicant ... FAIL"; "the bash
+   prompt does not say CHROOT anymore"; "make sure that the buildsystem
+   script works properly so those errors are not happening anymore".
+   -> 1.14.592.
 90. Before the first boot: /etc/bashrc.new beside /etc/bashrc -- "which
    bashrc shall i take?"; boot-entry printed the config's name and path
    run together.  -> 1.14.591.
@@ -573,6 +606,116 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.597 -- after a wake, the Wi-Fi the wake took down comes back up
+
+  * syswatch (root daemon): class Wake.  asleep_total() = BOOTTIME -
+    MONOTONIC; a jump > 2 s is a wake (suspend or hibernate).  Wireless
+    interfaces (wireless/ or phy80211 in /sys/class/net/X) up before and
+    down after: `ip link set dev X up` each pass for WAKE_RETRY (60) s,
+    logs "woke after N s asleep", "X: up again after the wake", or
+    "still down ... by hand: ip link set dev X up".  Down before: left.
+    The loop polls every 2 s while one is pending.
+  * Why: wiphy_resume failing makes cfg80211_shutdown_all_interfaces
+    close it; mt7925 resets itself (firmware reloaded) but nothing opens
+    the interface.  Upstream added mt7925_pci_restore for S4 (2025); the
+    PCI restore passes here, mac80211's reconfig times out.  zzz test
+    passes (no power loss).  The earlier black screen did not come back
+    this time: no amdgpu change for now.
+  * SYSWATCH_NET / SYSWATCH_IP for tests.  Tests: one new block.
+
+## 1.14.596 -- zzz test, zzz hibernate shutdown, a log of both ends
+
+  * zzz test: /sys/power/disk to test_resume, hibernate, set back; says
+    "back -- every driver came back; a black real wake is the power-on".
+  * zzz hibernate shutdown: a plain power-off instead of the firmware's S4.
+    The mode is part of the image, so it is set back after waking.
+  * logger -t zzz "going down (hibernate, mode M)" + sleep 1 + sync before,
+    "back (...)" after: after a black screen, wait a minute, then
+    grep 'zzz:' /var/log/sys.log.  sleep_as returns now (exit at the case).
+  * zzz status: the mode, and the test.  power-perms already gave
+    /sys/power/disk to the power group.
+  * Open: amdgpu and mt7925e are built in, so the boot kernel starts both
+    before it loads the image.  Asked the user for: zzz test; the log after
+    a minute's wait; one boot with nomodeset added in rEFInd.  If nomodeset
+    wakes: amdgpu as a module (loaded after the resume point) is the fix.
+  * Tests: one new block.
+
+## 1.14.595 -- cursor without a password; `mytools` lists your tools
+
+  * cursor: root once (su), then the setting's files are the desktop
+    user's (chown to /etc/pkgusr/desktop-user, else who asked):
+    /etc/sysconfig/cursor, /etc/glib-2.0/settings/defaults, our
+    index.theme.  user_can_write -> settings_write, no su.
+  * GTK: no more schema override + glib-compile-schemas (root-only).
+    cursor.sh exports GSETTINGS_BACKEND=keyfile when unset and no dconf
+    module; GLib's keyfile backend reads /etc/glib-2.0/settings/defaults
+    (tested here: GLib 2.80 reads it, no compile).  Only the cursor keys
+    of [org/gnome/desktop/interface] are written; the rest kept.  A 1.14.589
+    override of ours is removed and the schemas recompiled.
+    awk on a missing file stops before END in mawk: read /dev/null instead.
+  * cursor --setup (root): an existing setting brought up to date and
+    handed over; the mytools step runs it (6b), so no prompt at all.
+  * stacks/mytools/mytools (new, /usr/bin): your tools from install_mytools
+    SOURCES, sorted -- the "# <name> -- " line of each (or the docstring's;
+    else the "# <name>: " comment above its SOURCES line: sway_start,
+    seatd-user), [root] for /usr/sbin, [not installed], changed ones and
+    the step; then the system's tools from /usr/share/lfs-pkgusr/tools with
+    their man page NAME.  `mytools <name>`: the usage lines of its header.
+    Reads, never runs a tool.  MYTOOLS_ROOT for tests.
+  * Tests: one new block; the 1.14.589 block checks the keyfile defaults.
+
+## 1.14.594 -- your tools after an update; mirror on a plugged-in screen
+
+  * Makefile install: names the mytools `file` sources that differ from
+    the installed copies (or are new beside them) and the step:
+    `packagemanager stack base --only mytools --run`.  make install only
+    copies stacks/mytools/; the host kept 1.14.562's cursor.
+  * mirror: no argument shows the laptop's panel (eDP/LVDS/DSI), not the
+    focused screen -- the plugged-in one gets a workspace and the focus can
+    follow the mouse there.  After wl-mirror's window appears, win_where
+    checks it is full screen on <to>; if not, `[pid=] fullscreen disable,
+    move container to output <to>, fullscreen enable`.  wl-mirror's output
+    goes to $XDG_RUNTIME_DIR/mirror.log, its last lines shown when it ends
+    at once.  Focus goes to the mirrored screen when you were on <to>.
+  * packagemanager: `access:` not printed with --quiet; the runtime dir
+    line says the old mode too.
+  * Tests: one new block.
+
+## 1.14.593 -- an orange CHROOT
+
+  * _bashrc_text: "CHROOT: " in orange (256-colour 208) before the red or
+    green user name.
+  * install_shell_startup_files: an unedited earlier full /etc/bashrc is
+    replaced too -- by md5 (1.14.592's: b9441704...), so the next
+    install-profile (shell-env step) brings the new prompt; edited stays.
+  * Told to the user, not ours: the udev rule `setfacl -m u:30000:---
+    /dev/pcmC1D0c` fails because the node is /dev/snd/pcmC1D0c (`/dev/%k`
+    instead of `$devnode`) -- it never worked on the host either; use the
+    account name, all capture devices (card numbers move).  Kernel line:
+    drop space_cache=v2 amd_iommu=pt iommu=on raid=noautodetect
+    fbcon=scrollback:1m (iommu=pt is the spelling if passthrough wanted).
+
+## 1.14.592 -- a password is a crypt hash; CHROOT in the prompt; network first
+
+  * lfs-helper _has_password and lfs _tree_has_password: usable only for
+    a crypt hash (`$id$...`) or a 13-character DES hash.  LFS's pwconv
+    leaves `x` in root's shadow field; passwd -S calls that P and the old
+    pattern took it too -- `lfs run --setup-system` never asked root's
+    password, init-accounts set none, health said "root and n76310 have
+    passwords", and the booted system had no root login.
+  * _SS_BEFORE_BUILD adds network: `check net-wifi` (step 7) reads the
+    backup's ifconfig.* / wpa_supplicant-*.conf; restored at step 8 since
+    1.14.584, so the check found none -- first boot: wpa_supplicant FAIL.
+  * _bashrc_text: "CHROOT: " in front of the prompt when LFS_IN_CHROOT is
+    set (lfs enter) or / is not /proc/1/root.
+  * Not ours, told to the user: a udev rule of theirs runs `setfacl -m
+    u:30000:--- /dev/pcmC1D0c` (numeric uid from the old system, another
+    account here; and it failed); ALSA "Restoring volumes FAIL" on the
+    first boot (no saved state yet); kernel line: amd_iommu=pt is no
+    option (iommu=pt), space_cache=v2 and raid=noautodetect are not
+    kernel parameters, fbcon=scrollback is gone.
+  * Tests: one new block; the 1.14.558/584 blocks follow.
 
 ## 1.14.591 -- one /etc/bashrc, one writer
 

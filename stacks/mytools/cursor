@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.589)
+# AI-modified: Claude Opus 5.5 (1.14.595)
 # cursor -- the mouse cursor's size, for every program, from the login on.
 #
 #   cursor                 the size and theme now, and the sizes the theme has
@@ -17,17 +17,24 @@
 #                               every account (the app accounts' `su -`
 #                               too), so sway and all it starts have them:
 #                               Qt, foot, mpv, Xwayland programs
-#   GTK 3 and 4 on Wayland      read org.gnome.desktop.interface, and with
-#                               no dconf that is the schema's default (24)
-#                               whatever else says: a schema override
-#                               makes the default this size, for everyone
+#   GTK 3 and 4 on Wayland      read org.gnome.desktop.interface through
+#                               GSettings; with no dconf GLib keeps it in
+#                               memory -- the schema's 24, whatever else
+#                               says.  cursor.sh picks GLib's keyfile
+#                               backend, which reads the defaults in
+#                               /etc/glib-2.0/settings/defaults: a plain
+#                               file, no schema to compile
 #   /usr/share/icons/default    the theme programs fall back to
 #   sway                        `seat * xcursor_theme`, now and in your
 #                               config: sway's own cursor, and every
 #                               program that only names the shape
-# The system part needs root: run as yourself, it asks for root's password
-# (su).  New programs get the new size; running ones keep theirs until
-# they start again, and sway's environment until the next login.
+# ROOT ONCE, THEN YOURS (1.14.595): "im getting asked each time for a
+# password".  The first time, `cursor` asks for root's password (su) to set
+# it all up, and hands the setting's files to the desktop user
+# (/etc/pkgusr/desktop-user); from then on it changes them without asking.
+# The mytools step does the same for a setting that exists already.  New
+# programs get the new size; running ones keep theirs until they start
+# again, and sway's environment until the next login.
 #
 # A hotkey in the sway config, if you like (it asks for nothing there:
 # sway's cursor now, the rest at the next `cursor` in a terminal):
@@ -43,6 +50,9 @@ note() { echo "$*"; }
 
 R="${CURSOR_ROOT:-}"           # tests: a tree instead of /
 SYSCONF="$R/etc/sysconfig/cursor"
+GDEF="$R/etc/glib-2.0/settings/defaults"
+IDX="$R/usr/share/icons/default/index.theme"
+PROF="$R/etc/profile.d/cursor.sh"
 
 # the size and theme now: sway's config line, where there is one (a hotkey
 # changes only that one); else the one setting; else the environment
@@ -98,56 +108,103 @@ themes() {
     done < <(theme_dirs) | sort -u
 }
 
-# THE SYSTEM PART (root): every place a program looks, from one setting
-system_apply() {   # <theme> <size>
-    local t="$1" s="$2" sd c owner
-    mkdir -p "$R/etc/sysconfig" "$R/etc/profile.d"
+# THE SETTING'S FILES: root writes them, or the desktop user once they are
+# theirs.  The cursor keys of the GSettings defaults; the rest of that file
+# stays as it is.
+settings_write() {   # <theme> <size>
+    local t="$1" s="$2" new in=/dev/null
     printf '# the mouse cursor, for every program and account -- `cursor` writes it\nXCURSOR_THEME=%s\nXCURSOR_SIZE=%s\n' \
-        "$t" "$s" > "$SYSCONF"
-    chmod 644 "$SYSCONF"
-    cat > "$R/etc/profile.d/cursor.sh" <<'PROFILE'
+        "$t" "$s" > "$SYSCONF" || return 1
+    # (none yet: an empty input -- an awk that cannot open its file stops
+    # before END, and nothing would be written)
+    [ -f "$GDEF" ] && in="$GDEF"
+    new="$(awk -v t="$t" -v s="$s" -v q="'" '
+        function ours() { if (!done) { print "cursor-theme=" q t q; print "cursor-size=" s; done = 1 } }
+        /^\[/ { if (sec) ours(); sec = ($0 == "[org/gnome/desktop/interface]"); print; next }
+        sec && /^cursor-(theme|size)[[:space:]]*=/ { next }
+        { print }
+        END {
+            if (sec) ours()
+            else if (!done) {
+                if (NR) print ""
+                else print "# GSettings defaults for every account (GSETTINGS_BACKEND=keyfile)"
+                print "[org/gnome/desktop/interface]"; ours()
+            }
+        }' "$in")"
+    printf '%s\n' "$new" > "$GDEF" || return 1
+    if grep -qs 'written by `cursor`' "$IDX"; then
+        printf '# written by `cursor`\n[Icon Theme]\nName=Default\nInherits=%s\n' "$t" > "$IDX" || return 1
+    fi
+}
+# the desktop user's to change, after the one run as root
+user_can_write() {
+    [ -w "$SYSCONF" ] && [ -w "$GDEF" ] && grep -qs GSETTINGS_BACKEND "$PROF" || return 1
+    ! grep -qs 'written by `cursor`' "$IDX" || [ -w "$IDX" ]
+}
+
+# THE SYSTEM PART (root): every place a program looks, from one setting
+system_apply() {   # <theme> <size> [who asked]
+    local t="$1" s="$2" who="${3:-}" sd c owner u
+    mkdir -p "$R/etc/sysconfig" "$R/etc/profile.d" "$(dirname "$GDEF")"
+    # the theme a program falls back to -- only a file of ours, or none
+    if [ ! -e "$IDX" ]; then
+        mkdir -p "$(dirname "$IDX")"
+        printf '# written by `cursor`\n' > "$IDX"
+    fi
+    settings_write "$t" "$s" || { note "  !! could not write the setting"; return 1; }
+    chmod 644 "$SYSCONF" "$GDEF"
+    grep -qs 'written by `cursor`' "$IDX" && chmod 644 "$IDX"
+    cat > "$PROF" <<'PROFILE'
 # the mouse cursor -- written by `cursor`; the setting: /etc/sysconfig/cursor
 if [ -r /etc/sysconfig/cursor ]; then
     . /etc/sysconfig/cursor
     export XCURSOR_THEME XCURSOR_SIZE
 fi
+# GTK asks GSettings.  Without dconf GLib keeps it in memory, and the cursor
+# is the schema's 24 whatever is set; the keyfile backend reads the defaults
+# in /etc/glib-2.0/settings/defaults, which `cursor` writes.
+if [ -z "${GSETTINGS_BACKEND:-}" ] && [ ! -e /usr/lib/gio/modules/libdconfsettings.so ]; then
+    export GSETTINGS_BACKEND=keyfile
+fi
 PROFILE
-    chmod 644 "$R/etc/profile.d/cursor.sh"
-    # GTK: the schema's default, for every account (no dconf: nothing else is read)
+    chmod 644 "$PROF"
+    # THE DESKTOP USER'S FROM NOW ON: they change it without root's password
+    u="$(head -n1 "$R/etc/pkgusr/desktop-user" 2>/dev/null)"
+    u="${u:-$who}"
+    if [ -n "$u" ] && [ "$u" != root ] && id "$u" >/dev/null 2>&1; then
+        chown "$u" "$SYSCONF" "$GDEF"
+        grep -qs 'written by `cursor`' "$IDX" && chown "$u" "$IDX"
+    fi
+    # the schema override of 1.14.589 -- the defaults above replace it
     sd="$R/usr/share/glib-2.0/schemas"
-    if [ -f "$sd/org.gnome.desktop.interface.gschema.xml" ]; then
-        printf "# the mouse cursor -- written by \`cursor\`\n[org.gnome.desktop.interface]\ncursor-theme='%s'\ncursor-size=%s\n" \
-            "$t" "$s" > "$sd/90_cursor.gschema.override"
-        chmod 644 "$sd/90_cursor.gschema.override"
+    if grep -qs 'written by `cursor`' "$sd/90_cursor.gschema.override"; then
+        rm -f "$sd/90_cursor.gschema.override"
         if command -v glib-compile-schemas >/dev/null 2>&1; then
             # compiled by whoever owns the compiled file, so it stays theirs
             c="$sd/gschemas.compiled"
             owner="$(stat -c %U "$c" 2>/dev/null)"
             if [ -n "$owner" ] && [ "$owner" != root ] \
-               && su -s /bin/sh "$owner" -c "glib-compile-schemas '$sd'" 2>/dev/null; then :
+               && su -s /bin/sh "$owner" -c "glib-compile-schemas '$sd'" >/dev/null 2>&1; then :
             else
-                glib-compile-schemas "$sd" 2>/dev/null || note "  !! glib-compile-schemas failed -- GTK keeps its own size"
+                glib-compile-schemas "$sd" >/dev/null 2>&1 || note "  !! glib-compile-schemas failed"
             fi
         fi
     fi
-    # the theme a program falls back to -- only a file of ours, or none
-    c="$R/usr/share/icons/default/index.theme"
-    if [ ! -e "$c" ] || grep -q 'written by `cursor`' "$c" 2>/dev/null; then
-        mkdir -p "$(dirname "$c")"
-        printf '# written by `cursor`\n[Icon Theme]\nName=Default\nInherits=%s\n' "$t" > "$c"
-        chmod 644 "$c"
-    fi
     note "cursor: $s ($t) for every program and account, from the next start on"
+    [ -z "$u" ] || [ "$u" = root ] || note "  $u changes it from now on without root's password"
 }
 
 apply() {   # <theme> <size>
     local t="$1" s="$2" live=0 me
     if [ "$(id -u)" = 0 ]; then
         system_apply "$t" "$s"
+    elif user_can_write; then
+        settings_write "$t" "$s" \
+            && note "cursor: $s ($t) for every program and account, from the next start on"
     elif [ -t 0 ]; then
         me="$(readlink -f "$0" 2>/dev/null || echo "$0")"
-        note "cursor: for every program and account -- root's password:"
-        su root -c "$(printf '%q ' "$me" --system "$t" "$s")" \
+        note "cursor: for every program and account -- root's password, this once:"
+        su root -c "$(printf '%q ' "$me" --system "$t" "$s" "$(id -un)")" \
             || note "  not for every program (su failed): sway's own cursor only"
     else
         note "cursor: no terminal to ask for root's password -- sway's own cursor only;"
@@ -200,8 +257,14 @@ case "${1:-}" in
     --system)
         # the root part, as `cursor` runs it through su
         [ "$(id -u)" = 0 ] || die "--system needs root"
-        [ -n "${2:-}" ] && [ -n "${3:-}" ] || die "--system <theme> <size>"
-        system_apply "$2" "$3" ;;
+        [ -n "${2:-}" ] && [ -n "${3:-}" ] || die "--system <theme> <size> [who]"
+        system_apply "$2" "$3" "${4:-}" ;;
+    --setup)
+        # (root, the mytools step) a setting that exists: brought up to date
+        # and handed to the desktop user; none yet: the first `cursor` does it
+        [ "$(id -u)" = 0 ] || die "--setup needs root"
+        [ -r "$SYSCONF" ] || exit 0
+        system_apply "$now_theme" "$now_size" ;;
     "")
         sizes="$(theme_sizes "$now_theme" 2>/dev/null)"
         note "cursor: $now_size ($now_theme)"

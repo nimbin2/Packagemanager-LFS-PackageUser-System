@@ -14,6 +14,14 @@ copy that stopped at 1.14.320).
     /etc/bashrc: the .new taken, then `stack system --only app-users
     --run` for its SHARED_ line; boot-entry --run (resume= in NimGnu_dev);
     a snapshot.
+  * Hibernation on the host (12-16): zzz test passes; a real hibernate
+    woke with a picture, but Wi-Fi did not restore (1.14.597: syswatch sets
+    it up again).  If the black screen comes back: sys.log after a minute,
+    then a nomodeset wake.
+  * First boot 12-16: root had no password (`x`, fixed in 1.14.592 --
+    set it in the chroot: passwd root); wpa_supplicant FAILed (network
+    came back after the wifi check -- rerun `--only net-wifi`); the udev
+    mic rule with uid 30000 is the user's own.
   * After the new system's first boot: `lfs-backup merged` -- what the
     backup took over the fresh files (yours kept beside), fstab merged,
     what stays .new (the account databases).  ~/bin and ~/Git work once
@@ -36,7 +44,7 @@ copy that stopped at 1.14.320).
 
     make check
 
-In the sandbox it reads 937 PASS / 0 FAIL (1.14.591); 1.14.554 read the same without
+In the sandbox it reads 943 PASS / 0 FAIL (1.14.597); 1.14.554 read the same without
 overlayfs (LFS_TEST_NO_OVERLAY=1).  Run it as root: as a user it
 stops at once.  It runs on an overlay copy of the system, in its own
 namespaces, and cannot change the machine (HANDOFF 1.14.550).  The machine read 875 / 48

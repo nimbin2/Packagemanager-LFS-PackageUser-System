@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.591)
+# AI-modified: Claude Opus 5.5 (1.14.597)
 
 # --------------------------------------------------------------------------- #
 # Read ourselves ONCE, before doing anything.
@@ -50,7 +50,7 @@ set -u
 # Bump on every change that alters behaviour.  `lfs-helper --version` makes it
 # possible to tell at a glance whether the copy inside the chroot is the one
 # that was just fixed -- guessing at that has wasted a lot of time.
-LFS_HELPER_VERSION="1.14.591"
+LFS_HELPER_VERSION="1.14.597"
 
 # A fingerprint of this file's own contents.  A hand-maintained version number
 # goes stale the moment someone forgets to bump it -- and the reason for
@@ -7676,20 +7676,20 @@ _ss_read_password() {   # <account> -> the password on stdout; empty = later
     done
 }
 
-# HAS THIS ACCOUNT A PASSWORD ONE CAN LOG IN WITH? (1.14.558)  The shadow
-# field was read by pattern -- `!`, `*` or empty meant "none" -- so `!!`, or
-# an entry not in /etc/shadow, read as "has one": setup-system created
-# n76310 and never asked for its password.  passwd -S knows every form:
-# P usable, L locked, NP none.  The suite's own ETC is read by pattern.
+# HAS THIS ACCOUNT A PASSWORD ONE CAN LOG IN WITH?  A CRYPT HASH, NOTHING
+# ELSE (1.14.592).  LFS's pwconv copies passwd's `x` into shadow, and `x`
+# is neither empty nor `!` nor `*`: passwd -S calls it P (usable), the
+# pattern read it as a password, so root was never asked for one -- and
+# the new system's `su` said "The password hash "x" is unknown to
+# libcrypt".  Usable: `$id$...` (yescrypt, sha512, ...) or a 13-character
+# DES hash.  `x`, `!`, `!!`, `*`, `NP`, empty, no entry: none.
 _has_password() {   # <user>
-    local st
-    if [ "$ETC" = /etc ] && st="$(passwd -S "$1" 2>/dev/null)" && [ -n "$st" ]; then
-        case "$(printf '%s\n' "$st" | awk '{ print $2; exit }')" in
-            P|PS) return 0 ;;
-            *)    return 1 ;;
-        esac
-    fi
-    grep -qE "^$1:[^:*!]" "$ETC/shadow" 2>/dev/null
+    local f
+    f="$(awk -F: -v u="$1" '$1 == u { print $2; exit }' "$ETC/shadow" 2>/dev/null)"
+    case "$f" in
+        '$'?*'$'*) return 0 ;;
+    esac
+    printf '%s' "$f" | grep -qE '^[./0-9A-Za-z]{13}$'
 }
 
 _package_already_owns_files() {
@@ -13239,16 +13239,25 @@ fi
 alias ls='ls --color=auto'
 alias grep='grep --color=auto'
 
-# Prompt: red for root, green for everyone else.
+# Prompt: red for root, green for everyone else -- and an orange CHROOT:
+# in front inside a chroot (the build's: lfs sets LFS_IN_CHROOT; any other:
+# / is not init's root, which root can see).  Orange is colour 208 of 256;
+# the bare Linux console shows its nearest of 16, a bright yellow.
 NORMAL="\[\e[0m\]"
 RED="\[\e[1;31m\]"
 GREEN="\[\e[1;32m\]"
-if [[ $EUID == 0 ]] ; then
-    PS1="$RED\u [ $NORMAL\w$RED ]# $NORMAL"
-else
-    PS1="$GREEN\u [ $NORMAL\w$GREEN ]\$ $NORMAL"
+ORANGE="\[\e[1;38;5;208m\]"
+_chroot=""
+if [ -n "${LFS_IN_CHROOT:-}" ] || { [ -r /proc/1/root/. ] \
+   && [ "$(stat -c %d:%i / 2>/dev/null)" != "$(stat -c %d:%i /proc/1/root/. 2>/dev/null)" ]; }; then
+    _chroot="${ORANGE}CHROOT: "
 fi
-unset RED GREEN NORMAL
+if [[ $EUID == 0 ]] ; then
+    PS1="$_chroot$RED\u [ $NORMAL\w$RED ]# $NORMAL"
+else
+    PS1="$_chroot$GREEN\u [ $NORMAL\w$GREEN ]\$ $NORMAL"
+fi
+unset RED GREEN ORANGE NORMAL _chroot
 
 # bash-completion, if it is installed.  Loads every completion in
 # /usr/share/bash-completion/completions, including the package-user
@@ -13351,9 +13360,20 @@ EOF
     # /etc/bashrc.new, beside this: "which bashrc shall i take?"  Now the
     # full one is written here, by both, and the short one of before (as
     # it was written, unedited) is replaced by it.
-    local _brc="${SNAP_ROOT%/}/etc/bashrc"
-    if [ -f "$_brc" ] && [ "$(cat "$_brc")" = "$(_bashrc_short_old)" ]; then
-        rm -f "$_brc" && ok "#   replacing the short $_brc of before (unedited) with the full one"
+    # AN EARLIER FULL ONE, UNEDITED, IS REPLACED TOO (1.14.593): the md5 of
+    # each text this wrote before (1.14.592: CHROOT not yet orange), so an
+    # update brings the new one.  An edited one is yours and stays.
+    local _brc="${SNAP_ROOT%/}/etc/bashrc" _was=""
+    local _shipped=" b9441704035e4628fadd31e16600ab7b "
+    if [ -f "$_brc" ]; then
+        if [ "$(cat "$_brc")" = "$(_bashrc_short_old)" ]; then
+            _was="the short $_brc of before"
+        else
+            case "$_shipped" in *" $(md5sum < "$_brc" | cut -d' ' -f1) "*) _was="the $_brc of an earlier release" ;; esac
+        fi
+    fi
+    if [ -n "$_was" ]; then
+        rm -f "$_brc" && ok "#   replacing $_was (unedited) with the current one"
     fi
     _bashrc_text | _write_if_absent "$_brc"
 
@@ -13605,7 +13625,12 @@ _SS_AFTER_BUILD="init,yours"
 # session and collector groups ([build]), your dev hubs ([dev]), fstab
 # ([boot]).  Everything else came back before the packages too, and stood
 # in their way: fcron's systab.orig, root:fcron 600, before fcron.
-_SS_BEFORE_BUILD="tools,build,dev,boot"
+#
+# And [network] (1.14.592): `check net-wifi` in step 7 reads your
+# ifconfig.* and wpa_supplicant-*.conf; restored only at step 8, it found
+# none, and the first boot said "Starting wpa_supplicant ... FAIL".  No
+# package installs those files.
+_SS_BEFORE_BUILD="tools,build,dev,boot,network"
 _ss_main_user() {
     local m="${LFS_MAIN_USER:-}"
     [ -n "$m" ] || m="$(sed -n 's/^main_user=\(.*\)$/\1/p' \

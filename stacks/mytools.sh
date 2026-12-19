@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.513)
+# AI-modified: Claude Opus 5.5 (1.14.595)
 # mytools.sh -- install everything of your own under ONE package user.
 #
 # The work is in stacks/mytools/install_mytools, an ordinary package-user
@@ -87,6 +87,12 @@ if [ -f "$w" ]; then
 else
     echo "!! $w was not installed -- see the build output above"
     exit 1
+fi
+
+# 6b. cursor: a setting that exists is handed to the desktop user -- no
+#     root's password for `cursor <size>` from now on (1.14.595)
+if [ -x /usr/bin/cursor ] && [ -r /etc/sysconfig/cursor ]; then
+    /usr/bin/cursor --setup | sed 's/^/# /'
 fi
 
 # 7. `sway` should start the wrapper

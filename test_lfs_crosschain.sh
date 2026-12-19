@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.591)
+# AI-modified: Claude Opus 5.5 (1.14.597)
 # End-to-end test for lfs crosschain script generation.
 #
 # Builds a REAL (tiny) package through a REAL generated script: unpack from a
@@ -27952,17 +27952,17 @@ STUB
     _l="$(cat "$_S/log")"
     # (1.14.584: step 3 takes only what the build reads; step 8 the rest,
     # and of 3's sections what waited for its directory)
-    printf '%s\n' "$_l" | grep -qx 'backup restore --run --only tools,build,dev,boot' \
+    printf '%s\n' "$_l" | grep -qx 'backup restore --run --only tools,build,dev,boot,network' \
         || _p="$_p;step 3 restores the boot scripts before the packages: $(printf '%s' "$_l" | head -1)"
-    printf '%s\n' "$_l" | grep -qx 'backup restore --run --skip tools,build,dev,boot,init,yours' \
+    printf '%s\n' "$_l" | grep -qx 'backup restore --run --skip tools,build,dev,boot,network,init,yours' \
         || _p="$_p;after a failed 7, step 8 does not keep the boot scripts back: $(printf '%s' "$_l" | tr '\n' '|')"
-    printf '%s\n' "$_l" | grep -qx 'backup restore --run --missing-only --only tools,build,dev,boot' \
+    printf '%s\n' "$_l" | grep -qx 'backup restore --run --missing-only --only tools,build,dev,boot,network' \
         || _p="$_p;after a failed 7, step 8 forgets what of step 3 waited"
     printf '%s\n' "$_l" | grep -q -- '--make-dirs' && _p="$_p;--make-dirs ran after a failed step 7"
     printf '%s' "$_o" | grep -q 'wait for a clean step 7' || _p="$_p;step 8 does not say what waits"
     : > "$_S/log"; echo 0 > "$_S/stack-rc"; _ssr >/dev/null
-    grep -qx 'backup restore --run --skip tools,build,dev,boot --make-dirs' "$_S/log" \
-        && grep -qx 'backup restore --run --missing-only --only tools,build,dev,boot --make-dirs' "$_S/log" \
+    grep -qx 'backup restore --run --skip tools,build,dev,boot,network --make-dirs' "$_S/log" \
+        && grep -qx 'backup restore --run --missing-only --only tools,build,dev,boot,network --make-dirs' "$_S/log" \
         || _p="$_p;after a clean 7, step 8 does not take the boot scripts and make the directories: $(tr '\n' '|' < "$_S/log")"
     grep -n '_ss_merge' "$(dirname "$LFS_TOOL")/lfs-helper" | awk -F: '$1 > 0' | wc -l | grep -qv '^[012]$' \
         || _p="$_p;step 8 does not merge what it offered"
@@ -31872,15 +31872,13 @@ _p=""
 _d="$(dirname "$LFS_TOOL")"
 _o="$( _lift() { sed -n "/^$1() {/,/^}/p" "$_d/lfs-helper"; }
        eval "$(_lift _has_password)"
-       passwd() { case "$2" in lk) echo "lk L 2026-12-10 0 99999 7 -1" ;; ok) echo "ok P 2026-12-10 0 99999 7 -1" ;;
-                               np) echo "np NP 2026-12-10 0 99999 7 -1" ;; *) return 1 ;; esac; }
-       ETC=/etc
-       for u in lk ok np; do _has_password "$u" && echo "$u yes" || echo "$u no"; done
+       # (1.14.592: the shadow field itself, a crypt hash or nothing --
+       # passwd -S called LFS's `x` a usable password)
        ETC="$T/hp558"; mkdir -p "$ETC"
-       printf 'a:!!:1::::::\nb:$6$salt$hash:1::::::\nc::1::::::\n' > "$ETC/shadow"
-       for u in a b c; do _has_password "$u" && echo "$u yes" || echo "$u no"; done
+       printf 'a:!!:1::::::\nb:$6$salt$hash:1::::::\nc::1::::::\nx:x:1::::::\n' > "$ETC/shadow"
+       for u in a b c x; do _has_password "$u" && echo "$u yes" || echo "$u no"; done
        rm -rf "$ETC" )"
-[ "$(printf '%s' "$_o" | tr '\n' ' ')" = "lk no ok yes np no a no b yes c no" ] \
+[ "$(printf '%s' "$_o" | tr '\n' ' ')" = "a no b yes c no x no" ] \
     || _p="$_p;_has_password reads an account wrong: $(printf '%s' "$_o" | tr '\n' '|')"
 # (1.14.575: a password given at setup-system's start is set instead of asked)
 grep -A3 'if _has_password "$main"; then' "$_d/lfs-helper" | grep -q '_set_password "$main"' \
@@ -33846,7 +33844,7 @@ printf '%s\n' "$_o" | grep -q "## SKIPPED -- starts the 'pipewire' service" || _
 printf '%s\n' "$_o" | grep -qxF 'echo after' || _p="$_p;the next command is skipped too"
 # setup-system: the build's settings first, the rest after the build
 _sr="$(sed -n '/^cmd_setup_system()/,/^}/p' "$_d584/lfs-helper")"
-grep -q '^_SS_BEFORE_BUILD="tools,build,dev,boot"$' "$_d584/lfs-helper" || _p="$_p;no one place names what the build reads"
+grep -q '^_SS_BEFORE_BUILD="tools,build,dev,boot,network"$' "$_d584/lfs-helper" || _p="$_p;no one place names what the build reads"
 printf '%s\n' "$_sr" | grep -q 'lfs-backup restore "$arch" --run --only "$_SS_BEFORE_BUILD"' || _p="$_p;step 3 restores more than the build reads"
 printf '%s\n' "$_sr" | grep -q '_r8+=(--skip "$_SS_BEFORE_BUILD" --make-dirs)' || _p="$_p;step 8 does not bring the rest"
 printf '%s\n' "$_sr" | grep -q '_m8=(--run --missing-only --only "$_SS_BEFORE_BUILD")' || _p="$_p;step 8 forgets what of step 3 waited for its directory"
@@ -34100,15 +34098,13 @@ if [ "$(id -u)" = 0 ]; then
     _o="$(CURSOR_ROOT="$_T589/c" PATH="/nonexistent-589:$PATH" bash "$_d589/stacks/mytools/cursor" --system Adwaita 48 2>&1)"
     grep -qx 'XCURSOR_SIZE=48' "$_T589/c/etc/sysconfig/cursor" 2>/dev/null || _p="$_p;no one setting: $_o"
     grep -q 'export XCURSOR_THEME XCURSOR_SIZE' "$_T589/c/etc/profile.d/cursor.sh" 2>/dev/null || _p="$_p;the login does not export it"
-    grep -qx 'cursor-size=48' "$_T589/c/usr/share/glib-2.0/schemas/90_cursor.gschema.override" 2>/dev/null \
-        || _p="$_p;GTK's default is not overridden"
+    # (1.14.595: GTK's default is GLib's keyfile defaults, no schema override)
+    grep -qx 'cursor-size=48' "$_T589/c/etc/glib-2.0/settings/defaults" 2>/dev/null \
+        || _p="$_p;GTK's default is not set"
     grep -qx 'Inherits=theirs' "$_T589/c/usr/share/icons/default/index.theme" || _p="$_p;a default theme of someone else's was overwritten"
     # the env the login gives
     _o="$(bash -c '. "$1/etc/sysconfig/cursor"; echo "$XCURSOR_THEME $XCURSOR_SIZE"' _ "$_T589/c")"
     [ "$_o" = "Adwaita 48" ] || _p="$_p;the setting does not read back: $_o"
-    rm -f "$_T589/c/usr/share/glib-2.0/schemas/org.gnome.desktop.interface.gschema.xml" "$_T589/c/usr/share/glib-2.0/schemas/90_cursor.gschema.override"
-    CURSOR_ROOT="$_T589/c" bash "$_d589/stacks/mytools/cursor" --system Adwaita 32 >/dev/null 2>&1
-    [ ! -e "$_T589/c/usr/share/glib-2.0/schemas/90_cursor.gschema.override" ] || _p="$_p;an override for a schema that is not installed"
 fi
 if [ "$(id -u)" != 0 ]; then
     _o="$(HOME="$_T589/h" CURSOR_ROOT="$_T589/c" bash "$_d589/stacks/mytools/cursor" --system Adwaita 48 2>&1)"
@@ -34224,6 +34220,325 @@ if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
     ok "one /etc/bashrc, written by install-profile (the short one of before replaced, an edited one kept); boot-entry names one config"
+fi
+
+# ---- a password is a crypt hash; CHROOT in the prompt; network first  (1.14.592) #
+# The new system's first boot: `su` -- "The password hash "x" is unknown to
+# libcrypt": LFS's pwconv leaves `x` in root's shadow field, and both checks
+# took it for a password, so root was never asked.  "Starting wpa_supplicant
+# ... FAIL": [network] came back after `check net-wifi` had run.  And "the
+# bash prompt does not say CHROOT anymore".
+_p=""
+_d592="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_T592="$(mktemp -d)"
+mkdir -p "$_T592/etc"
+printf 'root:x:20000::::::\na:$6$salt$hash:1::::::\nb:!:1::::::\nc::1::::::\nd:abcdefghijklm:1::::::\ne:!!:1::::::\nf:$y$j9T$x$y:1::::::\n' > "$_T592/etc/shadow"
+_fn="$(sed -n '/^_has_password()/,/^}/p' "$_d592/lfs-helper")"
+_o="$(ETC="$_T592/etc" bash -c "$_fn"'; for u in root a b c d e f nosuch; do _has_password $u && printf "%s+ " $u || printf "%s- " $u; done' 2>&1)"
+[ "$_o" = "root- a+ b- c- d+ e- f+ nosuch- " ] || _p="$_p;lfs-helper: what counts as a password: $_o"
+_o="$(python3 - "$_d592/lfs" "$_T592" 2>&1 <<'PY592'
+import sys, types
+m = types.ModuleType("lfs"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), "lfs", "exec"), m.__dict__)
+print(" ".join("%s%s" % (u, "+" if m._tree_has_password(sys.argv[2], u) else "-") for u in "root a b c d e f nosuch".split()))
+PY592
+)"
+[ "$_o" = "root- a+ b- c- d+ e- f+ nosuch-" ] || _p="$_p;lfs: what counts as a password: $_o"
+# the prompt in the build's chroot
+bash -c "$(sed -n '/^_bashrc_text()/,/^}/p' "$_d592/lfs-helper")"'; _bashrc_text' > "$_T592/bashrc"
+_o="$(env -i HOME=/ LFS_IN_CHROOT=1 bash -c 'PS1="x "; EUID=0 . "$1" >/dev/null 2>&1; printf "%s" "$PS1"' _ "$_T592/bashrc")"
+case "$_o" in *"CHROOT: "*) ;; *) _p="$_p;no CHROOT in the chroot's prompt: $_o" ;; esac
+if [ "$(stat -c %d:%i / 2>/dev/null)" = "$(stat -c %d:%i /proc/1/root/. 2>/dev/null)" ]; then
+    _o="$(env -i HOME=/ bash -c 'PS1="x "; . "$1" >/dev/null 2>&1; printf "%s" "$PS1"' _ "$_T592/bashrc")"
+    case "$_o" in *"CHROOT: "*) _p="$_p;CHROOT in a prompt outside a chroot" ;; esac
+fi
+rm -rf "$_T592"
+grep -q '^_SS_BEFORE_BUILD="tools,build,dev,boot,network"$' "$_d592/lfs-helper" || _p="$_p;the network section comes after check net-wifi"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "a password is a crypt hash (x is none); the chroot's prompt says CHROOT; [network] comes back before the wifi check"
+fi
+
+# ---- an orange CHROOT; an earlier bashrc, unedited, is replaced  (1.14.593) #
+# "maybe make the CHROOT orange."  And the 1.14.592 /etc/bashrc the user
+# has now must make way for it on the next install-profile -- unedited
+# only; an edited one is theirs.
+_p=""
+_d593="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_T593="$(mktemp -d)"
+bash -c "$(sed -n '/^_bashrc_text()/,/^}/p' "$_d593/lfs-helper")"'; _bashrc_text' > "$_T593/bashrc"
+_o="$(env -i HOME=/ LFS_IN_CHROOT=1 bash -c 'PS1="x "; . "$1" >/dev/null 2>&1; printf "%s" "$PS1"' _ "$_T593/bashrc")"
+case "$_o" in *'\[\e[1;38;5;208m\]CHROOT: '*) ;; *) _p="$_p;CHROOT is not orange: $_o" ;; esac
+case "$_o" in *'CHROOT: \[\e[1;3'[12]'m\]\u'*) ;; *) _p="$_p;the user name lost its colour after CHROOT: $_o" ;; esac
+_fn="$(sed -n '/^_bashrc_text()/,/^}/p; /^_bashrc_short_old()/,/^}/p; /^_write_if_absent()/,/^}/p; /^install_shell_startup_files()/,/^}/p' "$_d593/lfs-helper")"
+_run593() { SNAP_ROOT="$_T593" bash -c "$_fn"'
+ok() { echo "$*"; }; warn() { echo "W $*"; }; detail() { :; }; note() { :; }; say() { :; }
+soft() { local _m="$1"; shift; [ "$1" = -- ] && shift; "$@"; }; real_chmod() { chmod "$@"; }
+install_shell_startup_files' 2>&1; }
+mkdir -p "$_T593/etc"
+# 1.14.592's text: today's without the orange
+sed -e '/^ORANGE=/d' -e 's/"\${ORANGE}CHROOT: "/"CHROOT: "/' \
+    -e 's/PS1="\$_chroot\$RED\\u/PS1="$RED$_chroot\\u/' -e 's/PS1="\$_chroot\$GREEN\\u/PS1="$GREEN$_chroot\\u/' \
+    -e 's/unset RED GREEN ORANGE NORMAL _chroot/unset RED GREEN NORMAL _chroot/' \
+    -e '/^# Prompt: red for root/,/^NORMAL=/c\
+# Prompt: red for root, green for everyone else -- and CHROOT: in front\
+# inside a chroot (the build'"'"'s: lfs sets LFS_IN_CHROOT; any other: / is not\
+# init'"'"'s root, which root can see).\
+NORMAL="\\[\\e[0m\\]"' "$_T593/bashrc" > "$_T593/etc/bashrc"
+[ "$(md5sum < "$_T593/etc/bashrc" | cut -d' ' -f1)" = b9441704035e4628fadd31e16600ab7b ] \
+    || _p="$_p;the test could not rebuild 1.14.592's bashrc"
+_o="$(_run593)"
+cmp -s "$_T593/etc/bashrc" "$_T593/bashrc" || _p="$_p;the unedited 1.14.592 bashrc is not replaced"
+case "$_o" in *"of an earlier release (unedited)"*) ;; *) _p="$_p;the replacement is not said: $_o" ;; esac
+_o="$(_run593)"
+case "$_o" in *replacing*) _p="$_p;the current bashrc is replaced again: $_o" ;; esac
+echo "# mine" >> "$_T593/etc/bashrc"; cp "$_T593/etc/bashrc" "$_T593/mine"
+_run593 >/dev/null
+cmp -s "$_T593/etc/bashrc" "$_T593/mine" || _p="$_p;an edited bashrc was replaced"
+rm -rf "$_T593"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "CHROOT is orange in the prompt; an unedited earlier bashrc makes way, an edited one stays"
+fi
+
+# ---- your tools after an update; mirror on a plugged-in screen; quiet app-users  (1.14.594) #
+# "cursor dose not change the cursor" -- its help was 1.14.562's: make
+# install copies stacks/mytools/, the mytools step installs them, and
+# nothing said so.  mirror: "as soon as u plug in a display it will get a
+# new workspace. so the mirror failed".  app-users: twenty bare
+# "access: display" lines.
+_p=""
+_d594="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_T594="$(mktemp -d)"
+# make install names the tools that differ, and the step
+mkdir -p "$_T594/r/usr/bin" "$_T594/r/usr/sbin"
+cp "$_d594/stacks/mytools/wifi" "$_T594/r/usr/bin/wifi"
+echo old > "$_T594/r/usr/bin/cursor"
+_o="$(cd "$_d594" && make -s install DESTDIR="$_T594/r" 2>&1)"
+printf '%s\n' "$_o" | grep -qx '    changed: cursor' || _p="$_p;make install does not name the changed tool: $(printf '%s' "$_o" | grep -A3 mytools)"
+printf '%s\n' "$_o" | grep -q '^    new:.* mirror' || _p="$_p;make install does not name a new tool"
+printf '%s\n' "$_o" | grep -qF 'packagemanager stack base --only mytools --run' || _p="$_p;make install does not say the step"
+cp "$_d594/stacks/mytools/cursor" "$_T594/r/usr/bin/cursor"
+_o="$(cd "$_d594" && make -s install DESTDIR="$_T594/r" 2>&1)"
+printf '%s\n' "$_o" | grep -q 'changed:' && _p="$_p;make install names a tool that is current"
+rm -rf "$_T594/r"
+# mirror: the laptop's screen though the focus is on the new one; the
+# window moved there and made full screen when it is elsewhere
+mkdir -p "$_T594/m" "$_T594/run"
+cat > "$_T594/m/swaymsg" <<'SW594'
+#!/bin/bash
+case "$*" in
+  "-t get_outputs -r") echo '[{"name":"eDP-1","active":true,"focused":false,"make":"BOE","model":"x","current_mode":{"width":1920,"height":1200}},{"name":"HDMI-A-1","active":true,"focused":true,"make":"LG","model":"y","current_mode":{"width":1920,"height":1080}}]' ;;
+  "-t get_tree -r")
+    p="$(pgrep -x wl-mirror | head -n1)"; p="${p:-0}"
+    if [ -f "$MIRROR_LOG.moved" ]; then o1=0; o2="{\"pid\":$p,\"fullscreen_mode\":1}"; else o1="{\"pid\":$p,\"fullscreen_mode\":0}"; o2=0; fi
+    echo "{\"nodes\":[{\"type\":\"output\",\"name\":\"eDP-1\",\"nodes\":[{\"type\":\"workspace\",\"nodes\":[$o1]}]},{\"type\":\"output\",\"name\":\"HDMI-A-1\",\"nodes\":[{\"type\":\"workspace\",\"nodes\":[$o2]}]}]}" ;;
+  *"move container to output HDMI-A-1"*"fullscreen enable"*) echo "swaymsg $*" >> "$MIRROR_LOG"; touch "$MIRROR_LOG.moved" ;;
+  *) echo "swaymsg $*" >> "$MIRROR_LOG" ;;
+esac
+SW594
+cat > "$_T594/m/wl-mirror" <<'WM594'
+#!/bin/bash
+echo "wl-mirror $*" >> "$MIRROR_LOG"
+[ -n "${WM_FAIL:-}" ] && { echo "error: no such output"; exit 1; }
+sleep 5
+WM594
+chmod 755 "$_T594/m/swaymsg" "$_T594/m/wl-mirror"
+if ! pgrep -u "$(id -u)" -x wl-mirror >/dev/null 2>&1; then
+_o="$(PATH="$_T594/m:$PATH" MIRROR_LOG="$_T594/log" XDG_RUNTIME_DIR="$_T594/run" bash "$_d594/stacks/mytools/mirror" 2>&1)"
+grep -qxF 'wl-mirror --fullscreen-output HDMI-A-1 eDP-1' "$_T594/log" 2>/dev/null || _p="$_p;mirror does not show the laptop's screen: $(tr '\n' ' ' < "$_T594/log" 2>/dev/null) $_o"
+grep -q 'move container to output HDMI-A-1, fullscreen enable' "$_T594/log" 2>/dev/null || _p="$_p;a mirror window elsewhere is not moved: $_o"
+grep -qxF 'swaymsg focus output eDP-1' "$_T594/log" 2>/dev/null || _p="$_p;the keyboard stays on the screen the mirror covers"
+case "$_o" in *"not full screen"*) _p="$_p;mirror says it failed after the move: $_o" ;; esac
+PATH="$_T594/m:$PATH" MIRROR_LOG="$_T594/log" bash "$_d594/stacks/mytools/mirror" off >/dev/null 2>&1
+_o="$(PATH="$_T594/m:$PATH" MIRROR_LOG="$_T594/log" XDG_RUNTIME_DIR="$_T594/run" WM_FAIL=1 bash "$_d594/stacks/mytools/mirror" 2>&1)"
+case "$_o" in *"error: no such output"*) ;; *) _p="$_p;mirror hides why wl-mirror stopped: $_o" ;; esac
+fi
+# app-users: user setup --quiet says no bare "access:"
+_o="$(PKGUSR_CONFIG=/dev/null python3 - "$_d594/packagemanager" 2>&1 <<'PY594'
+import sys, types, argparse
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+m._resolve_shared_level(argparse.Namespace(access="display", quiet=True))
+print("--")
+m._resolve_shared_level(argparse.Namespace(access="display", quiet=False))
+PY594
+)"
+case "$_o" in *"access: display"*"--"*) _p="$_p;user setup --quiet prints access:" ;; esac
+case "$_o" in *"--"*"access: display"*) ;; *) _p="$_p;user setup no longer says the access: $_o" ;; esac
+rm -rf "$_T594"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "make install names your tools that differ; mirror shows the laptop, full screen where it belongs, and says why it stopped; app-users quiet"
+fi
+
+# ---- cursor: root once, then the desktop user's; mytools lists your tools  (1.14.595) #
+# "wokring, but im getting asked each time for a password,... if possible
+# allow it the default user always."  And "a command that shows me all of
+# thoose scripts we have (mirror, cursor, ...) and what they do".
+_p=""
+_d595="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_T595="$(mktemp -d)"
+if [ "$(id -u)" = 0 ] && id nobody >/dev/null 2>&1; then
+    chmod 755 "$_T595"; mkdir -p "$_T595/c/etc/pkgusr" "$_T595/c/etc/glib-2.0/settings" "$_T595/c/usr/share/glib-2.0/schemas" "$_T595/h"
+    echo nobody > "$_T595/c/etc/pkgusr/desktop-user"
+    printf '[org/gnome/desktop/wm/preferences]\nbutton-layout=x\n' > "$_T595/c/etc/glib-2.0/settings/defaults"
+    printf '# written by `cursor`\n[org.gnome.desktop.interface]\ncursor-size=48\n' > "$_T595/c/usr/share/glib-2.0/schemas/90_cursor.gschema.override"
+    _o="$(HOME="$_T595/h" CURSOR_ROOT="$_T595/c" PATH="/nonexistent-595:$PATH" bash "$_d595/stacks/mytools/cursor" --system Adwaita 48 2>&1)"
+    [ "$(stat -c %U "$_T595/c/etc/sysconfig/cursor" 2>/dev/null)" = nobody ] || _p="$_p;the setting is not handed to the desktop user: $_o"
+    [ "$(stat -c %U "$_T595/c/usr/share/icons/default/index.theme" 2>/dev/null)" = nobody ] || _p="$_p;the default theme is not the desktop user's"
+    grep -qx 'button-layout=x' "$_T595/c/etc/glib-2.0/settings/defaults" || _p="$_p;other GSettings defaults were lost"
+    grep -q 'export GSETTINGS_BACKEND=keyfile' "$_T595/c/etc/profile.d/cursor.sh" || _p="$_p;the login does not pick the keyfile backend"
+    [ ! -e "$_T595/c/usr/share/glib-2.0/schemas/90_cursor.gschema.override" ] || _p="$_p;the old schema override stays"
+    chmod -R a+rX "$_T595"; chmod 777 "$_T595/h"
+    _o="$(su -s /bin/bash nobody -c "HOME='$_T595/h' CURSOR_ROOT='$_T595/c' bash '$_d595/stacks/mytools/cursor' 32" </dev/null 2>&1)"
+    case "$_o" in *password*) _p="$_p;the desktop user is asked for a password: $_o" ;; esac
+    grep -qx 'XCURSOR_SIZE=32' "$_T595/c/etc/sysconfig/cursor" || _p="$_p;the desktop user cannot change it: $_o"
+    [ "$(grep -c '^cursor-size=' "$_T595/c/etc/glib-2.0/settings/defaults")" = 1 ] && grep -qx 'cursor-size=32' "$_T595/c/etc/glib-2.0/settings/defaults" \
+        || _p="$_p;GTK's default is not changed once: $(tr '\n' '|' < "$_T595/c/etc/glib-2.0/settings/defaults")"
+    # --setup: a setting that exists comes up to date; none, nothing
+    rm -f "$_T595/c/etc/profile.d/cursor.sh"
+    HOME="$_T595/h" CURSOR_ROOT="$_T595/c" bash "$_d595/stacks/mytools/cursor" --setup >/dev/null 2>&1
+    grep -q GSETTINGS_BACKEND "$_T595/c/etc/profile.d/cursor.sh" 2>/dev/null || _p="$_p;--setup does not bring a setting up to date"
+    grep -qx 'XCURSOR_SIZE=32' "$_T595/c/etc/sysconfig/cursor" || _p="$_p;--setup changed the size"
+    mkdir -p "$_T595/e"
+    HOME="$_T595/h" CURSOR_ROOT="$_T595/e" bash "$_d595/stacks/mytools/cursor" --setup >/dev/null 2>&1
+    [ ! -e "$_T595/e/etc/sysconfig/cursor" ] || _p="$_p;--setup makes a setting nobody asked for"
+fi
+grep -q '/usr/bin/cursor --setup' "$_d595/stacks/mytools.sh" || _p="$_p;the mytools step does not hand the cursor over"
+# mytools: your tools with what they do, where, and changed ones
+_R="$_T595/m"
+mkdir -p "$_R/etc/pkgusr/stacks" "$_R/usr/bin" "$_R/usr/sbin" "$_R/usr/share/man/man1" "$_R/usr/share/lfs-pkgusr"
+cp -r "$_d595/stacks/mytools" "$_R/etc/pkgusr/stacks/"
+echo me > "$_R/etc/pkgusr/desktop-user"
+cp "$_d595/stacks/mytools/mirror" "$_R/usr/bin/mirror"
+echo '#!/bin/bash' > "$_R/usr/bin/cursor"
+cp "$_d595/stacks/mytools/microphone" "$_R/usr/sbin/microphone"
+printf '\177ELF' > "$_R/usr/bin/seatd-me"
+printf 'lfs\n' > "$_R/usr/share/lfs-pkgusr/tools"
+printf '.TH LFS 1\n.SH NAME\nlfs \\- build the system\n' > "$_R/usr/share/man/man1/lfs.1"
+_o="$(MYTOOLS_ROOT="$_R" bash "$_d595/stacks/mytools/mytools" 2>&1)"
+printf '%s\n' "$_o" | grep -qE '^  mirror +one screen shown on another' || _p="$_p;mytools does not say what mirror does: $_o"
+printf '%s\n' "$_o" | grep -qE '^  microphone .*\[root\]' || _p="$_p;mytools does not mark a root tool"
+printf '%s\n' "$_o" | grep -qE '^  seatd-me +the seat for sway' || _p="$_p;mytools does not find a built tool under its name"
+printf '%s\n' "$_o" | grep -qE '^  zzz .*\[not installed\]' || _p="$_p;mytools does not say a tool is not installed"
+printf '%s\n' "$_o" | grep -qE 'changed since installed: cursor$' || _p="$_p;mytools does not name a changed tool: $(printf '%s' "$_o" | grep changed)"
+printf '%s\n' "$_o" | grep -qE '^  lfs +build the system$' || _p="$_p;mytools does not list the system's tools"
+_o="$(MYTOOLS_ROOT="$_R" bash "$_d595/stacks/mytools/mytools" mirror 2>&1)"
+printf '%s\n' "$_o" | grep -qE '^  mirror off +stop it$' || _p="$_p;mytools <name> does not show its usage: $_o"
+_o="$(MYTOOLS_ROOT="$_R" bash "$_d595/stacks/mytools/mytools" nope 2>&1)"
+case "$_o" in *"no tool 'nope'"*) ;; *) _p="$_p;mytools nope: $_o" ;; esac
+grep -q "^'file|mytools|mytools|/usr/bin|'" "$_d595/stacks/mytools/install_mytools" || _p="$_p;mytools is not installed by its step"
+# every tool shipped here says what it is
+for _f in "$_d595"/stacks/mytools/*; do
+    _n="${_f##*/}"; [ "$_n" = install_mytools ] && continue
+    head -n 12 "$_f" | grep -qE "^(# |\"\"\")$_n -- " || _p="$_p;$_n has no '# $_n -- what it does' line"
+done
+rm -rf "$_T595"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "cursor: root's password once, then the desktop user's (GSettings keyfile defaults); mytools lists every tool and what it does"
+fi
+
+# ---- zzz test, zzz hibernate shutdown, and a log of going down and back  (1.14.596) #
+# "the commands on 3. are kinda trash" -- echo test_resume > /sys/power/disk,
+# zzz hibernate, echo platform back.  zzz does it itself now, and logs both
+# ends, so a black screen at power-on can be read afterwards.
+_p=""
+_T596="$(mktemp -d)"
+_zz="$(cd "$(dirname "$LFS_TOOL")" && pwd)/stacks/mytools/zzz"
+printf 'MemTotal: 8000000 kB\nMemAvailable: 6000000 kB\nSwapTotal: 4000000 kB\nSwapFree: 4000000 kB\n' > "$_T596/mi"
+echo 'ro resume=PARTUUID=x' > "$_T596/cmd"
+printf '#!/bin/sh\necho "$*" >> "%s/log"\n' "$_T596" > "$_T596/lg"; chmod 755 "$_T596/lg"
+_z596() { ZZZ_STATE="$_T596/state" ZZZ_DISK="$_T596/disk" ZZZ_CMDLINE="$_T596/cmd" ZZZ_MEMINFO="$_T596/mi" ZZZ_LOGGER="$_T596/lg" bash "$_zz" "$@" 2>&1; }
+_reset596() { echo 'freeze mem disk' > "$_T596/state"; echo '[platform] shutdown reboot suspend test_resume' > "$_T596/disk"; : > "$_T596/log"; }
+# a file is no sysfs: what was written last is what it holds
+_reset596
+_o="$(_z596 test)"; _rc=$?
+[ "$_rc" = 0 ] && [ "$(cat "$_T596/state")" = disk ] || _p="$_p;zzz test does not hibernate: $_o"
+[ "$(cat "$_T596/disk")" = platform ] || _p="$_p;zzz test leaves the mode at $(cat "$_T596/disk")"
+grep -qx -- '-t zzz going down (hibernate, mode test_resume)' "$_T596/log" && grep -qx -- '-t zzz back (hibernate, mode test_resume)' "$_T596/log" \
+    || _p="$_p;zzz test does not log going down and back: $(tr '\n' '|' < "$_T596/log")"
+case "$_o" in *"zzz test: back"*) ;; *) _p="$_p;zzz test does not say it came back: $_o" ;; esac
+_reset596
+_o="$(_z596 hibernate shutdown)"
+[ "$(cat "$_T596/state")" = disk ] && [ "$(cat "$_T596/disk")" = platform ] && grep -q 'mode shutdown' "$_T596/log" \
+    || _p="$_p;zzz hibernate shutdown: $(cat "$_T596/disk") $_o"
+case "$_o" in *"wait a minute before the"*"grep 'zzz:' /var/log/sys.log"*) ;; *) _p="$_p;hibernate does not say how to read a black screen: $_o" ;; esac
+_reset596
+_o="$(_z596 hibernate)"
+[ "$(cat "$_T596/disk")" = '[platform] shutdown reboot suspend test_resume' ] || _p="$_p;plain hibernate touched the mode"
+grep -q 'going down (hibernate, mode platform)' "$_T596/log" || _p="$_p;plain hibernate does not log its mode"
+_reset596
+_o="$(_z596 hibernate foo)"; _rc=$?
+[ "$_rc" = 1 ] && [ "$(cat "$_T596/state")" = 'freeze mem disk' ] || _p="$_p;zzz hibernate foo hibernated: $_o"
+echo '[platform] shutdown reboot' > "$_T596/disk"
+_o="$(_z596 test)"; _rc=$?
+[ "$_rc" = 1 ] && [ "$(cat "$_T596/state")" = 'freeze mem disk' ] || _p="$_p;zzz test without test_resume hibernated: $_o"
+case "$_o" in *"no hibernation mode 'test_resume'"*) ;; *) _p="$_p;zzz test does not say the kernel lacks it: $_o" ;; esac
+_reset596
+_o="$(_z596 status)"
+case "$_o" in *"mode platform; a try without the power-off: zzz test"*) ;; *) _p="$_p;zzz status does not name the mode and the test: $_o" ;; esac
+rm -rf "$_T596"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "zzz test and zzz hibernate shutdown set the mode and set it back; going down and back are logged"
+fi
+
+# ---- after a wake, the Wi-Fi the wake took down comes back up  (1.14.597) #
+# The real hibernate woke: "mt7925e ... Message 00020015 (seq 7) timeout ...
+# Hardware became unavailable upon resume ... wiphy_resume returns -110" --
+# cfg80211 closed wlp194s0, the driver reloaded its firmware, and nothing
+# set the interface up again.  syswatch (root) does, after any wake.
+_p=""
+_T597="$(mktemp -d)"
+mkdir -p "$_T597/net/wlp194s0/wireless" "$_T597/net/wlan9/phy80211" "$_T597/net/enp1"
+echo 0x1003 > "$_T597/net/wlp194s0/flags"; echo 0x1002 > "$_T597/net/wlan9/flags"; echo 0x1003 > "$_T597/net/enp1/flags"
+printf '#!/bin/sh\necho "$*" >> "%s/ip.log"\n[ -n "$IP_FIXES" ] && echo 0x1003 > "%s/net/$4/flags"\nexit 0\n' "$_T597" "$_T597" > "$_T597/ip"
+chmod 755 "$_T597/ip"
+_o="$(SYSWATCH_NET="$_T597/net" SYSWATCH_IP="$_T597/ip" python3 - "$(cd "$(dirname "$LFS_TOOL")" && pwd)/stacks/mytools/syswatch" "$_T597" 2>&1 <<'PY597'
+import sys, types, os
+m = types.ModuleType("sw"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), "sw", "exec"), m.__dict__)
+T = sys.argv[2]
+logs = []; m.log = logs.append
+clock = [100.0]; m.asleep_total = lambda: clock[0]
+def flags(n, v): open(os.path.join(T, "net", n, "flags"), "w").write(v + "\n")
+w = m.Wake()
+print("was_up", sorted(w.was_up))
+# no wake: nothing done
+w.check(now=0); print("quiet", logs, os.path.exists(os.path.join(T, "ip.log")))
+# a wake that took wlp194s0 down; the driver still resetting: ip does not fix it
+flags("wlp194s0", "0x1002"); clock[0] = 400.0
+busy = w.check(now=10); print("busy", busy, logs[-1])
+print("tried", open(os.path.join(T, "ip.log")).read().split("\n")[0])
+# the driver back: up again
+os.environ["IP_FIXES"] = "1"; w.check(now=12); print("back", logs[-1], sorted(w.was_up))
+# wlan9 was down before: never touched
+print("wlan9", "wlan9" in open(os.path.join(T, "ip.log")).read())
+# a wake where it never comes back: given up after WAKE_RETRY, said how
+del os.environ["IP_FIXES"]; flags("wlp194s0", "0x1002"); clock[0] = 900.0
+w.check(now=20); w.check(now=20 + m.WAKE_RETRY + 1); print("gave", logs[-1])
+PY597
+)"
+case "$_o" in *"was_up ['wlp194s0']"*) ;; *) _p="$_p;syswatch does not see which wireless interfaces are up: $_o" ;; esac
+case "$_o" in *"quiet [] False"*) ;; *) _p="$_p;syswatch acts with no wake: $_o" ;; esac
+case "$_o" in *"busy True woke after 300 s asleep"*) ;; *) _p="$_p;syswatch does not notice the wake: $_o" ;; esac
+case "$_o" in *"tried link set dev wlp194s0 up"*) ;; *) _p="$_p;syswatch does not set the interface up: $_o" ;; esac
+case "$_o" in *"back wlp194s0: up again after the wake ['wlp194s0']"*) ;; *) _p="$_p;syswatch does not say it is back: $_o" ;; esac
+case "$_o" in *"wlan9 False"*) ;; *) _p="$_p;syswatch set up an interface that was down before: $_o" ;; esac
+case "$_o" in *"gave wlp194s0: still down 60 s after the wake -- by hand: ip link set dev wlp194s0 up"*) ;; *) _p="$_p;syswatch does not give up and say how: $_o" ;; esac
+grep -q 'wake = Wake()' "$(dirname "$LFS_TOOL")/stacks/mytools/syswatch" && grep -q 'busy = wake.check()' "$(dirname "$LFS_TOOL")/stacks/mytools/syswatch" \
+    || _p="$_p;the daemon loop does not check for wakes"
+rm -rf "$_T597"
+if [ -n "$_p" ]; then
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+else
+    ok "syswatch: after a wake, a wireless interface the wake took down is set up again; one down before is left"
 fi
 
 #@@ SUMMARY @@ -- everything below runs whichever blocks were selected

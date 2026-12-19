@@ -1,12 +1,12 @@
-lfs-pkgusr 1.14.591: one /etc/bashrc, one writer
+lfs-pkgusr 1.14.597: after a wake, the Wi-Fi the wake took down comes back up
 
-- lfs-helper install-profile writes the full /etc/bashrc (BLFS's page:
-  colours, prompt, bash-completion, user names after su), and replaces the
-  short one it wrote before when it is unedited.  The shell-env step runs
-  it instead of writing its own -- the full run left /etc/bashrc.new
-  beside the short one.
-- lfs-kernel boot-entry: the config's name printed once.
-- Tests: one new block; one older block follows.  937 / 0.
+- syswatch: notices every wake (suspend or hibernation) and sets a
+  wireless interface back up that was up before the sleep and is down
+  after it -- the MT7925 driver fails its restore after hibernation,
+  resets itself, and leaves the interface closed.  Tries for a minute,
+  logs the wake and the result; an interface that was down stays down.
+- README: what syswatch does after a wake.
+- Tests: one new block.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011fX6Wu4ytSyonAjwWr4mSA

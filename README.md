@@ -141,7 +141,7 @@ in `/root` (where `lfs-backup create` puts it), or what
 Found nothing, `--setup-system` asks before the build.
 
 It asks for the passwords first, then runs unattended:
-- Before the build only what it reads comes back (`tools`, `build`, `dev`, `boot`); the rest after it, so no package finds your file in its way.
+- Before the build only what it reads comes back (`tools`, `build`, `dev`, `boot`, `network`); the rest after it, so no package finds your file in its way.
 - The merge takes the backup's files. `/etc/fstab` gets the backup's mounts; `/` and swap stay. The account databases stay `.new` (`--ask`: one by one).
 - The kernel goes to `ESP_CHROOT` in `kernel.conf` (default: the host's directory + `-dev`, e.g. `EFI/NimGnu-dev`).
 - An account left without a password ("enter = later") gets a fat reminder at the end.
@@ -524,16 +524,21 @@ One file per network in `/etc/sysconfig/wpa_supplicant/`. Settings
 keyboard stays on yours:
 
 ```sh
-mirror                  # the screen you are on, on the other one
+mirror                  # the laptop's screen on the other one
 mirror eDP-1 HDMI-A-1   # by name (mirror list)
 mirror region           # a part you draw with the mouse
 mirror off
 ```
 
 `cursor 48`, `cursor +`, `cursor -`, `cursor reset`: the cursor size, for
-every program and account. One setting (`/etc/sysconfig/cursor`, root's
-password asked) is read at every login, before sway, and by GTK; sway changes
-at once, other programs when they start again.
+every program and account. One setting (`/etc/sysconfig/cursor`) is read at
+every login, before sway, and by GTK; sway changes at once, other programs
+when they start again. Root's password is asked once; then the setting is the
+desktop user's.
+
+`mytools` lists all of these tools and the system's, each with what it does;
+`mytools <name>` shows how to use one. `make install` does not install them;
+it names the ones that changed. Then: `packagemanager stack base --only mytools --run`.
 
 ---
 
@@ -583,6 +588,20 @@ Hibernation needs three things, and `zzz status` checks them:
    was made again: `lfs-kernel boot-entry --run`. It also sets `resume=` in
    a `menuentry` of `refind.conf` that loads this kernel (those boot with
    their own options line; a copy is kept as `refind.conf.bak`).
+
+When waking from hibernation fails:
+
+- `zzz test` writes the image and reads it back at once, without the
+  power-off. Back: the drivers are fine, and the problem is the power-on.
+- `zzz hibernate shutdown` powers off plainly instead of the firmware's own
+  way.
+- After a black screen, wait a minute before the power button. Then
+  `grep 'zzz:' /var/log/sys.log`: a `back` line means the system woke and
+  only the picture was missing.
+
+After any wake, syswatch sets a wireless interface the wake took down back
+up (the MT7925 driver loses it after hibernation). It logs `woke after ...`
+and `up again`.
 
 ### Your login account
 

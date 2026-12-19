@@ -1,0 +1,117 @@
+#!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.595)
+# mytools -- your tools and the system's, each with what it does.
+#
+#   mytools            every tool: its name, what it does, where it is
+#   mytools <name>     how to use one (the usage lines of its own header)
+#
+# "id like to have a command that shows me all of thoose scripts we have
+# (mirror, cursor, ...) and what they do".  Your tools are the SOURCES of
+# stacks/mytools/install_mytools -- the mytools step installs them; each
+# says what it is in its first lines ("# <name> -- what it does").  The
+# system's tools are the lfs-pkgusr ones, each with a man page.  Nothing is
+# run to find out: the tools are read, not started.
+set -u
+
+R="${MYTOOLS_ROOT:-}"            # tests: a tree instead of /
+SRC="$R/etc/pkgusr/stacks/mytools"
+MAN="$R/usr/share/man/man1"
+LIST="$R/usr/share/lfs-pkgusr/tools"
+ME="$(head -n1 "$R/etc/pkgusr/desktop-user" 2>/dev/null)"
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then B=$'\e[1m'; D=$'\e[2m'; N=$'\e[0m'; else B=""; D=""; N=""; fi
+
+# kind|name|url|dest|build, one per SOURCES line (read, not run)
+sources() {
+    sed -n "s/^'\(\(file\|raw\|tar\|git\)|[^']*\)'\$/\1/p" "$SRC/install_mytools" 2>/dev/null
+}
+# where it is installed: dest/name, or the -o name of a build (seatd-<you>)
+installed() {   # <name> <dest> <build>
+    local n="$1" d="${2:-/usr/bin}" b="$3" o
+    case "$b" in
+        *'-o $OUT/'*) o="${b##*-o \$OUT/}"; o="${o%% *}"; n="${o//\$DESKTOP_USER/$ME}" ;;
+    esac
+    [ -e "$R$d/$n" ] && printf '%s\n' "$R$d/$n"
+}
+# what it does: "# <name> -- ..." (or a docstring's) in its first lines;
+# else the "# <name>: ..." line above its SOURCES entry
+describe() {   # <name> <file>
+    local n="$1" f="$2" l
+    if [ -n "$f" ] && [ -r "$f" ] && head -c 2000 "$f" 2>/dev/null | grep -qI .; then
+        l="$(head -n 12 "$f" | sed -n "s/^\(# \|\"\"\"\)$n -- //p" | head -n1)"
+        [ -n "$l" ] && { printf '%s\n' "$l"; return; }
+    fi
+    l="$(sed -n "s/^# $n: //p" "$SRC/install_mytools" 2>/dev/null | head -n1)"
+    printf '%s\n' "${l:--}"
+}
+# the usage lines of a header: from the first "  <name> ..." to the blank
+usage_of() {   # <name> <file>
+    awk -v n="$1" '
+        st == 0 && ($0 ~ "^# " n " -- " || $0 ~ "^\"\"\"" n " -- ") { st = 1; doc = ($0 ~ /^"""/); next }
+        st == 0 { next }
+        { l = $0
+          if (!doc) { if (l !~ /^#/) exit; sub(/^# ?/, "", l) } else if (l ~ /"""/) exit }
+        l ~ /^AI-modified:/ { next }
+        st == 1 && l ~ ("^  +" n "([[:space:]]|$)") { st = 2 }
+        st == 2 && l ~ /^[[:space:]]*$/ { exit }
+        st == 2 { print l; got = 1 }
+        END { exit !got }' "$2"
+}
+
+list() {
+    local kind n url dest build f d changed="" w=14
+    echo "${B}your tools${N}  ${D}(mytools <name>: how to use one)${N}"
+    while IFS='|' read -r kind n url dest build; do
+        [ -n "$n" ] || continue
+        f="$(installed "$n" "$dest" "$build")"
+        d="$(describe "$n" "${f:-$([ "$kind" = file ] && echo "$SRC/$url")}")"
+        local name="${f##*/}"; name="${name:-$n}"
+        local tag=""
+        [ -n "$f" ] || tag=" ${D}[not installed]${N}"
+        case "$f" in */sbin/*) tag=" ${D}[root]${N}" ;; esac
+        printf '  %-*s %s%s\n' "$w" "$name" "$d" "$tag"
+        if [ "$kind" = file ] && [ -n "$f" ] && ! cmp -s "$SRC/$url" "$f"; then
+            changed="$changed $n"
+        fi
+    done < <(sources | sort -t'|' -k2,2)
+    if [ -n "$changed" ]; then
+        echo "  ${B}changed since installed:${N}$changed"
+        echo "    packagemanager stack base --only mytools --run"
+    fi
+    echo
+    echo "${B}the system's tools${N}  ${D}(man <name>)${N}"
+    local t desc
+    while IFS= read -r t; do
+        [ -n "$t" ] || continue
+        desc="$(sed -n '/^\.SH NAME/{n;p;q}' "$MAN/$t.1" 2>/dev/null | sed 's/\\-/-/g; s/^[^ ]* - //')"
+        printf '  %-*s %s\n' "$w" "$t" "${desc:--}"
+    done < "$LIST"
+    echo "  ${D}the guides: man lfs-pkgusr, man lfs-pkgusr-build${N}"
+}
+
+one() {   # <name>
+    local n="$1" kind m url dest build f
+    while IFS='|' read -r kind m url dest build; do
+        f="$(installed "$m" "$dest" "$build")"
+        [ "$m" = "$n" ] || [ "${f##*/}" = "$n" ] || continue
+        [ -n "$f" ] || { [ "$kind" = file ] && f="$SRC/$url"; }
+        echo "${B}$n${N} -- $(describe "$m" "$f")"
+        echo
+        if [ -n "$f" ] && usage_of "$m" "$f"; then :; else
+            echo "  (no usage lines in its header -- ${f:-it is not installed})"
+        fi
+        return 0
+    done < <(sources)
+    if grep -qx "$n" "$LIST" 2>/dev/null; then
+        echo "$n is one of the system's tools:  man $n   ($n --help)"
+        return 0
+    fi
+    echo "mytools: no tool '$n' -- mytools: the list" >&2
+    return 1
+}
+
+case "${1:-}" in
+    "")              list ;;
+    -h|--help|help)  sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *)               one "$1" ;;
+esac

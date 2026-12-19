@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.588)
+# AI-modified: Claude Opus 5.5 (1.14.595)
 ############################################
 ### mytools -- everything of your own, under one package user
 ###
@@ -22,7 +22,7 @@ pkg=''
 md5_sum=''
 info='Personal scripts and programs: the seatd-user wrapper, sway_start, the wifi script, the webcam, microphone and lid switches, and the sway helper programs.'
 installed_content=('installed_programs')
-installed_programs='wifi, sway_start, webcam, microphone, lid, cursor, mirror'
+installed_programs='wifi, sway_start, webcam, microphone, lid, zzz, syswatch, image_to_text, cursor, mirror, mytools'
 
 # ---------------------------------------------------------------------------
 # SOURCES -- one line per thing.  Fields, separated by '|':
@@ -47,6 +47,7 @@ SOURCES=(
 # one wpa_supplicant, its own dhcpcd, `wifi remove`, passwords stored as
 # wpa_passphrase keys.  The old copy came from scripts/Administration/wifi.
 'file|wifi|wifi|/usr/bin|'
+# sway_start: starts sway through your seatd wrapper (the `sway` alias)
 'raw|sway_start|https://git.christianimmanuel.de/scripts/raw/Administration/sway_start|/usr/bin|'
 # Camera and microphone stay unloaded until switched on: `webcam enable`,
 # `microphone enable` load the modules, `disable` removes them again.  Root
@@ -62,12 +63,15 @@ SOURCES=(
 # script and settings come from the services stack's syswatch step.
 'file|syswatch|syswatch|/usr/sbin|'
 'file|image_to_text|image_to_text|/usr/bin|'
-# cursor: the mouse cursor's size on the fly -- sway draws it, so one
-# `seat * xcursor_theme` reaches every program and every account (1.14.562)
+# cursor: the mouse cursor's size for every program and account (1.14.562;
+# before sway since 1.14.589; no password after the first time, 1.14.595)
 'file|cursor|cursor|/usr/bin|'
 # mirror: one screen full screen on the other -- wl-mirror, without the
 # click on its window (1.14.588)
 'file|mirror|mirror|/usr/bin|'
+# mytools: these tools and the system's, each with what it does (1.14.595)
+'file|mytools|mytools|/usr/bin|'
+# seatd-user: the seat for sway, yours alone -- setuid, compiled for you
 'tar|seatd-user|https://git.christianimmanuel.de/sway/seatd-user/archive/seatd-user.tar.gz|/usr/bin|gcc seatd-user.c -DSEATD_USER=$DESKTOP_USER -o $OUT/seatd-$DESKTOP_USER'
 # The sway helpers.  They are separate package users today; move them here by
 # uncommenting, then `packagemanager remove swas swov swbr browser`.

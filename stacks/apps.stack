@@ -1,6 +1,6 @@
 # apps.stack -- desktop applications: a document viewer, an image viewer, a
 # partition editor, an office suite, a mail client and Signal.
-# stack-version: 1.14.591
+# stack-version: 1.14.597
 # AI-modified: Claude Opus 5.5 (1.14.574)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack

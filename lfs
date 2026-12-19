@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.591)
+# AI-modified: Claude Opus 5.5 (1.14.597)
 # -*- coding: utf-8 -*-
 #
 # lfs -- Linux From Scratch book tool (follow one cached book)
@@ -61,7 +61,7 @@ except ImportError:
         "      packagemanager pip install beautifulsoup4\n")
     sys.exit(2)
 
-LFS_VERSION = "1.14.591"
+LFS_VERSION = "1.14.597"
 
 
 def _build_id():
@@ -6035,7 +6035,11 @@ def _tree_has_password(lfs, user):
             for line in f:
                 p = line.split(":")
                 if p[0] == user and len(p) > 1:
-                    return bool(p[1]) and p[1][0] not in "!*"
+                    # a crypt hash, nothing else (1.14.592): LFS's pwconv
+                    # leaves `x` there, which read as a password -- root
+                    # was never asked, and could not log in
+                    return bool(re.match(r"^\$[^$]+\$", p[1])
+                                or re.match(r"^[./0-9A-Za-z]{13}$", p[1]))
     except OSError:
         pass
     return False
