@@ -304,7 +304,8 @@ packagemanager install <pkg> --recursive --run   # missing deps only; installed 
 packagemanager update <pkg> --run
 packagemanager update onnxruntime    # a release (GitHub, NuGet, git tag): the newest; --run builds it
 packagemanager install <gitpkg> --reinstall --clean --run   # git packages: no book lookup
-packagemanager which-package /usr/bin/foo
+packagemanager which-package /usr/bin/foo   # its package, and the stack entry that installed it
+packagemanager stack <name> --status --full   # every entry and the programs it installed
 blfs order <pkg>                     # build order, dependencies first
 blfs sources <pkg>                   # download URLs
 packagemanager books                 # every cached book and who reads it
@@ -492,8 +493,10 @@ when the program ends -- no cache, cookies or history. Any `app` line gets
 that with `private=yes`.
 
 A launcher is never named like a system command it does not run (`~/bin`
-comes first in `PATH`): such a name is refused, and an old launcher of that
-name is removed. The git site's launcher is `git-nimbin`, not `git`.
+comes first in `PATH`, from `/etc/profile.d/zz-home-bin.sh`): such a name is
+refused, and an old launcher of that name is removed. A directory your
+`~/.bash_profile` puts in front hides them; `lfs-helper health` names it.
+Keep your own scripts elsewhere (`~/Data/bin`): `~/bin` is rewritten. The git site's launcher is `git-nimbin`, not `git`.
 
 A launcher's output can be piped: `image_to_text | wl-copy` reads a screen
 region you pick (tesseract, as `u_tesseract`, from `vision.stack`) and puts
@@ -563,7 +566,8 @@ One file per network in `/etc/sysconfig/wpa_supplicant/`. Settings
 
 ### Screens and cursor
 
-`mirror` (from `systemtools`) shows one screen full screen on another, and the
+`mirror` (from `systemtools`) shows one screen full screen on another, on
+workspace 10 there (`MIRROR_WORKSPACE=<n>`; empty: where it lands), and the
 keyboard stays on yours:
 
 ```sh
@@ -641,6 +645,15 @@ Hibernation needs three things, and `zzz status` checks them:
    a `menuentry` of `refind.conf` that loads this kernel (those boot with
    their own options line; a copy is kept as `refind.conf.bak`).
 
+More than one system on the disk: the power-on must boot the one that
+hibernated — `default_selection` naming its entry, or `+` (the last one
+booted). `zzz status` warns when the default boots another system. Never boot
+the other system while one is hibernated: both mount the data partition.
+
+`zzz status` (as root) also checks `resume_offset=` against the swap file and
+shows the last hibernations from the log, with a line when one did not come
+back.
+
 When waking from hibernation fails:
 
 - `zzz test` writes the image and reads it back at once, without the
@@ -700,9 +713,23 @@ enable`.
 Sound: `/etc/sysconfig/audio` says `AUDIO=alsa` (no server, the default),
 `pipewire` or `pulse` — asked by `lfs build-system session` (`lfs config
 audio`) and written into the built system. pipewire and pulseaudio stay installed for the apps
-that link them; nothing starts at boot. `exec audio-start` in the sway
-config starts what `AUDIO` names; `audio-start pulse` once for an app that
+that link them; nothing starts at boot. `exec audio-service` in the sway
+config starts what `AUDIO` names; `audio-service pulse` once for an app that
 needs it.
+
+Sound from several programs or accounts at once needs a server: with plain
+ALSA the first program holds the card. Switch:
+
+    AUDIO=pulse packagemanager stack sway --only sway-session --run
+
+`pulse` is pipewire with its PulseAudio side (browsers need it). The step
+makes the server ALSA's default too: it links pipewire's ALSA config into
+`/etc/alsa/conf.d` and turns a `pcm.!default`/`ctl.!default` in
+`/etc/asound.conf` into comments (`AUDIO=alsa` brings them back). Accounts
+need `share=audio`. The internal mic: `microphone enable` loads it and makes
+it the server's default source (as root too); `microphone volume 80%`.
+`pavucontrol` (sway stack) is the mixer then: every program's stream, the
+cards' profiles, the default devices. `alsamixer` only reaches the hardware.
 
 Lid, battery and sleeping: see Power, above.
 

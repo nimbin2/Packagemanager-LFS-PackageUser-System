@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.612)
+# AI-modified: Claude Opus 5.5 (1.14.627)
 # -*- coding: utf-8 -*-
 #
 # lfs -- Linux From Scratch book tool (follow one cached book)
@@ -61,7 +61,7 @@ except ImportError:
         "      packagemanager pip install beautifulsoup4\n")
     sys.exit(2)
 
-LFS_VERSION = "1.14.612"
+LFS_VERSION = "1.14.627"
 
 
 def _build_id():
@@ -1838,7 +1838,7 @@ _SESSION_KEYS = [
     ("main_user",        "login account to create on the built system "
                          "('none' for none)", ""),
     # The sound server is a property of the BUILT system: written to its
-    # /etc/sysconfig/audio, read by audio-start in the desktop session.
+    # /etc/sysconfig/audio, read by audio-service in the desktop session.
     ("audio",            "sound server of the built desktop: alsa (no server), "
                          "pipewire or pulse", "alsa"),
 ]
@@ -4478,7 +4478,7 @@ def write_chroot_env(lfs, quiet=False):
                          "use ALSA directly\n#   pipewire  pipewire + "
                          "wireplumber\n#   pulse     a PulseAudio server "
                          "(pipewire-pulse, else pulseaudio)\n# Read by "
-                         "audio-start (in the sway config: exec audio-start).\n"
+                         "audio-service (in the sway config: exec audio-service).\n"
                          "AUDIO=%s\n" % (cfg.get("audio") or "alsa"))
             os.chmod(_af, 0o644)
     except OSError as e:

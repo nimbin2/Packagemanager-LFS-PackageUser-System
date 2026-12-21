@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.611)
+# AI-modified: Claude Opus 5.5 (1.14.624)
 # lfs-kernel -- build and install a kernel.
 #
 #   lfs-kernel                 what a build would do (nothing is built)
@@ -191,6 +191,11 @@ case "${1:-}" in
     status|state)
         # how far the last build got, and what is installed -- reads only
         shift; _STATUS=1 ;;
+    whose)
+        # whose kernel the ESP directory holds, one line (1.14.624) -- reads
+        # only, like status (no kernel.org, no build checks); the table goes
+        # nowhere, the answer to fd 3
+        shift; _STATUS=1; _WHOSE=1; _WHOSE_DIR="${1:-}"; exec 3>&1 >/dev/null ;;
     promote)
         # the test kernel becomes the default one (vmlinuz_new -> vmlinuz)
         shift; _PROMOTE=1; _PROMOTE_ARG="${1:-}" ;;
@@ -418,31 +423,6 @@ _kernel_jobs
 : "${CONFIG_FROM:=running}"; : "${V4L2LOOPBACK:=no}"
 : "${KERNEL_NAME:=vmlinuz}"
 
-# WHICH FILE SAYS WHAT, ON EVERY RUN (1.14.536).  "tell about the config
-# file we use ... and where it is located" -- and kernel.local had set ESP
-# over kernel.conf's without a word ("super irritating").  The ESP line
-# names the file it came from.
-_ESP_FROM="$CONF"
-[ -r "$LOCAL_CONF" ] && grep -qE '^[[:space:]]*ESP=' "$LOCAL_CONF" && _ESP_FROM="$LOCAL_CONF"
-_row settings "$CONF" "version, modules, firmware, ESP"
-if [ "$_ESP_FROM" = "$LOCAL_CONF" ] && [ "${ESP:-}" != "$_ESP_CONF" ]; then
-    _row ESP "${ESP:-?}" "${C_0}${C_W}from $LOCAL_CONF${C_0}${C_D} -- kernel.conf says ${_ESP_CONF:-nothing}"
-else
-    _row ESP "${ESP:-?}" "the rEFInd entry the kernel goes to"
-fi
-# kernel.local IS FOR THE CHROOT: building this system from another one on
-# the same EFI partition.  Booted by itself, kernel.conf alone should say
-# where it boots from -- say so, change nothing (only root reads
-# /proc/1/root; without it nothing is judged).
-if [ -r "$LOCAL_CONF" ] && [ "$_ESP_FROM" = "$LOCAL_CONF" ]; then
-    _lr="$(stat -c %d:%i /proc/1/root/. 2>/dev/null || true)"
-    if [ -n "$_lr" ] && [ "$_lr" = "$(stat -c %d:%i / 2>/dev/null)" ]; then
-        _warn "$LOCAL_CONF was for building this system from another one" \
-              "(in the chroot).  It boots by itself now; if kernel.conf's ESP is right:"
-        _cmd "rm $LOCAL_CONF"
-    fi
-    unset _lr
-fi
 
 # --------------------------------------------------------------------------
 # which version?
@@ -782,8 +762,7 @@ _esp_dir_whose() {   # <dir> [fstab]
        && [ "$(stat -c %d:%i "$d" 2>/dev/null)" = "$(stat -c %d:%i "$_ESP_HOSTDIR" 2>/dev/null)" ]; then
         echo host; return 0
     fi
-    f="$d/refind_linux.conf"
-    spec="$(grep -o 'root=[^ "]*' "$f" 2>/dev/null | head -n1)"; spec="${spec#root=}"
+    spec="$(_esp_dir_spec "$d")"
     [ -n "$spec" ] || { echo other; return 0; }
     case "$spec" in
         /dev/*) [ -b "$spec" ] && dev="$(readlink -f "$spec")" ;;
@@ -801,19 +780,33 @@ _esp_dir_whose() {   # <dir> [fstab]
     [ -n "$dev" ] || { echo gone; return 0; }
     echo other
 }
-_esp_dir_is_ours() {   # <dir> <fstab> -- its refind_linux.conf boots this tree's root
+_esp_dir_is_ours() {   # <dir> <fstab> -- its boot entry boots this tree's root
     # any spelling of this root: as fstab writes it (UUID=), as the kernel
     # needs it (PARTUUID=), the device -- an entry written before 1.14.572
     # said root=UUID=
-    local f="$1/refind_linux.conf" spec dev k
-    [ -f "$f" ] || return 1
+    local boots spec dev k
+    boots="$(_esp_dir_spec "$1")"
+    [ -n "$boots" ] || return 1
     spec="$(awk '$1 !~ /^#/ && $2 == "/" {print $1; exit}' "$2" 2>/dev/null)"
     [ -n "$spec" ] || return 1
     dev="$(blkid -o device -t "$spec" 2>/dev/null | head -n1)"
     for k in "$spec" "$(_kdev_spec "$spec")" $dev; do
-        [ -n "$k" ] && grep -qF -- "root=$k " "$f" && return 0
+        [ -n "$k" ] && [ "$boots" = "$k" ] && return 0
     done
     return 1
+}
+# THE ROOT A DIRECTORY'S KERNEL BOOTS (1.14.624): its refind_linux.conf, or
+# else a menuentry of refind.conf whose loader is in it.  Entries written by
+# hand ("menuentry NimGnu { loader /EFI/NimGnu/vmlinuz ... }") are the boot
+# entries of a refind.conf without scanning -- they said "other system"
+# about this system's own directory.
+_esp_dir_spec() {   # <dir> -> the root= spec its boot entry boots, or nothing
+    local s rc
+    s="$(grep -o 'root=[^ "]*' "$1/refind_linux.conf" 2>/dev/null | head -n1)"
+    if [ -z "$s" ] && rc="$(_refind_conf "$1")"; then
+        s="$(_refind_entries "$rc" "$1" | cut -f3 | grep -o 'root=[^ "]*' | head -n1)"
+    fi
+    printf '%s' "${s#root=}"
 }
 _local_set_esp() {   # <dir> -- ESP into kernel.local, the one line it holds
     {
@@ -1117,6 +1110,64 @@ _kcfg_tree() {
     ls -1d "$SRC"/linux-*/ 2>/dev/null | grep -v -e '-headers' | sort -V | tail -n1 \
         | sed 's:/$::'
 }
+
+# WHICH FILE SAYS WHAT, ON EVERY RUN (1.14.536).  "tell about the config
+# file we use ... and where it is located" -- and kernel.local had set ESP
+# over kernel.conf's without a word ("super irritating").  The ESP line
+# names the file it came from.
+_ESP_FROM="$CONF"
+[ -r "$LOCAL_CONF" ] && grep -qE '^[[:space:]]*ESP=' "$LOCAL_CONF" && _ESP_FROM="$LOCAL_CONF"
+# ANOTHER SYSTEM'S DIRECTORY IS NOT WHERE THIS KERNEL GOES (1.14.624).
+# Booted by itself, kernel.local from the chroot build still said
+# NimGnu-dev -- where the old system's kernel went since (refind.conf:
+# NimGnu_dev boots root=/dev/nvme0n1p7) -- and the plan read "It REPLACES
+# what /boot/efi/EFI/NimGnu-dev/vmlinuz boots".  When kernel.local's
+# directory boots another system and kernel.conf's boots this one,
+# kernel.conf's is used, and said.  (Only root reads /proc/1/root; in a
+# chroot kernel.local stays what it is for.)
+_ESP_NATIVE=0
+_lr="$(stat -c %d:%i /proc/1/root/. 2>/dev/null || true)"
+[ -n "$_lr" ] && [ "$_lr" = "$(stat -c %d:%i / 2>/dev/null)" ] && _ESP_NATIVE=1
+unset _lr
+_ESP_LOCAL_OTHER=""
+if [ "$_ESP_FROM" = "$LOCAL_CONF" ] && [ "$_ESP_NATIVE" = 1 ] && [ -n "$_ESP_CONF" ] \
+   && [ "${ESP:-}" != "$_ESP_CONF" ] && [ "$(_esp_dir_whose "$ESP")" = other ] \
+   && _esp_dir_is_ours "$_ESP_CONF" /etc/fstab; then
+    _ESP_LOCAL_OTHER="$ESP"; ESP="$_ESP_CONF"; _ESP_FROM="$CONF"
+fi
+_row settings "$CONF" "version, modules, firmware, ESP"
+if [ "$_ESP_FROM" = "$LOCAL_CONF" ] && [ "${ESP:-}" != "$_ESP_CONF" ]; then
+    _row ESP "${ESP:-?}" "${C_0}${C_W}from $LOCAL_CONF${C_0}${C_D} -- kernel.conf says ${_ESP_CONF:-nothing}"
+else
+    _row ESP "${ESP:-?}" "the rEFInd entry the kernel goes to"
+fi
+if [ -n "$_ESP_LOCAL_OTHER" ]; then
+    _warn "$LOCAL_CONF says ESP=$_ESP_LOCAL_OTHER -- another system boots from" \
+          "it (root=$(_esp_dir_spec "$_ESP_LOCAL_OTHER")).  kernel.conf's is this system's: used.  It was for the chroot:"
+    _cmd "rm $LOCAL_CONF"
+fi
+# kernel.local IS FOR THE CHROOT: building this system from another one on
+# the same EFI partition.  Booted by itself, kernel.conf alone should say
+# where it boots from -- say so, change nothing (only root reads
+# /proc/1/root; without it nothing is judged).
+if [ -r "$LOCAL_CONF" ] && [ "$_ESP_FROM" = "$LOCAL_CONF" ]; then
+    if [ "$_ESP_NATIVE" = 1 ]; then
+        _warn "$LOCAL_CONF was for building this system from another one" \
+              "(in the chroot).  It boots by itself now; if kernel.conf's ESP is right:"
+        _cmd "rm $LOCAL_CONF"
+    fi
+fi
+# `lfs-kernel whose [<dir>]` (1.14.624): whose kernel the ESP directory
+# holds -- "<ours|host|other|gone|empty> <dir> <file that named it>", and
+# "local-other <dir> <kernel.local>" when kernel.local's was set aside.
+# Reads only; lfs-helper health asks it.
+if [ "${_WHOSE:-0}" = 1 ]; then
+    _wd="${_WHOSE_DIR:-${ESP:-}}"
+    printf '%s %s %s\n' "$( [ -n "$_wd" ] && _esp_dir_whose "$_wd" || echo empty)" "${_wd:-?}" \
+        "$([ -n "${_WHOSE_DIR:-}" ] && echo given || echo "$_ESP_FROM")" >&3
+    [ -z "$_ESP_LOCAL_OTHER" ] || printf 'local-other %s %s\n' "$_ESP_LOCAL_OTHER" "$LOCAL_CONF" >&3
+    exit 0
+fi
 
 if [ "${_CFGCMD:-0}" = 1 ]; then
     [ -d "$tree" ] || tree="$(_kcfg_tree)"

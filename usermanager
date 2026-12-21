@@ -2,7 +2,7 @@
 #
 # usermanager -- the application accounts of the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.612)
+# AI-modified: Claude Opus 5.5 (1.14.627)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -157,7 +157,7 @@ CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.612"
+TOOL_VERSION = "1.14.627"
 
 def _build_id():
     """A short fingerprint of this file's own contents.
@@ -956,12 +956,66 @@ def _leave_install_group(u):
         printInfo(f"  {u} left 'install' (it may not write install directories;"
                   f" it is not a package user)")
 
+def _private_main_home(main):
+    """No other account may enter your home, nor the directories of yours
+    it links to.
+
+    "we have a shared user that is able to read the home users data":
+    `su - u_claude; ls ~n76310/Data/Documents` listed them.  The accounts'
+    own homes were made 0700 (1.14.315); yours stayed what useradd made it
+    -- 0755 under LFS's login.defs (UMASK 022, no HOME_MODE) -- and what an
+    application account shares with you lives in the hub (/home/Shared),
+    not in your home.  So "other" loses every bit: on the home, and on each
+    directory a link in it points to outside it (~/Data -> /data) when that
+    directory is yours.  Group and ACL entries stay as they are (chmod o-
+    leaves the ACL mask alone): a package account a dev source was granted
+    to (`packagemanager dev`) keeps its named entry.  Not the hub, which
+    the accounts must reach.  Each change is said; none is said twice."""
+    try:
+        import pwd
+        pw = pwd.getpwnam(main)
+    except (KeyError, ImportError):
+        return
+    home = pw.pw_dir
+    if not home or home == "/" or not os.path.isdir(home):
+        return
+    hub = os.path.realpath(shared_hub())
+    targets = [home]
+    try:
+        names = os.listdir(home)
+    except OSError:
+        names = []
+    for n in sorted(names):
+        p = os.path.join(home, n)
+        if not os.path.islink(p):
+            continue
+        t = os.path.realpath(p)
+        if (not os.path.isdir(t) or t == hub or t.startswith(hub + "/")
+                or t == home or t.startswith(home.rstrip("/") + "/")):
+            continue
+        try:
+            if os.stat(t).st_uid != pw.pw_uid:
+                continue            # not yours: a system directory stays
+        except OSError:
+            continue
+        targets.append(t)
+    for t in targets:
+        try:
+            mode = stat.S_IMODE(os.stat(t).st_mode)
+        except OSError:
+            continue
+        if mode & 0o007 and _run(["chmod", "o-rwx", t]):
+            printInfo(f"  {t}: no access for other accounts any more "
+                      f"(was {mode:o}, now {mode & ~0o007:o})")
+
+
 def _setup_application_user(u, args):
     """Make an application user actually usable from your own account.
 
     Creating the account is the easy part.  What makes it useful:
       * your account may `su - <user>` without a password (via PAM)
-      * the home is 0700, so no other account can read it
+      * the home is 0700, so no other account can read it -- and yours is
+        closed to it (no "other" bits on your home and your data)
       * your account joins the user's group, for the shared directory
       * an optional shared directory both accounts can write
       * an optional launcher in ~/bin so the program runs as that user
@@ -981,6 +1035,9 @@ def _setup_application_user(u, args):
         printWarning("Set it, then run this again:")
         printWarning("    packagemanager config --main-user <your-login>")
         return
+
+    # 0b. YOUR HOME IS CLOSED TO THEM TOO (1.14.617)
+    _private_main_home(main)
 
     # 1. the home is private -- 0700, NOT 0750 (1.14.315)
     #

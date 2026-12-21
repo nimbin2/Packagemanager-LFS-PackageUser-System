@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.612)
+# AI-modified: Claude Opus 5.5 (1.14.627)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -158,7 +158,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.612"
+TOOL_VERSION = "1.14.627"
 
 
 def _build_id():
@@ -11353,7 +11353,11 @@ def cmd_errors(args):
     log = read_run_log()
     if not log:
         if not _stack_failed_all():
-            printInfo("No install/update run recorded yet.")
+            # NOTHING FAILED IS THE ANSWER (1.14.613).  After a clean
+            # setup-system this said only "No install/update run recorded
+            # yet" -- true, and read as "errors were not recorded".
+            printSuccess("Nothing has failed: no stack entry is failing, and no "
+                         "install/update run is recorded yet.")
         return
     entries = log.get("entries", [])
     fails = [e for e in entries if not e["ok"]]
@@ -16261,6 +16265,51 @@ def _stack_plan_read(stack_path, since):
         return None
 
 
+_OVERVIEW_IN_STATUS = False
+
+# WHAT A STACK ENTRY INSTALLED (1.14.625).  "idk which command installed the
+# microphone script, and that command i pasted is not telling me anything
+# about what it actually installs".  lfs-helper pm-install writes the stack
+# entry it ran for (PM_STACK_ENTRY) into the package user's home as
+# .stack-entry; the programs are the package user's pkg.lst.
+def _stack_entry_records():
+    """{(kind, name): [accounts]} from every package home's .stack-entry."""
+    out = {}
+    for root in pkgusr_roots():
+        for f in glob.glob(os.path.join(root, "*", ".stack-entry")):
+            try:
+                parts = open(f, errors="replace").read().strip().split("\t")
+            except OSError:
+                continue
+            if len(parts) == 3:
+                out.setdefault(tuple(parts[1:]), []).append(os.path.basename(os.path.dirname(f)))
+    return out
+
+
+def _stack_entry_of(acct):
+    """(stack, kind, name) that installed <acct> last, or None."""
+    try:
+        parts = open(os.path.join(pkgusr_home(acct), ".stack-entry"),
+                     errors="replace").read().strip().split("\t")
+    except OSError:
+        return None
+    return tuple(parts) if len(parts) == 3 else None
+
+
+def _pkg_programs(acct):
+    """The programs in a package user's pkg.lst (files in a bin or sbin)."""
+    out = set()
+    try:
+        with open(os.path.join(pkgusr_home(acct), "pkg.lst"), errors="replace") as f:
+            for line in f:
+                m = re.search(r"/s?bin/([^/\s]+)$", line.strip())
+                if m:
+                    out.add(m.group(1))
+    except OSError:
+        pass
+    return sorted(out)
+
+
 def _stack_overview(name, path, rows, done_any, avoid=()):
     """PER STACK FILE: done, failed, left (1.14.575).  "a nice overview so i
     can see ... which stacks already run (how many installed /failed per
@@ -16314,7 +16363,9 @@ def _stack_overview(name, path, rows, done_any, avoid=()):
     if walk:
         print("  PACKAGES: built of all the stack builds -- book, git and tar"
               " entries and their dependencies")
-    else:
+    elif not _OVERVIEW_IN_STATUS and any(e["kind"] == "book" for e, _st in rows):
+        # (not from --status, which IS that command; not for git/tar/cfg
+        # entries alone: there is no book to walk -- 1.14.625)
         print("  packages per stack, dependencies too: once  packagemanager stack %s"
               " --status  (it walks the book -- minutes)" % name)
     if not cur:
@@ -18348,10 +18399,39 @@ def cmd_stack(args):
                   % (len(skipped_by_avoid), ", ".join(sorted(skipped_by_avoid)[:5]),
                      " ..." if len(skipped_by_avoid) > 5 else ""))
         print()
+        global _OVERVIEW_IN_STATUS
+        _OVERVIEW_IN_STATUS = True
         _stack_overview(args.name, path, rows, _done_any, avoid)
         if not getattr(args, "full", False):
-            print("  every package, with its version:  --status --full")
+            print("  every entry, what it installed, every package:  --status --full")
         if getattr(args, "full", False):
+            # EVERY ENTRY AND WHAT IT PUT ON THE SYSTEM (1.14.625): the
+            # programs of its package user (book/git/tar: the one named after
+            # it; cfg/app: the ones its run recorded); a cfg step that only
+            # writes files says its script.
+            _recs = _stack_entry_records()
+            _failed_now = _stack_failed_any()
+            _erows = []
+            for e, st in rows:
+                k = e["kind"]
+                nm = _app_label(e) if k == "app" else e["target"]
+                dn = st == "done (stack cache)" or _entry_key(e) in _done_any
+                accts = list(_recs.get((k, nm), []))
+                if k in ("book", "git", "tar") and os.path.isfile(os.path.join(pkgusr_home(nm), "pkg.lst")):
+                    accts = [pkgusr_name(nm)] + [a for a in accts if a != pkgusr_name(nm)]
+                what = []
+                for a in accts:
+                    pr = _pkg_programs(a)
+                    what.append("%s: %s" % (a, (" ".join(pr[:8]) + (" ... (%d)" % len(pr) if len(pr) > 8 else ""))
+                                            if pr else "no programs"))
+                if not what and k == "cfg":
+                    sc = os.path.join(os.path.dirname(path), nm + ".sh")
+                    what.append(("its script: %s" % sc) if os.path.isfile(sc) else "")
+                _erows.append([k, nm, "failed" if _entry_key(e) in _failed_now else "done" if dn else "left",
+                               "; ".join(w for w in what if w) or "-"])
+            print()
+            _print_table(("KIND", "ENTRY", "STATE", "WHAT IT INSTALLED"), _erows)
+            print("  a file's package and entry:  packagemanager which-package <path>")
             print()
             if pkgs:
                 _print_table(("NAME", "INSTALLED", "AVAILABLE", "STATE"),
@@ -18446,6 +18526,10 @@ def cmd_stack(args):
             continue
         # the entry's place in the file: with --keep-going, done + 1 repeats
         printHeader("stack (%d/%d): %s %s" % (_pos, len(rows), kind, _app_label(e) if kind == "app" else target))
+        # WHICH ENTRY PUTS IT HERE (1.14.625): pm-install records it in the
+        # package user's home -- which-package and --status --full read it
+        os.environ["PM_STACK_ENTRY"] = "\t".join((e.get("_file") or args.name, kind,
+                                                   _app_label(e) if kind == "app" else target))
         _ran = (path, e, _STACK_CUR["since"])
         # A BOOK ENTRY CAN BECOME A CLONE.  elogind is `book ... url=...`,
         # and its kind only turns into "git" when the judging finds it absent
@@ -19237,6 +19321,11 @@ def cmd_which_package(args):
         if hits:
             for n in hits:
                 printSuccess(f"  recorded by: {n}   ({os.path.join(pkgusr_home(n), 'pkg.lst')})")
+                # the stack entry that ran it (1.14.625)
+                _se = _stack_entry_of(n)
+                if _se:
+                    printInfo(f"  from the stack: {_se[1]} {_se[2]} (stack {_se[0]})"
+                              f" -- again:  packagemanager stack {_se[0]} --only {_se[2]} --run")
         else:
             printWarning("  no pkg.lst records this path")
             rc = 1

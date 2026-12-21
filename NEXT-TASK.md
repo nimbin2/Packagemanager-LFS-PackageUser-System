@@ -1,6 +1,6 @@
 # Next tasks
 
-The tools have nothing open (1.14.612).  What is left happens on the
+The tools have nothing open (1.14.627).  What is left happens on the
 machine.  Tick it off here; HANDOFF.md keeps the history.
 
 ## Once: the old mytools away (by hand, 1.14.604 reply)
@@ -15,7 +15,7 @@ nimgnu_tools).  `git rm stacks/modules-off.sh` too if it is still there:
 
   * The bootloader entry is left to you on purpose
     (`lfs-helper setup-system -h`); then reboot and log in as n76310.
-  * `make check` on the machine: the sandbox reads 957 PASS / 0 FAIL.
+  * `make check` on the machine: the sandbox reads 970 PASS / 0 FAIL.
   * Did its builds get their cgroup?  Each build's log ends with one:
     `grep -rh '^# cgroup ' /usr/src/lfs-pkgusr/logs | tail -3` (from the
     host: under /mnt/lfs).  Nothing there: they ran without.

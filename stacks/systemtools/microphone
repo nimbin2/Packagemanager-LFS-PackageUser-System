@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.456)
+# AI-modified: Claude Opus 5.5 (1.14.627)
 #
 # microphone -- load the internal digital mic (AMD ACP) on demand.
 #
@@ -7,9 +7,22 @@
 #   microphone disable       unload every ACP mic module again
 #   microphone status        ACP revision, loaded modules, capture cards
 #   microphone test          record 3 s from the ACP mic, play it back
+#                            (through "intmic" when it is defined: the slider)
 #   microphone test-default  the same from the default capture device
+#   microphone volume [N%]   the "Internal Mic" slider: show it, or set it
+#   microphone default       with a sound server: the mic is its default
+#                            source (what browsers and apps record from)
+#   microphone config        the ALSA lines for the slider, to put into
+#                            /etc/asound.conf (no sound server)
 #   microphone reroute [disable]   snd_aloop on / off
 #
+# THE GAIN IS SOFTWARE (1.14.615).  The ACP's PDM block has a 2-bit gain the
+# driver already sets to its maximum (ACP_WOV_MISC_CTRL 0x18), and the mic
+# card has no mixer control.  Louder is softvol: `microphone config` prints
+# an "intmic" device -- the mic shared (dsnoop), with an "Internal Mic"
+# slider (softvol, -10..+30 dB) -- and makes it the default for recording.
+# `test` recorded from plughw:, around the slider, so moving it changed
+# nothing there; it records through intmic now.
 # Every AMD ACP is PCI 1022:15e2; the revision says which one it is, and
 # each generation has its own drivers.  They are loaded by NAME, so a
 # blacklist in /etc/modprobe.d does not stop `enable`.
@@ -20,6 +33,13 @@
 #                 acp "legacy" one -- the BIOS decides, both are loaded,
 #                 the one that does not match stays idle
 # MIC_CARD=<card id or number> overrides the card `test` records from.
+#
+# WITH A SOUND SERVER (AUDIO=pipewire|pulse, 1.14.619) the server holds
+# the cards: volume, default and test go through it (pactl, pw-record).
+# Root reaches it too, as the desktop user (1.14.621), and `enable` makes
+# the mic the server's default source as soon as the server has it.  The mic is the
+# server's source on the ACP card; its volume is the server's (software,
+# kept by wireplumber), and `default` makes it what everyone records from.
 
 MODS_RN="snd_rn_pci_acp3x snd_acp3x_pdm_dma snd_acp3x_rn"
 MODS_YC="snd_pci_acp6x snd_acp6x_pdm_dma snd_soc_acp6x_mach"
@@ -93,6 +113,329 @@ mic_Disable() {
     [ -z "$left" ] || { echo "!! still loaded (in use?): $left"; return 1; }
 }
 
+# IS "intmic" DEFINED?  Read from the config files (1.14.616): `arecord -L`
+# lists only devices with a hint section, and the lines first given had
+# none -- so `test` said "no slider" and went around it.
+has_intmic() {
+    # shellcheck disable=SC2086 # a list of files, split on purpose
+    grep -qsE '^[[:space:]]*pcm\.intmic[[:space:]]*\{' \
+        ${MIC_ALSA_CONF:-/etc/asound.conf $HOME/.asoundrc /etc/alsa/conf.d/*.conf}
+}
+
+mic_Config() {   # the ALSA lines, for the card this machine has
+    local card; card="$(mic_card)" || card=acppdmmach
+    cat <<EOF
+# the internal mic, shared (dsnoop), with a volume control (softvol)
+pcm.intmic_snoop {
+    type dsnoop
+    ipc_key 20480
+    ipc_perm 0666
+    slave { pcm "hw:CARD=$card,DEV=0"; format S32_LE; rate 48000; channels 2 }
+}
+pcm.intmic_vol {
+    type softvol
+    slave.pcm "intmic_snoop"
+    control { name "Internal Mic Capture Volume"; card $card }
+    min_dB -10.0
+    max_dB 30.0
+}
+pcm.intmic {
+    type plug
+    slave.pcm "intmic_vol"
+    hint { show on; description "Internal microphone (with its volume)" }
+}
+EOF
+    # with a sound server ALSA's default is the server's: microphone default
+    case "$(audio_mode)" in ""|alsa) ;; *) return 0 ;; esac
+    cat <<EOF
+# recording from "default" goes through it; playback stays where it was --
+# name your playback card here (aplay -L: sysdefault:CARD=...)
+pcm.!default {
+    type asym
+    playback.pcm "sysdefault:CARD=Generic_1"
+    capture.pcm "intmic"
+}
+EOF
+}
+
+mic_Volume() {   # [N%]
+    local card; card="$(mic_card)" || { echo "!! no ACP capture card -- microphone enable"; return 1; }
+    has_intmic || { echo "!! no intmic device: microphone config >> /etc/asound.conf"; return 1; }
+    # softvol makes its control on the first open
+    amixer -c "$card" sget 'Internal Mic' >/dev/null 2>&1 \
+        || arecord -q -D intmic -f S16_LE -r 48000 -c 2 -d 1 /dev/null 2>/dev/null
+    if [ -n "${1:-}" ]; then
+        amixer -q -c "$card" sset 'Internal Mic' "$1" || return 1
+        alsactl store 2>/dev/null || true
+    fi
+    amixer -c "$card" sget 'Internal Mic' | grep -E 'Capture|Front'
+}
+
+audio_mode() { sed -n 's/^AUDIO=//p' "${MIC_AUDIO_CONF:-/etc/sysconfig/audio}" 2>/dev/null | tail -n1; }
+# THE SESSION'S SERVER, FROM ROOT TOO (1.14.621).  "microphone default" as
+# root said "no sound server reached as root": root has no session.  It uses
+# the desktop user's -- as that user, with the runtime dir that user's
+# pipewire-pulse runs in (read from its environment).
+SESSION_USER="" SESSION_RT=""
+find_session() {
+    [ "$(id -u)" = 0 ] || return 0
+    local u pid rt
+    u="${MIC_DESKTOP_USER:-$(head -n1 /etc/pkgusr/desktop-user 2>/dev/null)}"
+    [ -n "$u" ] && id "$u" >/dev/null 2>&1 || return 0
+    pid="$(pgrep -u "$u" -x pipewire-pulse 2>/dev/null | head -n1)"
+    [ -n "$pid" ] || return 0
+    rt="$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^XDG_RUNTIME_DIR=//p' | head -n1)"
+    [ -S "$rt/pulse/native" ] || return 0
+    SESSION_USER="$u" SESSION_RT="$rt"
+}
+as_session() {   # <command...> -- as the session's user when root
+    if [ -z "$SESSION_USER" ]; then "$@"; return; fi
+    local env=(env XDG_RUNTIME_DIR="$SESSION_RT" PULSE_SERVER="unix:$SESSION_RT/pulse/native"
+               PIPEWIRE_REMOTE="$SESSION_RT/pipewire-0")
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u "$SESSION_USER" -- "${env[@]}" "$@"
+    else   # LFS builds util-linux without runuser: shadow's su
+        su -s /bin/sh "$SESSION_USER" -c "$(printf '%q ' "${env[@]}" "$@")"
+    fi
+}
+# libpulse's "Failed to load cookie file" (pipewire-pulse needs none) stays out
+pa() { as_session pactl "$@" 2> >(grep -v 'cookie' >&2); }
+server_up() { command -v pactl >/dev/null 2>&1 && pa info >/dev/null 2>&1; }
+mic_num() {   # -> the ACP card's number
+    local card n
+    card="$(mic_card)" || return 1
+    case "$card" in [0-9]*) n="$card" ;;
+        *) n="$(basename "$(readlink -f "/proc/asound/$card")")"; n="${n#card}" ;; esac
+    printf '%s' "$n"
+}
+mic_dev() {   # -> the card's device (acp_pdm_mach.0): pipewire names after it
+    local d
+    d="$(basename "$(readlink -f "${MIC_SND_SYS:-/sys/class/sound}/card$1/device" 2>/dev/null)" 2>/dev/null)"
+    printf '%s' "${d//:/_}"
+}
+# the server's <sources|cards> entry on the mic card: by its card number
+# (alsa.card, api.alsa.card, api.alsa.pcm.card), its sysfs path, or the
+# device in its name -- never a monitor
+mic_on_card() {   # <sources|cards>
+    local n dev
+    n="$(mic_num)" || return 1
+    dev="$(mic_dev "$n")"
+    pa list "$1" 2>/dev/null | awk -v n="\"$n\"" -v sp="/sound/card$n\"" -v dev="$dev" '
+        /^(Source|Card) #/ { name = "" }
+        $1 == "Name:" { name = $2
+                        if (dev != "" && name !~ /\.monitor$/ && index(name, dev)) { print name; found = 1; exit } }
+        name != "" && name !~ /\.monitor$/ && ( \
+            (($1 == "alsa.card" || $1 == "api.alsa.card" || $1 == "api.alsa.pcm.card") && $3 == n) \
+            || ($1 == "sysfs.path" && substr($3, length($3) - length(sp) + 1) == sp)) { print name; found = 1; exit }
+        END { exit !found }'
+}
+mic_source() { mic_on_card sources; }
+# THE CARD IS THERE, ITS PROFILE IS OFF (1.14.624).  "the sound server has
+# no source on the mic card (acppdmmach)" -- wireplumber had the card and
+# no source on it: a profile without one ("off": a probe while ALSA itself
+# still held the mic, or a choice kept from then).  The card's best profile
+# that has a source and is not unavailable.
+mic_input_profile() {   # <card> -> the profile to set, or nothing
+    pa list cards 2>/dev/null | awk -v c="$1" '
+        /^Card #/ { on = 0 } $1 == "Name:" { on = ($2 == c) }
+        on && /^[[:space:]]*Profiles:/ { inp = 1; next }
+        on && inp && /^[[:space:]]*Active Profile:/ { inp = 0 }
+        on && inp && /sources: [1-9]/ && !/available: no/ {
+            p = $1; sub(/:$/, "", p)
+            pr = $0; sub(/.*priority: /, "", pr); pr += 0
+            if (best == "" || pr > bp) { best = p; bp = pr }
+        }
+        END { if (best != "") print best }'
+}
+wait_source() {   # [seconds] -> the source once the server has it
+    local src
+    for _ in $(seq "${1:-${MIC_WAIT:-10}}"); do
+        src="$(mic_source)" && [ -n "$src" ] && { echo "$src"; return 0; }
+        sleep 1
+    done
+    return 1
+}
+# WHY THE SERVER HAS NO CARD FOR THE MIC (1.14.625).  "audio-service stop,
+# then audio-service" and still "no card for it".  pipewire's udev monitor
+# skips a card
+#   * any of whose PCMs a program holds open (ALSA itself: a dsnoop of
+#     /etc/asound.conf, an arecord, a program started before the switch) --
+#     /proc/asound says who, to every user;
+#   * the session's user cannot open (the device files' group and mode);
+#   * udev has not marked SOUND_INITIALIZED (78-sound-card.rules).
+# The last one root puts right: the card is announced again.
+_can_open() {   # <user> <file>
+    local m g
+    [ "$(stat -c %U "$2")" = "$1" ] && return 0
+    m="$(stat -c %a "$2")"; g="$(stat -c %G "$2")"
+    case " $(id -nG "$1" 2>/dev/null) " in *" $g "*) [ $((8#$m & 8#060)) = $((8#060)) ] && return 0 ;; esac
+    [ $((8#$m & 8#006)) = $((8#006)) ]
+}
+card_why_not() {   # <card number> -> one line per reason found
+    local n="$1" u f pid st d="${MIC_SND_DEV:-/dev/snd}" pa_="${MIC_PROC_ASOUND:-/proc/asound}"
+    u="${SESSION_USER:-$(id -un)}"
+    for st in "$pa_/card$n"/pcm*/sub*/status; do
+        pid="$(sed -n 's/^owner_pid[[:space:]]*:[[:space:]]*//p' "$st" 2>/dev/null)"
+        [ -n "$pid" ] || continue
+        echo "   held open by pid $pid ($(ps -o comm= -p "$pid" 2>/dev/null || echo '?'), $(ps -o user= -p "$pid" 2>/dev/null || echo '?')) -- pipewire leaves a card alone while a program uses it through ALSA directly; close that program"
+    done
+    for f in "$d/controlC$n" "$d/pcmC$n"D*; do
+        [ -e "$f" ] || continue
+        _can_open "$u" "$f" || echo "   $u cannot open $f ($(stat -c '%U:%G %a' "$f")) -- add $u to group $(stat -c %G "$f"), then log in again"
+    done
+    if ucm_linked "$n"; then
+        if grep -qs . "$WP_RULE"; then
+            echo "   UCM makes card$n a part of another card; $WP_RULE takes it without UCM -- wireplumber started before it? audio-service stop, then audio-service"
+        else
+            echo "   UCM makes card$n a part of another card (the HDA card, which runs without UCM here) -- microphone enable, as root, has wireplumber take it without UCM"
+        fi
+    fi
+    if command -v udevadm >/dev/null 2>&1 \
+       && ! udevadm info -q property -p "/class/sound/card$n" 2>/dev/null | grep -qx 'SOUND_INITIALIZED=1'; then
+        echo "   udev has not marked card$n initialized (SOUND_INITIALIZED) -- microphone enable, as root, announces it again"
+    fi
+    return 0
+}
+# WHAT WIREPLUMBER SAID OF THE CARD (1.14.626): it scans the cards and
+# leaves out the ones it cannot use -- in its log, which audio-service keeps
+# in the runtime dir.  Its lines about this card, and where the rest is.
+wp_says() {   # <card number>
+    local n="$1" id log
+    id="$(mic_card)"
+    log="${MIC_WP_LOG:-${SESSION_RT:-${XDG_RUNTIME_DIR:-/tmp}}/audio-service/wireplumber.log}"
+    if [ ! -r "$log" ]; then
+        echo "   wireplumber's own reason is in its log -- audio-service keeps one from 1.14.626 on:"
+        echo "   audio-service stop, then audio-service (as yourself), then microphone enable again"
+        return 0
+    fi
+    echo "   wireplumber ($log):"
+    grep -iE "card ?$n([^0-9]|$)|hw:$n([^0-9]|$)|${id:-acppdmmach}|acp|pdm" "$log" | tail -n 6 | sed 's/^/     /'
+    grep -qiE "card ?$n([^0-9]|$)|hw:$n([^0-9]|$)|${id:-acppdmmach}|acp|pdm" "$log" \
+        || echo "     (nothing about card$n -- the whole log: $log)"
+    echo "   the card as wireplumber probes it:  spa-acp-tool -c $n info   (as yourself)"
+}
+# THE MIC CARD UCM CALLS "LINKED" (1.14.627).  "spa-acp-tool -c 2 info:
+# failed to probe card: File exists", and wireplumber: "Failed to create
+# 'api.alsa.acp.device' device".  alsa-ucm-conf describes the ACP mic as a
+# part of the HDA card's setup, and ACP refuses the mic card on its own
+# (EEXIST) -- while the HDA card here runs without UCM, so the mic is on
+# neither.  Probed without UCM, the mic card is a plain stereo input.  A
+# wireplumber rule for that one card (written only when the server has no
+# source on it at all, so the two never both open it), then wireplumber
+# again in the session.
+WP_RULE="${MIC_WP_CONF_D:-/etc/wireplumber/wireplumber.conf.d}/51-mic-without-ucm.conf"
+ucm_linked() {   # <card number> -- its probe says EEXIST
+    command -v spa-acp-tool >/dev/null 2>&1 || return 1
+    as_session spa-acp-tool -c "$1" info 2>&1 | grep -q 'failed to probe card: File exists'
+}
+wp_no_ucm() {   # <card number> -- as root: the rule, written now (0) or not (1)
+    local n="$1" idp name short
+    [ "$(id -u)" = 0 ] || return 1
+    idp="$(udevadm info -q property -p "/class/sound/card$n" 2>/dev/null | sed -n 's/^ID_PATH=//p')"
+    short="$(sed -n "s/^ *$n \[[^]]*\]: [^ ]* - //p" "${MIC_ASOUND_CARDS:-/proc/asound/cards}" 2>/dev/null | head -n1)"
+    [ -n "$idp" ] || [ -n "$short" ] || return 1
+    # wireplumber names a card alsa_card.<udev ID_PATH>, all but [A-Za-z0-9_.-] made _
+    name="alsa_card.$(printf '%s' "$idp" | sed 's/[^A-Za-z0-9_.-]/_/g')"
+    { [ -n "$idp" ] && grep -qsF "\"$name\"" "$WP_RULE"; } && return 1
+    mkdir -p "${WP_RULE%/*}" || return 1
+    {   echo "# written by microphone (lfs-pkgusr): the internal mic card without UCM."
+        echo "# alsa-ucm-conf makes it a part of the HDA card's setup, and the HDA card"
+        echo "# runs without UCM here -- so the mic was on neither.  Remove to undo."
+        echo "monitor.alsa.rules = ["
+        echo "  {"
+        echo "    matches = ["
+        [ -z "$idp" ] || echo "      { device.name = \"$name\" }"
+        [ -z "$short" ] || echo "      { api.alsa.card.name = \"$short\" }"
+        echo "    ]"
+        echo "    actions = { update-props = { api.alsa.use-ucm = false } }"
+        echo "  }"
+        echo "]"
+    } > "$WP_RULE" || return 1
+    echo "# $WP_RULE: the mic card ($name) without UCM" >&2
+}
+restart_wp() {   # wireplumber again, in the session, with its own environment
+    local u pid log rt env=()
+    u="${SESSION_USER:-$(id -un)}"
+    pid="$(pgrep -u "$u" -x wireplumber 2>/dev/null | head -n1)"
+    [ -n "$pid" ] || return 1
+    mapfile -d '' env < "/proc/$pid/environ" || return 1
+    rt="${SESSION_RT:-$(printf '%s\n' "${env[@]}" | sed -n 's/^XDG_RUNTIME_DIR=//p' | head -n1)}"
+    log="${rt:-/tmp}/audio-service/wireplumber.log"
+    kill "$pid" 2>/dev/null
+    for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    if [ -n "$SESSION_USER" ]; then
+        su -s /bin/sh "$u" -c "$(printf '%q ' env -i "${env[@]}" setsid wireplumber) > $(printf '%q' "$log") 2>&1 < /dev/null &"
+    else
+        env -i "${env[@]}" setsid wireplumber > "$log" 2>&1 < /dev/null &
+    fi
+    echo "# wireplumber started again, with the rule" >&2
+}
+udev_announce() {   # <card number> -- as root, a card udev has not marked initialized: announced again
+    local n="$1"
+    [ "$(id -u)" = 0 ] && command -v udevadm >/dev/null 2>&1 || return 1
+    udevadm info -q property -p "/class/sound/card$n" 2>/dev/null | grep -qx 'SOUND_INITIALIZED=1' && return 1
+    udevadm trigger --action=change "/sys/class/sound/card$n" 2>/dev/null || return 1
+    udevadm settle --timeout=5 2>/dev/null
+    echo "# card$n: udev had not marked it initialized -- announced again" >&2
+    return 0
+}
+ensure_source() {   # [seconds] -> the source: waited for, its card's profile set when it has none
+    local src card prof
+    src="$(wait_source "${1:-}")" && { echo "$src"; return 0; }
+    card="$(mic_on_card cards)"
+    if [ -z "$card" ] && udev_announce "$(mic_num)"; then
+        src="$(wait_source 5)" && { echo "$src"; return 0; }
+        card="$(mic_on_card cards)"
+    fi
+    if [ -z "$card" ] && ucm_linked "$(mic_num)" && wp_no_ucm "$(mic_num)" && restart_wp; then
+        src="$(wait_source 10)" && { echo "$src"; return 0; }
+        card="$(mic_on_card cards)"
+    fi
+    [ -n "$card" ] || return 1
+    prof="$(mic_input_profile "$card")"
+    [ -n "$prof" ] || return 1
+    pa set-card-profile "$card" "$prof" 2>/dev/null || return 1
+    echo "# $card: profile $prof (it had none with a source)" >&2
+    wait_source 5
+}
+need_source() {   # [seconds] -> the source, or why not (and fail)
+    local src card
+    src="$(ensure_source "${1:-1}")" && { echo "$src"; return 0; }
+    card="$(mic_on_card cards)"
+    {   echo "!! the sound server has no source on the mic card ($(mic_card || echo 'none: microphone enable'))"
+        if [ -n "$card" ]; then
+            echo "   its card $card has no profile with one:"
+            pa list cards 2>/dev/null | awk -v c="$card" '/^Card #/ { on = 0 } $1 == "Name:" { on = ($2 == c) }
+                on && /^[[:space:]]*(Profiles|Active Profile):/ { p = 1 } on && /^[[:space:]]*Ports:/ { p = 0 } on && p { print "   " $0 }'
+        else
+            echo "   and no card for it -- the server's cards:"
+            pa list short cards 2>/dev/null | awk '{ print "     " $2 }'
+            local why
+            why="$(card_why_not "$(mic_num)")"
+            if [ -n "$why" ]; then
+                echo "   why it has none:"; printf '%s\n' "$why"
+            else
+                echo "   nothing here keeps it out (not held open, ${SESSION_USER:-$(id -un)} can open it, udev marked it)"
+                wp_says "$(mic_num)"
+            fi
+        fi
+    } >&2
+    return 1
+}
+# with a server: the mic its default source, once it has it
+mic_make_default() {
+    local src
+    src="$(need_source "${MIC_WAIT:-10}")" || return 1
+    pa set-default-source "$src" && echo "# default source: $src (wireplumber keeps it)"
+}
+# AUDIO says a server, and this user reaches none: say so, once
+server_unreached() {
+    local m; m="$(audio_mode)"
+    [ -n "$m" ] && [ "$m" != alsa ] && ! server_up \
+        && echo "# AUDIO=$m, and no sound server is running (audio-service, as yourself): this goes to ALSA directly"
+    return 0
+}
+
 mic_card() {   # -> the ACP capture card's id; MIC_CARD wins
     [ -n "${MIC_CARD:-}" ] && { echo "$MIC_CARD"; return 0; }
     local c drv
@@ -105,9 +448,11 @@ mic_card() {   # -> the ACP capture card's id; MIC_CARD wins
     return 1
 }
 
+find_session
 case "$1" in
     "enable")
-        mic_Enable
+        mic_Enable || exit 1
+        if server_up; then mic_make_default || exit 1; fi
         ;;
     "disable")
         mic_Disable
@@ -118,11 +463,50 @@ case "$1" in
             || echo "mic modules: not loaded"
         arecord -l 2>/dev/null | grep '^card' || echo "no capture cards"
         echo "mic card: $(mic_card || echo none)"
+        if server_up; then
+            src="$(mic_source)"
+            echo "sound server: $(pa info 2>/dev/null | sed -n 's/^Server Name: //p')"
+            echo "mic source: ${src:-none on the mic card}"
+            [ -z "$src" ] || echo "  volume: $(pa get-source-volume "$src" 2>/dev/null | grep -oE '[0-9]+%' | head -n1)  default: $( [ "$(pa get-default-source 2>/dev/null)" = "$src" ] && echo yes || echo 'no -- microphone default')"
+        elif has_intmic; then
+            echo "slider (intmic): $(amixer -c "$(mic_card)" sget 'Internal Mic' 2>/dev/null \
+                | grep -oE '[0-9]+%.*' | head -n1 || echo 'not made yet -- microphone volume')"
+        else
+            echo "slider: none (microphone config)"
+        fi
         ;;
     "test")
+        if server_up; then
+            src="$(need_source)" || exit 1
+            echo "# recording 3 s from $src (the sound server)"
+            as_session timeout 3 pw-record --target "$src" /tmp/test-mic.wav; as_session pw-play /tmp/test-mic.wav
+            exit $?
+        fi
+        server_unreached
         card="$(mic_card)" || { echo "!! no ACP capture card -- microphone enable"; exit 1; }
-        arecord -D "plughw:CARD=$card,DEV=0" -f S16_LE -r 48000 -c 2 -d 3 -vv /tmp/test.wav \
+        dev="plughw:CARD=$card,DEV=0"
+        if has_intmic; then dev=intmic
+        else echo "# no slider (microphone config): recording at the hardware's own level"; fi
+        echo "# recording from $dev"
+        arecord -D "$dev" -f S16_LE -r 48000 -c 2 -d 3 -vv /tmp/test.wav \
             && aplay /tmp/test.wav
+        ;;
+    "volume")
+        if server_up; then
+            src="$(need_source)" || exit 1
+            [ -z "${2:-}" ] || pa set-source-volume "$src" "$2" || exit 1
+            echo "$src: $(pa get-source-volume "$src" | grep -oE '[0-9]+%' | head -n1)"
+            exit 0
+        fi
+        server_unreached
+        mic_Volume "${2:-}" || exit 1
+        ;;
+    "default")
+        server_up || { echo "!! no sound server is running (AUDIO=$(audio_mode); audio-service, as yourself) -- without one, microphone config makes the ALSA default"; exit 1; }
+        mic_make_default || exit 1
+        ;;
+    "config")
+        mic_Config
         ;;
     "test-default")
         arecord -f S16_LE -r 44100 -d 3 -vv /tmp/test-mic.wav && aplay /tmp/test-mic.wav
@@ -139,7 +523,7 @@ case "$1" in
         esac
         ;;
     *)
-        echo "Usage: $0 {enable|disable|status|test|test-default|reroute [disable]}"
+        echo "Usage: $0 {enable|disable|status|test|test-default|volume [N%]|default|config|reroute [disable]}"
         exit 1
         ;;
 esac

@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.610)
+# AI-modified: Claude Opus 5.5 (1.14.627)
 # sway-session.sh -- wire the session together (root step, idempotent).
 set -u
 # The desktop user: LFS_DESKTOP_USER, or what systemtools.sh recorded in
@@ -82,7 +82,7 @@ chmod 755 /usr/bin/sway-session
 #
 # The packages stay installed either way: apps LINK libpulse and
 # libpipewire, and the choice is only what RUNS.  Nothing starts at boot;
-# `exec audio-start` in the sway config starts what AUDIO says.  Set it
+# `exec audio-service` in the sway config starts what AUDIO says.  Set it
 # with AUDIO=<choice> on this step, or edit the file.
 want="${AUDIO:-}"
 case "$want" in alsa|pipewire|pulse|"") ;; *)
@@ -95,10 +95,10 @@ if [ -n "$want" ] || [ ! -f /etc/sysconfig/audio ]; then
 # Written by the sway-session step (lfs-pkgusr); edit freely.
 #   alsa      no server: apps use ALSA directly.  Apps that only speak
 #             PulseAudio (Firefox, many Electron apps) stay silent until
-#             you run:  audio-start pulse
+#             you run:  audio-service pulse
 #   pipewire  pipewire + wireplumber
 #   pulse     a PulseAudio server (pipewire-pulse, else pulseaudio)
-# Read by audio-start (in the sway config: exec audio-start).
+# Read by audio-service (in the sway config: exec audio-service).
 AUDIO=${want:-alsa}
 SYSCONF
     echo "# wrote /etc/sysconfig/audio: AUDIO=${want:-alsa}"
@@ -107,7 +107,7 @@ fi
 
 # NOTHING STARTS BEHIND YOUR BACK.  libpulse autospawns a pulseaudio
 # daemon whenever an app wants one -- a server running while AUDIO says
-# alsa, or a second one beside pipewire-pulse.  audio-start starts
+# alsa, or a second one beside pipewire-pulse.  audio-service starts
 # servers; clients never do.
 if [ -f /etc/pulse/client.conf ]; then
     if grep -qE '^[[:space:]]*autospawn[[:space:]]*=[[:space:]]*no' /etc/pulse/client.conf; then
@@ -121,29 +121,102 @@ if [ -f /etc/pulse/client.conf ]; then
     fi
 fi
 
-# ALSA's DEFAULT DEVICE.  pipewire can route ALSA's "default" into itself
-# (alsa conf.d 99-pipewire-default.conf); with no pipewire running, every
-# plain ALSA app then has no sound.  Only with AUDIO=pipewire|pulse.
-f=/etc/alsa/conf.d/99-pipewire-default.conf
-if [ "$AUDIO" = alsa ] && [ -e "$f" ]; then
-    mv -f "$f" "$f.off" && echo "# AUDIO=alsa: $f -> .off (ALSA's default stays the card)"
-elif [ "$AUDIO" != alsa ] && [ -e "$f.off" ] && [ ! -e "$f" ]; then
-    mv -f "$f.off" "$f" && echo "# AUDIO=$AUDIO: $f back on"
-fi
+# ALSA's DEFAULT DEVICE, whichever AUDIO says (1.14.619).
+# "if i play mpv-extended and try to play audio with ffplay over my default
+# user": with no server, the first program holds the card, and dmix cannot
+# share it across accounts (each sandbox has its own System V IPC).  So
+# with pipewire|pulse, EVERY ALSA program must go through the server:
+#   * pipewire's ALSA plugin config (50-pipewire.conf, 99-pipewire-default
+#     .conf) linked into /etc/alsa/conf.d -- pipewire installs it under
+#     /usr/share/alsa/alsa.conf.d, which alsa-lib does not read by itself;
+#   * a pcm.!default / ctl.!default of /etc/asound.conf or ~/.asoundrc
+#     (read AFTER conf.d, so it wins) turned into comments, marked -- the
+#     card it names would be taken from under the server.  Back to
+#     AUDIO=alsa: the marked lines come back, 99-pipewire-default goes .off.
+# A copy of an edited file: <file>.bak.
+ASOUND_MARK='#off-with-a-sound-server# '
+alsa_default_for() {   # <alsa|server> <conf.d> <pipewire's alsa.conf.d> <asound files...>
+    local mode="$1" cd="$2" dd="$3" f n tmp; shift 3
+    if [ "$mode" = alsa ]; then
+        { [ -e "$cd/99-pipewire-default.conf" ] || [ -L "$cd/99-pipewire-default.conf" ]; } && mv -f "$cd/99-pipewire-default.conf" "$cd/99-pipewire-default.conf.off" \
+            && echo "# AUDIO=alsa: $cd/99-pipewire-default.conf -> .off (ALSA's default stays the card)"
+    else
+        for n in 50-pipewire.conf 99-pipewire-default.conf; do
+            { [ -e "$cd/$n" ] || [ -L "$cd/$n" ]; } && continue
+            if [ -e "$cd/$n.off" ]; then
+                mv -f "$cd/$n.off" "$cd/$n" && echo "# $cd/$n back on"
+            elif [ -e "$dd/$n" ]; then
+                mkdir -p "$cd" && ln -s "$dd/$n" "$cd/$n" && echo "# $cd/$n -> $dd/$n"
+            fi
+        done
+        [ -e "$cd/99-pipewire-default.conf" ] \
+            || echo "!! no 99-pipewire-default.conf (in $dd): ALSA programs do not reach the server"
+    fi
+    for f in "$@"; do
+        [ -f "$f" ] || continue
+        tmp="$(mktemp)" || return 1
+        if [ "$mode" = alsa ]; then
+            sed "s/^$ASOUND_MARK//" "$f" > "$tmp"
+        else
+            awk -v M="$ASOUND_MARK" '
+                function braces(s,   o, c) { o = gsub(/{/, "{", s); c = gsub(/}/, "}", s); return o - c }
+                !inb && /^[ \t]*(pcm|ctl)\.!?default([ \t{]|$)/ {
+                    rest = $0; sub(/^[ \t]*[^ \t{]+[ \t]*/, "", rest)
+                    print M $0
+                    if (rest != "" && rest !~ /^{/) next          # pcm.!default "x"
+                    inb = 1; d = braces($0); seen = (rest ~ /^{/)
+                    if (seen && d <= 0) inb = 0
+                    next
+                }
+                inb { print M $0; d += braces($0); if (!seen && $0 ~ /{/) seen = 1
+                      if (seen && d <= 0) inb = 0; next }
+                { print }' "$f" > "$tmp"
+        fi
+        if cmp -s "$f" "$tmp"; then rm -f "$tmp"; continue; fi
+        cp -p "$f" "$f.bak" && cat "$tmp" > "$f"; rm -f "$tmp"
+        if [ "$mode" = alsa ]; then
+            echo "# AUDIO=alsa: $f -- its own default device is back (copy: $f.bak)"
+        else
+            echo "# $f: its pcm/ctl default is a comment now, the server is ALSA's default (copy: $f.bak)"
+        fi
+    done
+    return 0
+}
+alsa_default_for "$([ "$AUDIO" = alsa ] && echo alsa || echo server)" \
+    "${SWAY_ALSA_CONF_D:-/etc/alsa/conf.d}" "${SWAY_ALSA_DATA_D:-/usr/share/alsa/alsa.conf.d}" \
+    /etc/asound.conf "$HOME_DIR/.asoundrc"
 
-cat > /usr/bin/audio-start <<'AS'
+# audio-service, ONCE audio-start (1.14.627: "maybe rename audio-start to
+# audio-service").  The old one goes when it is ours, and `exec audio-start`
+# in the desktop user's sway config becomes `exec audio-service` -- the file
+# kept as it is otherwise, and the user's.
+if [ -f /usr/bin/audio-start ] && grep -q 'Written by the sway-session step' /usr/bin/audio-start; then
+    rm -f /usr/bin/audio-start && echo "# /usr/bin/audio-start removed: it is audio-service now"
+fi
+_swc="$HOME_DIR/.config/sway/config"
+if [ -f "$_swc" ] && grep -qE '^[[:space:]]*exec(_always)?[[:space:]]+audio-start([[:space:]]|$)' "$_swc"; then
+    _t="$(mktemp)" && sed -E 's/^([[:space:]]*exec(_always)?[[:space:]]+)audio-start([[:space:]]|$)/\1audio-service\3/' "$_swc" > "$_t" \
+        && cat "$_t" > "$_swc" && echo "# $_swc: exec audio-start -> exec audio-service"
+    rm -f "$_t"
+fi
+cat > /usr/bin/audio-service <<'AS'
 #!/bin/bash
-# audio-start -- start this session's sound server, as AUDIO says.
-#   audio-start                       what /etc/sysconfig/audio says
-#   audio-start alsa|pipewire|pulse   that, this once
-#   audio-start stop                  stop your sound servers
-#   audio-start status
+# audio-service -- start this session's sound server, as AUDIO says.
+#   audio-service                       what /etc/sysconfig/audio says
+#   audio-service alsa|pipewire|pulse   that, this once
+#   audio-service stop                  stop your sound servers
+#   audio-service status
 # Written by the sway-session step (lfs-pkgusr).
 [ -r /etc/sysconfig/audio ] && . /etc/sysconfig/audio
 mode="${1:-${AUDIO:-alsa}}"
 up()  { pgrep -u "$(id -u)" -x "$1" >/dev/null; }
+# each server's own words, kept (1.14.626): which card wireplumber left out
+# and why went to /dev/null.  One log per server, new at each start.
+logs="${XDG_RUNTIME_DIR:-/tmp}/audio-service"
 run() { command -v "$1" >/dev/null || { echo "!! $1 is not installed"; return 1; }
-        up "$1" || { setsid "$@" >/dev/null 2>&1 < /dev/null & }; }
+        up "$1" && return 0
+        mkdir -p "$logs" 2>/dev/null
+        setsid "$@" > "$logs/$1.log" 2>&1 < /dev/null & }
 case "$mode" in
     alsa)     echo "# AUDIO=alsa: no sound server (apps use ALSA directly)" ;;
     pipewire) run pipewire && run wireplumber && echo "# pipewire is up" ;;
@@ -159,8 +232,9 @@ case "$mode" in
     status)   echo "AUDIO=${AUDIO:-alsa}  (/etc/sysconfig/audio)"
               for p in pipewire wireplumber pipewire-pulse pulseaudio; do
                   up "$p" && echo "  running: $p"
-              done; true ;;
-    *)        echo "Usage: audio-start [alsa|pipewire|pulse|stop|status]"; exit 1 ;;
+              done
+              echo "  their logs: $logs/"; true ;;
+    *)        echo "Usage: audio-service [alsa|pipewire|pulse|stop|status]"; exit 1 ;;
 esac
 rc=$?
 # the new sockets get their group (the accounts with audio access), the
@@ -171,21 +245,33 @@ case "$mode" in pipewire|pulse)
 esac
 exit $rc
 AS
-chmod 755 /usr/bin/audio-start
+chmod 755 /usr/bin/audio-service
 # the old name, for sway configs that still say it
-printf '#!/bin/sh\nexec audio-start pipewire\n' > /usr/bin/pipewire-start
+printf '#!/bin/sh\nexec audio-service pipewire\n' > /usr/bin/pipewire-start
 chmod 755 /usr/bin/pipewire-start
-echo "# audio: AUDIO=$AUDIO -- in the sway config:  exec audio-start"
+echo "# audio: AUDIO=$AUDIO -- in the sway config:  exec audio-service"
 
 # 3. a sway config skeleton for the desktop user, only if none exists
+#
+# ~/.config IS THE USER'S (1.14.622).  "the defaults user .config dir
+# belonged to root": `mkdir -p ~/.config/sway` as root made .config root's,
+# and only .config/sway was given to the user.  Both are made as the user's
+# now, and a root-owned .config this step left is given back (the
+# directory alone -- what is in it keeps its owner).
+if [ -n "$HOME_USER" ] && [ -d "$HOME_DIR/.config" ] && [ "$(stat -c %u "$HOME_DIR/.config")" = 0 ] \
+   && [ "$(stat -c %u "$HOME_DIR")" = "$(id -u "$HOME_USER" 2>/dev/null)" ]; then
+    chown "$HOME_USER:" "$HOME_DIR/.config" && echo "# $HOME_DIR/.config was root's -- $HOME_USER's again"
+fi
 if [ -d "$HOME_DIR" ] && [ ! -f "$HOME_DIR/.config/sway/config" ]; then
-    mkdir -p "$HOME_DIR/.config/sway"
+    for d in "$HOME_DIR/.config" "$HOME_DIR/.config/sway"; do
+        [ -d "$d" ] || install -d -m 755 -o "$HOME_USER" -g "$(id -gn "$HOME_USER")" "$d"
+    done
     cp /etc/sway/config "$HOME_DIR/.config/sway/config" 2>/dev/null || true
     {
         echo ""
         echo "# --- added by the sway stack ---"
         echo "exec swbr"
-        echo "exec audio-start   # the sound server AUDIO names (/etc/sysconfig/audio)"
+        echo "exec audio-service   # the sound server AUDIO names (/etc/sysconfig/audio)"
         echo 'bindsym Mod4+b exec browser-mini'
         echo 'bindsym Mod4+a exec swas'
         echo 'bindsym Mod4+Tab exec swov'

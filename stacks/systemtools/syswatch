@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.601)
+# AI-modified: Claude Opus 5.5 (1.14.619)
 """syswatch -- the machine's state, measured once, for whoever shows it.
 
 "maybe its better we create something like a management service/program, so
@@ -356,6 +356,8 @@ def act(c):
         log("%s failed: %s -- powering off" % (what, e.strerror))
         subprocess.run([ENV("SYSWATCH_POWEROFF", "/sbin/poweroff")])
         return
+    # back: said, so `zzz status` can tell a resume from a fresh boot (1.14.619)
+    log("back (%s)" % what)
     # back from sleep: what the firmware lit again (stacks/leds.sh)
     if os.access("/usr/sbin/leds-off", os.X_OK):
         subprocess.run(["/usr/sbin/leds-off"])

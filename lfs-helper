@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.612)
+# AI-modified: Claude Opus 5.5 (1.14.627)
 
 # --------------------------------------------------------------------------- #
 # Read ourselves ONCE, before doing anything.
@@ -50,7 +50,7 @@ set -u
 # Bump on every change that alters behaviour.  `lfs-helper --version` makes it
 # possible to tell at a glance whether the copy inside the chroot is the one
 # that was just fixed -- guessing at that has wasted a lot of time.
-LFS_HELPER_VERSION="1.14.612"
+LFS_HELPER_VERSION="1.14.627"
 
 # A fingerprint of this file's own contents.  A hand-maintained version number
 # goes stale the moment someone forgets to bump it -- and the reason for
@@ -7123,6 +7123,15 @@ _cg_enter() {   # <dir> -- this (sub)shell and all it starts
     [ -n "${1:-}" ] || return 0
     echo "$BASHPID" 2>/dev/null > "$1/cgroup.procs" || true
 }
+# WHAT IS MEANT TO OUTLIVE THE BUILD (1.14.626): "WARN root: 1 process(es)
+# the build left running -- stopped with it" was pm-install's own man-page
+# index refresh, started in the background on purpose -- and killed with the
+# build's cgroup.  A leaf of its own, beside the builds.
+_cg_detach() {   # this (sub)shell out of the build's cgroup
+    _cg_ok || return 0
+    mkdir -p "$CG_ROOT/background" 2>/dev/null \
+        && echo "$BASHPID" 2>/dev/null > "$CG_ROOT/background/cgroup.procs" || true
+}
 _cg_tree() {   # <pid> -> it and every process below it
     ps -e -o pid=,ppid= 2>/dev/null | awk -v t="$1" '
         { kid[$2] = kid[$2] " " $1 }
@@ -7868,6 +7877,15 @@ cmd_init_accounts() {
         fi
         useradd -m -k /etc/skel ${uopt[@]+"${uopt[@]}"} -G users -s /bin/bash "$main" \
             || { warn "!! could not create $main"; mark_done init-accounts; return 0; }
+    fi
+    # YOUR HOME IS YOURS (1.14.617).  useradd made it 0755 (login.defs:
+    # UMASK 022, no HOME_MODE), so every application account could list
+    # your documents.  Nothing an account shares with you lives here (the
+    # hub is /home/Shared); usermanager keeps it so on every setup.
+    _mh="$(getent passwd "$main" | cut -d: -f6)"
+    if [ -n "$_mh" ] && [ "$_mh" != / ] && [ -d "$_mh" ] \
+       && [ -n "$(find "$_mh" -maxdepth 0 -perm /o=rwx 2>/dev/null)" ]; then
+        chmod o-rwx "$_mh" && ok "# $_mh: no access for other accounts"
     fi
     if _has_password "$main"; then
         :
@@ -12396,6 +12414,13 @@ cmd_pm_install() {
             && { cmd_record_install "$user_name" >/dev/null 2>&1 || true; }
     fi
     [ "$rc" = 0 ] || return "$rc"
+    # WHICH STACK ENTRY PUT IT HERE (1.14.625): "idk which command installed
+    # the microphone script".  A stack run names the entry it runs
+    # (PM_STACK_ENTRY: stack, kind, name); which-package and `stack <name>
+    # --status --full` read it back.
+    if [ -n "${PM_STACK_ENTRY:-}" ] && [ -d "$home" ]; then
+        { printf '%s\n' "$PM_STACK_ENTRY" > "$home/.stack-entry"; } 2>/dev/null || true
+    fi
 
     # After-care: the man-page db, detached so Ctrl-C cannot interrupt the
     # finished install.  It runs into the NEXT package's attribution window,
@@ -12417,7 +12442,7 @@ cmd_pm_install() {
     soft "could not refresh the library cache (ldconfig -X)" -- ldconfig -X
     # news, not a warning (1.14.602: it came out as "WARN Installed.")
     ok "Installed (the man page index refreshes in the background)."
-    setsid mandb >/dev/null 2>&1 </dev/null & disown 2>/dev/null || true
+    ( _cg_detach; exec setsid mandb ) >/dev/null 2>&1 </dev/null & disown 2>/dev/null || true
     return 0
 }
 
@@ -13419,6 +13444,20 @@ fi
 export LESSCHARSET="${LESSCHARSET:-utf-8}"
 EOF
 
+    # ~/BIN FIRST, FOR EVERY LOGIN (1.14.623).  usermanager writes the
+    # launchers of the application accounts there, and a launcher works by
+    # its name only when ~/bin is in front -- the skeleton ~/.bash_profile
+    # never put it in PATH at all.  zz-: after the other snippets, so it
+    # ends up first.  What a ~/.bash_profile puts in front comes before it;
+    # `lfs-helper health` says what that hides.
+    _write_if_absent "$d/zz-home-bin.sh" <<'EOF'
+# written by lfs-helper (shell startup files) -- safe to replace
+# ~/bin first: the launchers of the application accounts (usermanager) and
+# your own commands, before the system's.  A directory your ~/.bash_profile
+# puts in front comes first -- `lfs-helper health` says what it hides.
+[ -n "${HOME:-}" ] && [ -d "$HOME/bin" ] && pathprepend "$HOME/bin"
+EOF
+
     _write_if_absent "$d/extrapaths.sh" <<'EOF'
 # Directories that exist on a BLFS system but are not in the base PATH.
 # Packages installed under /opt add themselves through their own snippets;
@@ -13994,6 +14033,58 @@ cmd_setup_system() {
     say "  The same check again, any time:  lfs-helper health"
 }
 
+# THE LAUNCHERS ARE WHAT THEIR NAMES START (1.14.623).  "command -v youtube
+# -> /home/n76310/Data/bin/youtube": the restored ~/.bash_profile put
+# ~/Data/bin in PATH and ~/bin not at all, so every name started an old
+# copy of a launcher -- one without its sandbox.  The PATH looked at is a
+# running session's (the user's sway, else a bash of the user's); with none
+# (setup-system's end), the directories the user's dotfiles put in front.
+# Prints "ok <text>" or "bad <text>|<what to run>"; nothing without launchers.
+_launchers_reached() {   # <user> <home>
+    local u="$1" h="$2" f p path="${LFS_HEALTH_PATH:-}" src d n dirs=() names=() hid=() by="" in=0
+    for f in "$h"/bin/*; do
+        [ -f "$f" ] && grep -qs ' as the application user ' "$f" && names+=("${f##*/}")
+    done
+    [ "${#names[@]}" -gt 0 ] || return 0
+    src="$u's PATH"
+    if [ -z "$path" ]; then
+        for p in $(pgrep -u "$u" -x sway 2>/dev/null) $(pgrep -u "$u" -x bash 2>/dev/null); do
+            path="$(tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | sed -n 's/^PATH=//p')"
+            [ -n "$path" ] && break
+        done
+    fi
+    if [ -n "$path" ]; then
+        IFS=: read -ra dirs <<< "$path"
+        for d in "${dirs[@]}"; do [ "${d%/}" = "$h/bin" ] && in=1; done
+    else
+        # no session: zz-home-bin.sh puts ~/bin first, then the dotfiles
+        # prepend theirs -- the last one prepended comes first
+        src="$u's dotfiles"; in=1
+        mapfile -t dirs < <(for f in "$h/.bash_profile" "$h/.bashrc"; do [ -r "$f" ] && cat "$f"; done | awk -v h="$h" '
+            function add(x) { gsub(/["'"'"'{}]/, "", x); sub(/^\$HOME|^~/, h, x); sub(/\/$/, "", x); if (x ~ /^\//) l[++n] = x }
+            /^[[:space:]]*#/ { next }
+            match($0, /pathprepend[[:space:]]+[^[:space:];]+/) { w = substr($0, RSTART, RLENGTH); sub(/pathprepend[[:space:]]+/, "", w); add(w) }
+            match($0, /PATH=["'"'"']?[^"'"'"'[:space:];]*\$\{?PATH/) { w = substr($0, RSTART + 5, RLENGTH - 5); sub(/\$\{?PATH$/, "", w)
+                m = split(w, a, ":"); for (i = m; i >= 1; i--) add(a[i]) }
+            END { for (i = n; i >= 1; i--) print l[i] }')
+    fi
+    for d in "${dirs[@]}"; do
+        d="${d%/}"
+        [ "$d" = "$h/bin" ] && break
+        for n in "${names[@]}"; do
+            [ -x "$d/$n" ] && { hid+=("$n"); case " $by " in *" $d "*) ;; *) by="${by:+$by }$d" ;; esac; }
+        done
+    done
+    local fix="pathprepend \"\$HOME/bin\"  as the last PATH line of ~/.bash_profile, then log in again (the backup takes it to the next install)"
+    if [ "$in" = 0 ]; then
+        echo "bad ~/bin is not in $src: its ${#names[@]} launchers do not run by name${hid[0]:+ -- old copies in $by do (${#hid[@]})}|$fix"
+    elif [ "${#hid[@]}" -gt 0 ]; then
+        echo "bad ${#hid[@]} of ${#names[@]} launchers in ~/bin are hidden by $by, in front in $src (${hid[*]:0:4}$([ "${#hid[@]}" -gt 4 ] && echo ' ...'))|$fix"
+    else
+        echo "ok ${#names[@]} launchers in ~/bin come first in $src"
+    fi
+}
+
 # IS THE SYSTEM IN A HAPPY STATE? (1.14.579)  "after the whole compilation
 # we should display the overview of the whole installation ... is the system
 # in a happy state? lol."  What a first boot needs, each a line with what to
@@ -14020,19 +14111,45 @@ cmd_health() {
         else _h bad "$m has uid $r, not $(_main_uid): a partition both systems mount reads differently" \
                     "lfs-helper renumber-user --run   (as root, $m logged out; reboot after)"; fi
     fi
+    # the launchers of the application accounts are what their names start
+    if [ -n "$m" ] && r="$(getent passwd "$m" | cut -d: -f6)" && [ -d "$r/bin" ]; then
+        f="$(_launchers_reached "$m" "$r")"
+        case "$f" in ok\ *) _h ok "${f#ok }" ;; bad\ *) f="${f#bad }"; _h bad "${f%%|*}" "${f#*|}" ;; esac
+    fi
     bad=()
     for f in null:1:3 zero:1:5 random:1:8 urandom:1:9; do
         [ -c "/dev/${f%%:*}" ] || bad+=("/dev/${f%%:*}")
     done
     if [ "${#bad[@]}" = 0 ]; then _h ok "/dev/null, zero, random, urandom are devices"
     else _h bad "not devices: ${bad[*]}" "lfs-helper build puts them back; by hand: mknod -m 666 /dev/null c 1 3"; fi
-    esp="$(sed -n 's/^ESP=["'"'"']*\([^"'"'"']*\).*/\1/p' "$PKGUSR_ETC/kernel.local" "$PKGUSR_ETC/kernel.conf" 2>/dev/null | head -n1)"
-    if [ -n "$esp" ] && [ -s "$esp/vmlinuz" ] && [ -s "$esp/refind_linux.conf" ]; then
-        _h ok "kernel: $esp/vmlinuz, with its boot entry"
-    elif [ -n "$esp" ] && [ ! -d "$esp" ]; then
-        _h bad "kernel: $esp is not there (the ESP not mounted here?)" "lfs-kernel status"
+    # WHOSE KERNEL, ASKED OF lfs-kernel (1.14.624).  "i think the health
+    # command still thinks im booted from NimGnu-dev": this read ESP= from
+    # kernel.local first (the chroot build's), and wanted a refind_linux.conf
+    # where refind.conf's own menuentry is the boot entry.  lfs-kernel knows
+    # both, and which directory is this system's.
+    local who wd wf lo
+    if command -v lfs-kernel >/dev/null 2>&1 && r="$(lfs-kernel whose 2>/dev/null)" && [ -n "$r" ]; then
+        read -r who wd wf <<< "$(printf '%s\n' "$r" | head -n1)"
+        lo="$(printf '%s\n' "$r" | sed -n 's/^local-other //p')"
+        case "$who" in
+            ours|host) _h ok "kernel: $wd/vmlinuz, its boot entry boots this system" ;;
+            empty) if [ -d "$wd" ]; then _h bad "kernel: no vmlinuz in $wd" "lfs-kernel --run"
+                   else _h bad "kernel: $wd is not there (the ESP not mounted here?)" "lfs-kernel status"; fi ;;
+            gone)  _h bad "kernel: $wd's boot entry boots a root on no disk" "lfs-kernel --run" ;;
+            *)     _h bad "kernel: $wd ($wf) is another system's -- its boot entry boots another root" \
+                          "ESP= in $wf: the directory this system boots from (lfs-kernel shows it)" ;;
+        esac
+        [ -z "$lo" ] || _h bad "kernel.local says ESP=${lo%% *} -- another system boots from it (kernel.conf's is used)" \
+                               "rm ${lo#* }   (it was for building in the chroot)"
     else
-        _h bad "kernel: no vmlinuz and boot entry in ${esp:-the ESP (kernel.conf names none)}" "lfs-kernel --run"
+        esp="$(sed -n 's/^ESP=["'"'"']*\([^"'"'"']*\).*/\1/p' "$PKGUSR_ETC/kernel.local" "$PKGUSR_ETC/kernel.conf" 2>/dev/null | head -n1)"
+        if [ -n "$esp" ] && [ -s "$esp/vmlinuz" ] && [ -s "$esp/refind_linux.conf" ]; then
+            _h ok "kernel: $esp/vmlinuz, with its boot entry"
+        elif [ -n "$esp" ] && [ ! -d "$esp" ]; then
+            _h bad "kernel: $esp is not there (the ESP not mounted here?)" "lfs-kernel status"
+        else
+            _h bad "kernel: no vmlinuz and boot entry in ${esp:-the ESP (kernel.conf names none)}" "lfs-kernel --run"
+        fi
     fi
     r="$(awk '$1 !~ /^#/ && $2 == "/" { print $1; exit }' "$ETC/fstab" 2>/dev/null)"
     if [ -z "$r" ]; then

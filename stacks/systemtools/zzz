@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.596)
+# AI-modified: Claude Opus 5.5 (1.14.619)
 #
 # zzz -- sleep now.
 #
@@ -27,7 +27,12 @@ STATE="${ZZZ_STATE:-/sys/power/state}"
 DISK="${ZZZ_DISK:-/sys/power/disk}"
 LOGGER="${ZZZ_LOGGER:-logger}"      # tests: a stub
 CMDLINE="${ZZZ_CMDLINE:-/proc/cmdline}"
+REFIND_CONF="${ZZZ_REFIND_CONF:-}"  # tests: a file; else found on the ESP
 MEMINFO="${ZZZ_MEMINFO:-/proc/meminfo}"
+SWAPS="${ZZZ_SWAPS:-/proc/swaps}"
+BTRFS="${ZZZ_BTRFS:-btrfs}"         # tests: a stub
+LOGS="${ZZZ_LOGS:-/var/log/sys.log /var/log/daemon.log}"
+BOOTLOG="${ZZZ_BOOTLOG:-/var/log/boot.log}"
 
 kb() { awk -v k="$1:" '$1 == k { print $2; exit }' "$MEMINFO" 2>/dev/null; }
 gib() { awk -v n="${1:-0}" 'BEGIN { printf "%.1f GiB", n / 1048576 }'; }
@@ -39,7 +44,99 @@ hib_why_not() {   # prints why hibernation would not come back; nothing when it 
     grep -q 'resume=' "$CMDLINE" 2>/dev/null \
         || { echo "no resume= on the kernel line -- it would not come back (lfs-kernel boot-entry --run, then reboot)"; return; }
     [ "$(kb SwapTotal)" -gt 0 ] 2>/dev/null \
-        || echo "no swap is on -- nowhere to write the RAM to"
+        || { echo "no swap is on -- nowhere to write the RAM to"; return; }
+    resume_why_not
+}
+arg() { tr ' ' '\n' < "$CMDLINE" 2>/dev/null | sed -n "s/^$1=//p" | head -n1; }
+
+# THE KERNEL LINE AGAINST THE SWAP FILE IN USE (1.14.619).  The kernel that
+# resumes reads the image at resume_offset=; a swap file made again since
+# the boot entry was written starts elsewhere, and the power-on finds no
+# image -- a plain boot.  Only btrfs can tell where a file starts (as root);
+# where it cannot, nothing is said.
+resume_why_not() {
+    local f off real
+    f="$(awk 'NR > 1 && $2 == "file" { print $1; exit }' "$SWAPS" 2>/dev/null)"
+    [ -n "$f" ] || return 0
+    off="$(arg resume_offset)"
+    [ -n "$off" ] || { echo "the swap is a file ($f) and the kernel line has no resume_offset= (lfs-kernel boot-entry --run, then reboot)"; return; }
+    real="$("$BTRFS" inspect-internal map-swapfile -r "$f" 2>/dev/null)" || return 0
+    [ -z "$real" ] || [ "$real" = "$off" ] \
+        || echo "resume_offset=$off on the kernel line, but $f starts at $real -- made again since? (lfs-kernel boot-entry --run, then reboot)"
+}
+
+# WHAT THE LOGS SAY OF THE LAST HIBERNATIONS (1.14.619): zzz's and the
+# battery's (syswatch) going down and back, and whether a later boot found
+# an image no kernel had loaded (swapon then writes the swap anew).  Only
+# where the logs are readable (root: they are 0640).
+last_hibernation() {
+    local f lines
+    # shellcheck disable=SC2086 # a list of files, split on purpose
+    lines="$(for f in $LOGS; do [ -r "$f" ] && grep -hE \
+        'zzz(\[[0-9]+\])?: (going down|back) \(hibernate|syswatch(\[[0-9]+\])?: (battery critical: hibernate|back \(hibernate)' "$f"
+        done | sort -s -k1,1M -k2,2n -k3,3 | tail -n 4)"
+    [ -n "$lines" ] || return 0
+    echo "last hibernations (the log):"
+    printf '%s\n' "$lines" | sed 's/^/           /'
+    case "$(printf '%s\n' "$lines" | tail -n1)" in
+        *"going down"*|*"critical: hibernate"*)
+            echo "           !! no 'back' after the last one: the power-on started a fresh system" ;;
+    esac
+    grep -q 'software suspend data detected' "$BOOTLOG" 2>/dev/null \
+        && echo "           !! boot.log: swapon found an image no kernel had loaded -- the power-on did not resume (pm_debug_messages on the kernel line says why)"
+    return 0
+}
+
+# THE NEXT POWER-ON MUST BOOT THE SYSTEM THAT HIBERNATED (1.14.618).
+# Two systems on one disk: rEFInd boots its default, and if that is the
+# other one, the image waits while the other mounts what the hibernated one
+# has open.  Said by status and before every hibernation (the critical
+# battery's too, to the log); never refused -- at 1 % an image beats none.
+# Only when it is SURE (1.14.619): the default must select a menuentry
+# whose root= is not this system's.  `default_selection "NimGnu from"`
+# naming this system's entry is right, and `+` (the one booted last) is too.
+refind_conf() {
+    local c
+    for c in $REFIND_CONF /boot/efi/EFI/refind/refind.conf /boot/efi/EFI/BOOT/refind.conf \
+             /efi/EFI/refind/refind.conf /boot/EFI/refind/refind.conf; do
+        [ -r "$c" ] && { echo "$c"; return 0; }
+    done
+    return 1
+}
+boot_back_why_not() {   # prints why the next power-on boots another system
+    local c
+    c="$(refind_conf)" || return 0
+    awk -v root="$(arg root)" -v conf="$c" '
+        function word(s,   q) {          # the first word, or the quoted string
+            sub(/^[ \t]+/, "", s)
+            if (substr(s, 1, 1) == "\"") { s = substr(s, 2); q = index(s, "\""); return q ? substr(s, 1, q - 1) : s }
+            sub(/[ \t].*/, "", s); return s
+        }
+        { sub(/\r$/, "") }
+        /^[ \t]*#/ { next }
+        !inm && tolower($1) == "default_selection" && d == "" {
+            v = $0; sub(/^[ \t]*[^ \t]+/, "", v); d = word(v); sub(/,.*/, "", d)
+        }
+        !inm && tolower($1) == "menuentry" {
+            v = $0; sub(/^[ \t]*[^ \t]+/, "", v); n++; t[n] = word(v); inm = 1; depth = 0
+        }
+        inm && tolower($1) == "submenuentry" { depth++ }
+        inm && depth == 0 && tolower($1) == "disabled" { off[n] = 1 }
+        inm && depth == 0 && tolower($1) == "options" && match($0, /root=[^ \t"]+/) {
+            r[n] = substr($0, RSTART + 5, RLENGTH - 5)
+        }
+        inm && $0 ~ /}/ { if (depth > 0) depth--; else inm = 0 }
+        END {
+            if (d == "" || d == "+" || root == "") exit
+            for (i = 1; i <= n; i++) {
+                if (off[i]) continue
+                if (index(tolower("boot " t[i] " from "), tolower(d)) || index(tolower(t[i]), tolower(d))) {
+                    if (r[i] != "" && r[i] != root)
+                        printf "rEFInd boots \"%s\" (root=%s) at the next power-on, not this system (root=%s): the image would wait -- default_selection + (the one booted last) or this entry in %s\n", t[i], r[i], root, conf
+                    exit
+                }
+            }
+        }' "$c"
 }
 
 status() {
@@ -60,8 +157,12 @@ status() {
     else
         echo "hibernate: no -- $why"
     fi
+    why="$(boot_back_why_not)"
+    [ -z "$why" ] || echo "           !! $why"
+    last_hibernation
     [ -w "$STATE" ] || echo "!! $STATE is not writable for $(id -un): be in the power group (log in again after being added)"
     command -v lid >/dev/null 2>&1 && lid | head -n1
+    return 0
 }
 
 say_log() { command -v "${LOGGER%% *}" >/dev/null 2>&1 && $LOGGER -t zzz "$*" 2>/dev/null; return 0; }
@@ -95,6 +196,10 @@ hibernate_as() {   # <platform|shutdown|test_resume>
     else
         echo "zzz: hibernating.  At power-on, if the screen stays black: wait a minute before the"
         echo "     power button -- then  grep 'zzz:' /var/log/sys.log  says whether it came back."
+    fi
+    if [ "$want" != test_resume ]; then
+        local bb; bb="$(boot_back_why_not)"
+        [ -z "$bb" ] || { echo "!! $bb"; say_log "!! $bb"; }
     fi
     # on disk before the freeze: the woken system, or the lack of it, is read against it
     say_log "going down (hibernate, mode ${want:-$was})"

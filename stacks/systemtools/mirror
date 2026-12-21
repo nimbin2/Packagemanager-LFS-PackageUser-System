@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.594)
+# AI-modified: Claude Opus 5.5 (1.14.622)
 # mirror -- one screen shown on another, full screen, in one command.
 #
 #   mirror                  the laptop's screen full screen on the other one
@@ -10,8 +10,9 @@
 #   mirror list             the screens, and what is mirrored now
 #
 # wl-mirror does the work.  --fullscreen-output asks for its window full
-# screen on the other screen; mirror checks that it got there, puts it
-# there if not, and gives the focus back to where you were: no click on the
+# screen on the other screen; mirror puts it on workspace 10 there
+# (MIRROR_WORKSPACE=<n>; empty: the workspace it lands on), checks that it
+# got there, and gives the focus back to where you were: no click on the
 # mirror window, the keyboard stays on your own screen.  One mirror at a
 # time -- a new one replaces the old.  wl-mirror's own words, if it stops:
 # $XDG_RUNTIME_DIR/mirror.log.
@@ -60,20 +61,19 @@ stop() {
     p="$(running)"
     [ -n "$p" ] || { echo "nothing is mirrored"; return 0; }
     kill $p 2>/dev/null
-    local i
-    for i in $(seq 1 20); do [ -z "$(running)" ] && break; sleep 0.05; done
+    for _ in $(seq 1 20); do [ -z "$(running)" ] && break; sleep 0.05; done
     echo "stopped"
 }
 
 start() {   # <to> <what, for the message> <wl-mirror args...>
-    local to="$1" what="$2" back pid i log where
+    local to="$1" what="$2" back pid log where
     shift 2
     back="$(focused)"
     [ -z "$(running)" ] || stop >/dev/null
     log="${XDG_RUNTIME_DIR:-/tmp}/mirror.log"
     setsid -f wl-mirror --fullscreen-output "$to" "$@" >"$log" 2>&1
     # setsid -f forks: find wl-mirror itself, then wait for its window
-    for i in $(seq 1 50); do
+    for _ in $(seq 1 50); do
         pid="$(running | head -n1)"
         if [ -n "$pid" ] && swaymsg -t get_tree -r \
                 | jq -e --argjson p "$pid" '[.. | objects | select(.pid? == $p)] | length > 0' >/dev/null 2>&1; then
@@ -91,6 +91,14 @@ start() {   # <to> <what, for the message> <wl-mirror args...>
     # cause the monitor kinda already was setup".  wl-mirror only asks; the
     # window is checked, and moved and made full screen if it is elsewhere.
     pid="$(running | head -n1)"
+    # ITS OWN WORKSPACE, 10 (1.14.622): "the mirror script should place the
+    # mirrored window on workspace 10 by default" -- the workspace a screen
+    # gets when it is plugged in keeps your windows; 10 is shown on <to>.
+    local ws="${MIRROR_WORKSPACE-10}"
+    if [ -n "$pid" ] && [ -n "$ws" ]; then
+        swaymsg "[pid=$pid] fullscreen disable, move container to workspace number $ws, move workspace to output $to, fullscreen enable" >/dev/null 2>&1
+        swaymsg "workspace number $ws" >/dev/null 2>&1
+    fi
     where="$(win_where "$pid")"
     if [ -n "$pid" ] && [ "$where" != "$to 1" ]; then
         swaymsg "[pid=$pid] fullscreen disable, move container to output $to, fullscreen enable" >/dev/null 2>&1
@@ -102,7 +110,7 @@ start() {   # <to> <what, for the message> <wl-mirror args...>
     # covered by the mirror, on the screen it shows
     [ "$back" != "$to" ] || back="${from:-}"
     [ -z "$back" ] || [ "$back" = "$to" ] || swaymsg focus output "$back" >/dev/null 2>&1
-    echo "$what on $to -- stop it: mirror off"
+    echo "$what on $to${ws:+ (workspace $ws)} -- stop it: mirror off"
 }
 
 case "${1:-}" in

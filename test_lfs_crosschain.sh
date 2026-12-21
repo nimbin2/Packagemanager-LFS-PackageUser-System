@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.612)
+# AI-modified: Claude Opus 5.5 (1.14.627)
 # End-to-end test for lfs crosschain script generation.
 #
 # Builds a REAL (tiny) package through a REAL generated script: unpack from a
@@ -24424,14 +24424,15 @@ if [ -f "$_sd5/systemtools.sh" ]; then
     grep -q 'cmp -s "$script" "$home_script"' "$_sd5/systemtools.sh" \
         || _p="$_p;the home copy is replaced even when identical"
     _rm="$(sed -n '/CLEAR THE WAY FOR THE WRAPPER/,/pm-install/p' "$_sd5/systemtools.sh")"
-    printf '%s' "$_rm" | grep -q 'rm -f "$w"' \
-        || _p="$_p;nothing removes the old wrapper"
-    # the removal must come BEFORE the build, and the chmod after it
-    _l_rm="$(grep -n 'rm -f "$w"' "$_sd5/systemtools.sh" | head -1 | cut -d: -f1)"
+    printf '%s' "$_rm" | grep -q 'mv -f "$w" "$prev"' \
+        || _p="$_p;nothing moves the old wrapper aside"
+    # the move aside must come BEFORE the build, and the chmod after it
+    # (aside, not removed: a failed build puts it back, 1.14.620)
+    _l_rm="$(grep -n 'mv -f "$w" "$prev"' "$_sd5/systemtools.sh" | head -1 | cut -d: -f1)"
     _l_in="$(grep -n 'lfs-helper pm-install' "$_sd5/systemtools.sh" | head -1 | cut -d: -f1)"
     _l_ch="$(grep -n 'chmod 4750' "$_sd5/systemtools.sh" | head -1 | cut -d: -f1)"
     { [ "$_l_rm" -lt "$_l_in" ] && [ "$_l_in" -lt "$_l_ch" ]; } \
-        || _p="$_p;remove/build/chmod are out of order"
+        || _p="$_p;aside/build/chmod are out of order"
     grep -qE 'packagemanager add-user "\$pkg"( \|\||$)' "$_sd5/systemtools.sh" \
         || _p="$_p;add-user is called with options it does not take"
 fi
@@ -27196,7 +27197,7 @@ grep -qF 'XDG_RUNTIME_DIR="/tmp/runtime-$(id -un)"' "$_skl" || _p="$_p;an app ac
 bash -n "$_skl" 2>/dev/null || _p="$_p;the app-account profile does not parse"
 grep -q 'sess_groups' "$um_src" || _p="$_p;user purge leaves the socket groups"
 grep -q 'setsid xdg-runtime-share' "$(dirname "$LFS_TOOL")/stacks/sway-session.sh" \
-    || _p="$_p;audio-start does not give its new sockets their group"
+    || _p="$_p;audio-service does not give its new sockets their group"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
@@ -27487,6 +27488,7 @@ _K="$T/k468"; rm -rf "$_K"; mkdir -p "$_K/esp/EFI/NimGnu" "$_K/esp/EFI/refind" "
 : > "$_K/esp/EFI/NimGnu/vmlinuz"
 eval "$(_slice_fn "$_lk" _esp_name_bad)"
 eval "$(_slice_fn "$_lk" _esp_dir_is_ours)"   # _esp_name_bad asks it (1.14.552)
+for _f in _esp_dir_spec _refind_conf _refind_entries; do eval "$(_slice_fn "$_lk" $_f)"; done   # what they read (1.14.624)
 eval "$(_slice_fn "$_lk" _esp_dir_whose)"; eval "$(_slice_fn "$_lk" _esp_replace_ok)"   # and these (1.14.575)
 eval "$(_slice_fn "$_lk" _root_options)"
 eval "$(_slice_fn "$_lk" _write_refind_linux_conf)"
@@ -27649,6 +27651,7 @@ _K="$T/k472"; rm -rf "$_K"; mkdir -p "$_K/EFI/NimGnu" "$_K/EFI/NimGnu-dev"
 printf '"Boot this system"   "root=UUID=aaaa-1 ro rootfstype=btrfs"\n' > "$_K/EFI/NimGnu-dev/refind_linux.conf"
 printf 'UUID=aaaa-1 / btrfs rw 0 1\n' > "$_K/fstab"
 eval "$(_slice_fn "$_lk" _root_options)"; eval "$(_slice_fn "$_lk" _esp_dir_is_ours)"
+for _f in _esp_dir_spec _refind_conf _refind_entries; do eval "$(_slice_fn "$_lk" $_f)"; done
 eval "$(_slice_fn "$_lk" _esp_name_bad)"; eval "$(_slice_fn "$_lk" _local_set_esp)"
 eval "$(_slice_fn "$_lk" _esp_dir_whose)"; eval "$(_slice_fn "$_lk" _esp_replace_ok)"
 if type _esp_name_bad >/dev/null 2>&1 && type _local_set_esp >/dev/null 2>&1; then
@@ -30611,7 +30614,7 @@ for _e in "book   acpid" "cfg    power" "book   fcron" "cfg    fcron-periodic" "
           "cfg    bootscripts" "cfg    mountpoints" "cfg    lid" "cfg    leds" "cfg    syswatch"; do
     grep -q "^$_e" "$_sd/services.stack" || _p="$_p;services.stack lost '$_e'"
 done
-# the "add exec xdg-runtime-share" hint reads the includes and audio-start (1.14.546)
+# the "add exec xdg-runtime-share" hint reads the includes and audio-service (1.14.546)
 eval "$(_slice_fn "$_sd/app-users.sh" sway_runs_share)"
 if type sway_runs_share >/dev/null 2>&1; then
     _sw="$(mktemp -d "$T/sway546.XXXXXX")"; mkdir -p "$_sw/.config/sway/config.d"
@@ -30620,10 +30623,10 @@ if type sway_runs_share >/dev/null 2>&1; then
     printf 'include ~/.config/sway/config.d/*\n' >> "$_sw/.config/sway/config"
     printf 'exec xdg-runtime-share\n' > "$_sw/.config/sway/config.d/50-share"
     sway_runs_share "$_sw/.config/sway/config" "$_sw" || _p="$_p;xdg-runtime-share in an included file is not seen"
-    printf 'set $mod Mod4\nexec audio-start pipewire\n' > "$_sw/.config/sway/config"
-    sway_runs_share "$_sw/.config/sway/config" "$_sw" || _p="$_p;exec audio-start pipewire is not seen as running it"
-    printf 'exec audio-start alsa\n' > "$_sw/.config/sway/config"
-    sway_runs_share "$_sw/.config/sway/config" "$_sw" && _p="$_p;audio-start alsa counts as running xdg-runtime-share"
+    printf 'set $mod Mod4\nexec audio-service pipewire\n' > "$_sw/.config/sway/config"
+    sway_runs_share "$_sw/.config/sway/config" "$_sw" || _p="$_p;exec audio-service pipewire is not seen as running it"
+    printf 'exec audio-service alsa\n' > "$_sw/.config/sway/config"
+    sway_runs_share "$_sw/.config/sway/config" "$_sw" && _p="$_p;audio-service alsa counts as running xdg-runtime-share"
     rm -rf "$_sw"
 else
     _p="$_p;no sway_runs_share"
@@ -32847,7 +32850,7 @@ printf 'CONFIG_HIBERNATION=y\n' > "$_kd/hib"; printf 'CONFIG_SUSPEND=y\n' > "$_k
 printf 'file=/swap/swapfile\nresume_offset=777\n' > "$_kd/swap-resume"
 _lkf="$(cd "$(dirname "$LFS_TOOL")" && pwd)/lfs-kernel"     # before the cd below
 _o="$( PATH="$_kd/bin:$PATH"; cd "$_kd"
-       eval "$(for f in _kdev_spec _root_options _swapfile_offset _resume_options _boot_options _write_refind_linux_conf _esp_dir_is_ours; do _slice_fn "$_lkf" $f; done)"
+       eval "$(for f in _kdev_spec _root_options _swapfile_offset _resume_options _boot_options _write_refind_linux_conf _esp_dir_is_ours _esp_dir_spec _refind_conf _refind_entries; do _slice_fn "$_lkf" $f; done)"
        echo "A $(_boot_options fstab hib)"; echo "B $(_boot_options fstab nohib)"; echo "C $(_boot_options fstab2 hib)"
        echo "D $(NO_MAP=1 LFS_SWAP_RESUME="$_kd/swap-resume" _boot_options fstab hib 2>/dev/null)"
        printf '"Boot this system"   "root=UUID=aaaa ro rootfstype=btrfs quiet"\n"Single user"        "root=UUID=aaaa rw single"\n' > esp/refind_linux.conf
@@ -32902,13 +32905,14 @@ grep -q '    what = action(c)$' "$_sw" && grep -q 'plug in to stop" % (cap, what
 # zzz
 _zz="$(dirname "$LFS_TOOL")/stacks/systemtools/zzz"
 printf 'MemTotal: 8000000 kB\nMemAvailable: 6000000 kB\nSwapTotal: 4000000 kB\nSwapFree: 4000000 kB\n' > "$_kd/mi"
-_o="$(ZZZ_STATE="$_kd/state" ZZZ_CMDLINE="$_kd/cmd1" ZZZ_MEMINFO="$_kd/mi" bash "$_zz" status 2>&1)"
+_o="$(ZZZ_SWAPS=/dev/null ZZZ_LOGS=/dev/null ZZZ_REFIND_CONF=/dev/null ZZZ_STATE="$_kd/state" ZZZ_CMDLINE="$_kd/cmd1" ZZZ_MEMINFO="$_kd/mi" bash "$_zz" status 2>&1)"
 case "$_o" in *"hibernate: yes -- 1.9 GiB in use, 3.8 GiB of swap free"*) ;; *) _p="$_p;zzz status with hibernation: $_o" ;; esac
-_o="$(ZZZ_STATE="$_kd/state" ZZZ_CMDLINE="$_kd/cmd0" ZZZ_MEMINFO="$_kd/mi" bash "$_zz" hibernate 2>&1)"; _rc=$?
+_o="$(ZZZ_SWAPS=/dev/null ZZZ_LOGS=/dev/null ZZZ_STATE="$_kd/state" ZZZ_CMDLINE="$_kd/cmd0" ZZZ_MEMINFO="$_kd/mi" bash "$_zz" hibernate 2>&1)"; _rc=$?
 case "$_o" in *"not hibernating: no resume= on the kernel line"*) ;; *) _p="$_p;zzz hibernates with no resume=: $_o" ;; esac
 [ "$_rc" = 1 ] || _p="$_p;zzz hibernate without resume= does not fail"
 [ "$(cat "$_kd/state")" = "freeze mem disk" ] || _p="$_p;zzz wrote the state while refusing"
 grep -q "'file|zzz|zzz|/usr/bin|'" "$(dirname "$LFS_TOOL")/stacks/systemtools/install_systemtools" || _p="$_p;zzz is not installed by systemtools"
+grep -q 'say_log "!! $bb"' "$_zz" || _p="$_p;the hibernation does not log a wrong boot default"
 # elogind leaves the lid and keys to acpid
 _ld="$(dirname "$LFS_TOOL")/stacks/lid.sh"
 grep -q '/etc/elogind/logind.conf.d/50-lfs-pkgusr.conf' "$_ld" && grep -q '^HandleLidSwitch=ignore' "$_ld" && grep -q '^HandlePowerKey=ignore' "$_ld" \
@@ -33188,7 +33192,7 @@ if [ "$(id -u)" = 0 ]; then
 fi
 # the ESP: whose kernel is in a directory
 _lk="$_d575/lfs-kernel"
-for _f in _esp_dir_is_ours _kdev_spec _esp_dir_whose _esp_replace_ok _esp_name_bad; do eval "$(_slice_fn "$_lk" $_f)"; done
+for _f in _esp_dir_is_ours _kdev_spec _esp_dir_whose _esp_replace_ok _esp_name_bad _esp_dir_spec _refind_conf _refind_entries; do eval "$(_slice_fn "$_lk" $_f)"; done
 if type _esp_dir_whose >/dev/null 2>&1; then
     _K="$T/k575"; rm -rf "$_K"; mkdir -p "$_K/EFI/NimGnu" "$_K/EFI/NimGnu-dev" "$_K/EFI/Other" "$_K/EFI/Empty" "$_K/EFI/Mine"
     for _x in NimGnu NimGnu-dev Other Mine; do : > "$_K/EFI/$_x/vmlinuz"; done
@@ -33521,14 +33525,19 @@ _Hd="$T/h579"; rm -rf "$_Hd"; mkdir -p "$_Hd/etc/pkgusr" "$_Hd/esp" "$_Hd/bin"
 printf 'ESP=%s/esp\n' "$_Hd" > "$_Hd/etc/pkgusr/kernel.local"; : > "$_Hd/esp/vmlinuz"; echo x > "$_Hd/esp/vmlinuz"; echo '"b" "root=x"' > "$_Hd/esp/refind_linux.conf"
 printf 'UUID=no-such-579 / btrfs rw 0 1\n' > "$_Hd/etc/fstab"; : > "$_Hd/etc/hosts.new"
 printf '#!/bin/sh\necho "  failed: book a, cfg b"\n' > "$_Hd/bin/packagemanager"; chmod +x "$_Hd/bin/packagemanager"
+# whose kernel: lfs-kernel's answer (1.14.624), not the machine's own lfs-kernel
+printf '#!/bin/sh\n[ "$1" = whose ] || exit 1\necho "ours %s/esp /etc/pkgusr/kernel.conf"\necho "local-other %s/old /etc/pkgusr/kernel.local"\n' "$_Hd" "$_Hd" > "$_Hd/bin/lfs-kernel"
+chmod +x "$_Hd/bin/lfs-kernel"
 _o="$( PATH="$_Hd/bin:$PATH"; ETC="$_Hd/etc"; PKGUSR_ETC="$_Hd/etc/pkgusr"; COLLECTOR_MAP="$_Hd/none"
        C_OK=; C_ERR=; C_OFF=; ok(){ echo "$*"; }; warn(){ echo "$*"; }; say(){ echo "$*"; }
        _has_password(){ [ "$1" = root ]; }; _ss_main_user(){ printf alice; }
        eval "$(_slice_fn "$_d579/lfs-helper" cmd_health)"; cmd_health; echo "RC=$?" )"
 for _w in "  !!    no password: alice" "  ok    /dev/null, zero, random, urandom are devices" \
-          "  ok    kernel: $_Hd/esp/vmlinuz, with its boot entry" "  !!    fstab's / is UUID=no-such-579 -- no such device here" \
+          "  ok    kernel: $_Hd/esp/vmlinuz, its boot entry boots this system" "  !!    fstab's / is UUID=no-such-579 -- no such device here" \
+          "  !!    kernel.local says ESP=$_Hd/old -- another system boots from it (kernel.conf's is used)" \
+          "        rm /etc/pkgusr/kernel.local   (it was for building in the chroot)" \
           "  !!    stack system: 2 failed entries" "  !!    1 .new file(s) wait in $_Hd/etc: $_Hd/etc/hosts.new" \
-          "  2 of 6 -- the !! lines say what to run" "RC=1"; do
+          "  2 of 7 -- the !! lines say what to run" "RC=1"; do
     printf '%s\n' "$_o" | grep -qxF -- "$_w" || _p="$_p;health lacks: $_w"
 done
 rm -rf "$_Hd"
@@ -34102,7 +34111,7 @@ if ! pgrep -u "$(id -u)" -x wl-mirror >/dev/null 2>&1; then
 _o="$(PATH="$_M:$PATH" MIRROR_LOG="$_M/log" bash "$_d588/stacks/systemtools/mirror" 2>&1)"
 grep -qxF 'wl-mirror --fullscreen-output HDMI-A-1 eDP-1' "$_M/log" 2>/dev/null || _p="$_p;mirror does not show this screen on the other: $(cat "$_M/log" 2>/dev/null | tr '\n' ' ') $_o"
 grep -qxF 'swaymsg focus output eDP-1' "$_M/log" 2>/dev/null || _p="$_p;mirror does not give the focus back"
-printf '%s\n' "$_o" | grep -qxF 'eDP-1 on HDMI-A-1 -- stop it: mirror off' || _p="$_p;mirror does not say what it did: $_o"
+printf '%s\n' "$_o" | grep -qxF 'eDP-1 on HDMI-A-1 (workspace 10) -- stop it: mirror off' || _p="$_p;mirror does not say what it did: $_o"
 _o="$(PATH="$_M:$PATH" MIRROR_LOG="$_M/log" bash "$_d588/stacks/systemtools/mirror" off 2>&1)"
 [ "$_o" = stopped ] || _p="$_p;mirror off: $_o"
 fi
@@ -34488,7 +34497,7 @@ _zz="$(cd "$(dirname "$LFS_TOOL")" && pwd)/stacks/systemtools/zzz"
 printf 'MemTotal: 8000000 kB\nMemAvailable: 6000000 kB\nSwapTotal: 4000000 kB\nSwapFree: 4000000 kB\n' > "$_T596/mi"
 echo 'ro resume=PARTUUID=x' > "$_T596/cmd"
 printf '#!/bin/sh\necho "$*" >> "%s/log"\n' "$_T596" > "$_T596/lg"; chmod 755 "$_T596/lg"
-_z596() { ZZZ_STATE="$_T596/state" ZZZ_DISK="$_T596/disk" ZZZ_CMDLINE="$_T596/cmd" ZZZ_MEMINFO="$_T596/mi" ZZZ_LOGGER="$_T596/lg" bash "$_zz" "$@" 2>&1; }
+_z596() { ZZZ_SWAPS=/dev/null ZZZ_LOGS=/dev/null ZZZ_REFIND_CONF=/dev/null ZZZ_STATE="$_T596/state" ZZZ_DISK="$_T596/disk" ZZZ_CMDLINE="$_T596/cmd" ZZZ_MEMINFO="$_T596/mi" ZZZ_LOGGER="$_T596/lg" bash "$_zz" "$@" 2>&1; }
 _reset596() { echo 'freeze mem disk' > "$_T596/state"; echo '[platform] shutdown reboot suspend test_resume' > "$_T596/disk"; : > "$_T596/log"; }
 # a file is no sysfs: what was written last is what it holds
 _reset596
@@ -35395,6 +35404,569 @@ if [ -z "$_p" ]; then
     ok "a git source or download the network cut off is fetched again; a refusal is not"
 else
     bad "network retries: ${_p#;}"
+fi
+
+# ---- the system logs are root's; errors says when nothing failed (1.14.613) #
+_p=""
+_td="$(dirname "$LFS_TOOL")"
+_lg="$(mktemp -d)"
+printf 'auth,authpriv.* -/X/auth.log\n*.*;auth,authpriv.none -/X/sys.log\nkern.* /X/kern.log;rotate=1M\n*.emerg *\nsecure_mode 2\n' \
+    | sed "s|/X|$_lg|g" > "$_lg/syslog.conf"
+( umask 022; : > "$_lg/sys.log" )
+_lrun() { LOGS_SYSLOG_CONF="$_lg/syslog.conf" LOGS_OWNER="$(id -u):$(id -g)" bash "$_td/stacks/logs.sh" "$@" >/dev/null 2>&1; }
+_lrun --check && _p="$_p;--check passes a world-readable sys.log"
+_lrun || _p="$_p;logs.sh failed"
+for _f in auth.log sys.log kern.log; do
+    [ "$(stat -c %a "$_lg/$_f" 2>/dev/null)" = 640 ] || _p="$_p;$_f is $(stat -c %a "$_lg/$_f" 2>/dev/null || echo missing), not 640"
+done
+[ -e "$_lg/*" ] && _p="$_p;the console (*) was taken for a file"
+_lrun --check || _p="$_p;--check fails after the step ran"
+rm -rf "$_lg"
+grep -q '^cfg    logs' "$_td/stacks/services.stack" || _p="$_p;services.stack has no logs step"
+grep -q 'Nothing has failed' "$(dirname "$LFS_TOOL")/packagemanager" \
+    || _p="$_p;errors does not say that nothing failed"
+if [ -z "$_p" ]; then
+    ok "the system logs are 0640 root:root; errors says when nothing failed"
+else
+    bad "logs/errors: ${_p#;}"
+fi
+
+# ---- create refuses while an application account runs (lfs-backup 1.3.26) - #
+# A browser's cookies.sqlite and its -wal copied a moment apart restore as a
+# login lost: twice u_youtube came back logged out.  The warning came after
+# the copy; now the check runs first and a --run refuses.
+_p=""
+_td="$(dirname "$LFS_TOOL")"
+_rc_d="$(mktemp -d)"; printf '[app:homes]\n~\n' > "$_rc_d/conf"
+_rac() {   # _rac <RUN> <RUNNING_OK> <pgrep rc> -> "<exit>"
+    ( ROOT=""; CONF="$_rc_d/conf"; RUN="$1"; RUNNING_OK="$2"; PROG=lfs-backup; _pg="$3"
+      warn() { echo "WARN $*"; }; say() { echo "$*"; }; die() { echo "DIE $*"; exit 1; }
+      app_accounts() { printf 'u_youtube\tyoutube\t/home/u_youtube\n'; }
+      pgrep() { return "$_pg"; }
+      eval "$(_slice_fn "$_td/lfs-backup" running_apps_check)"
+      ( running_apps_check ) >/dev/null 2>&1; echo "$?" ) 2>/dev/null | tail -n1
+}
+[ "$(_rac 1 0 0)" = 1 ] || _p="$_p;create --run copies a running account"
+[ "$(_rac 1 1 0)" = 0 ] || _p="$_p;--running-ok does not let it through"
+[ "$(_rac 0 0 0)" = 0 ] || _p="$_p;the dry run refuses (it should only say)"
+[ "$(_rac 1 0 1)" = 0 ] || _p="$_p;create refuses with nothing running"
+rm -rf "$_rc_d"
+_cl="$(sed -n '/^do_create() {/,/^}/p' "$_td/lfs-backup")"
+_l_chk="$(printf '%s\n' "$_cl" | grep -n 'running_apps_check' | head -1 | cut -d: -f1)"
+_l_cp="$(printf '%s\n' "$_cl" | grep -n 'cp -L --preserve' | head -1 | cut -d: -f1)"
+[ -n "$_l_chk" ] && [ -n "$_l_cp" ] && [ "$_l_chk" -lt "$_l_cp" ] || _p="$_p;the check does not come before the copy"
+if [ -z "$_p" ]; then
+    ok "create asks before copying, and a --run refuses while an application account runs"
+else
+    bad "running apps: ${_p#;}"
+fi
+
+# ---- microphone: the test goes through the slider (1.14.615) -------------- #
+# The ACP's PDM gain is already at its maximum (0x18); louder is softvol.
+# `microphone test` recorded from plughw:, around the "Internal Mic"
+# slider, so moving it changed nothing there.
+_p=""
+_mt="$(mktemp -d)"; mkdir -p "$_mt/bin"
+# arecord -L lists only devices with a hint: the check reads the config
+cat > "$_mt/bin/arecord" <<'EOF'
+#!/bin/bash
+[ "$1" = -L ] && { printf 'default\n'; exit 0; }
+echo "arecord $*" >> "$MT_LOG"
+EOF
+mkdir -p "$_mt/h1" "$_mt/h0"; printf 'pcm.intmic { type plug; slave.pcm "intmic_vol" }\n' > "$_mt/h1/.asoundrc"
+printf '#!/bin/bash\necho "aplay $*" >> "$MT_LOG"\n' > "$_mt/bin/aplay"
+printf '#!/bin/bash\necho "amixer $*" >> "$MT_LOG"\n' > "$_mt/bin/amixer"
+printf '#!/bin/bash\nexit 0\n' > "$_mt/bin/alsactl"
+printf '#!/bin/bash\nexit 1\n' > "$_mt/bin/pactl"
+chmod +x "$_mt/bin/"*
+_mic() { : > "$_mt/log"; PATH="$_mt/bin:$PATH" MT_LOG="$_mt/log" MIC_AUDIO_CONF=/dev/null MIC_DESKTOP_USER=nobody-such MIC_CARD=acppdmmach MIC_ALSA_CONF="$_mt/h$1/.asoundrc" \
+         bash "$(dirname "$LFS_TOOL")/stacks/systemtools/microphone" "${@:2}" >/dev/null 2>&1; cat "$_mt/log"; }
+_mic 1 test | grep -q '^arecord -D intmic ' || _p="$_p;test does not record through intmic"
+_mic 0 test | grep -q '^arecord -D plughw:CARD=acppdmmach,DEV=0 ' || _p="$_p;without intmic, test does not fall back to plughw"
+_mic 1 volume 70% | grep -q "sset Internal Mic 70%" || _p="$_p;volume does not set the slider"
+_cf="$(MIC_AUDIO_CONF=/dev/null MIC_CARD=acppdmmach bash "$(dirname "$LFS_TOOL")/stacks/systemtools/microphone" config)"
+printf '%s\n' "$_cf" | grep -q 'type softvol' && printf '%s\n' "$_cf" | grep -q 'type dsnoop' \
+    && printf '%s\n' "$_cf" | grep -q 'capture.pcm "intmic"' || _p="$_p;config lacks the softvol/dsnoop/default lines"
+rm -rf "$_mt"
+if [ -z "$_p" ]; then
+    ok "microphone: test records through the Internal Mic slider; volume and config"
+else
+    bad "microphone: ${_p#;}"
+fi
+
+# ---- your home is closed to the application accounts (1.14.617) ----------- #
+# "we have a shared user that is able to read the home users data": the
+# accounts' homes were 0700, the main user's stayed useradd's 0755.  Now no
+# "other" bit on the home, nor on a directory of yours it links to; the hub
+# (what they share) and directories not yours stay as they are.
+_p=""
+_ph="$(mktemp -d)"
+mkdir -p "$_ph/home/me" "$_ph/data" "$_ph/hub" "$_ph/sys"
+chmod 755 "$_ph/home/me" "$_ph/data" "$_ph/hub" "$_ph/sys"
+ln -s "$_ph/data" "$_ph/home/me/Data"; ln -s "$_ph/hub" "$_ph/home/me/Shared"; ln -s "$_ph/sys" "$_ph/home/me/Sys"
+setfacl -m u:nobody:x "$_ph/home/me" 2>/dev/null && _acl=1 || _acl=0
+chown 65534 "$_ph/sys" 2>/dev/null
+_o="$(python3 - "$(dirname "$LFS_TOOL")/usermanager" "$_ph" <<'PY617' 2>&1
+import sys, types, os
+m = types.ModuleType("um"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), "um", "exec"), m.__dict__)
+d = sys.argv[2]
+fake = types.ModuleType("pwd")
+fake.getpwnam = lambda n: types.SimpleNamespace(pw_dir=d + "/home/me", pw_uid=os.getuid())
+sys.modules["pwd"] = fake
+m.shared_hub = lambda: d + "/hub"
+m.printInfo = lambda *a, **k: print(*a)
+m._private_main_home("me")
+m._private_main_home("me")
+PY617
+)"
+_md() { stat -c %a "$_ph/$1"; }
+[ "$(_md home/me)" = 750 ] || _p="$_p;the home is $(_md home/me), not 750"
+[ "$(_md data)" = 750 ] || _p="$_p;a data directory it links to is $(_md data), not 750"
+[ "$(_md hub)" = 755 ] || _p="$_p;the shared hub was closed"
+[ "$(stat -c %u "$_ph/sys")" = 65534 ] && { [ "$(_md sys)" = 755 ] || _p="$_p;a directory not the user's was changed"; }
+[ "$_acl" = 1 ] && { getfacl -p "$_ph/home/me" 2>/dev/null | grep -q '^user:nobody:--x' || _p="$_p;a named ACL entry lost its x"; }
+[ "$(printf '%s\n' "$_o" | grep -c 'no access for other accounts')" = 2 ] || _p="$_p;changes said $(printf '%s\n' "$_o" | grep -c 'no access') times, not once each: $_o"
+rm -rf "$_ph"
+grep -q 'chmod o-rwx "$_mh"' "$(dirname "$LFS_TOOL")/lfs-helper" || _p="$_p;init-accounts leaves the new home open"
+if [ -z "$_p" ]; then
+    ok "the main user's home and data are closed to other accounts; the hub, others' dirs and ACLs stay"
+else
+    bad "private home: ${_p#;}"
+fi
+
+# ---- one sound server for every account; hibernation that tells why it did not come back  (1.14.619) #
+# "im not sure if we can make use of plain alsa and play audio from different
+# applications/account users ... if this is not possible with plain alsa we
+# should switch to pipewire instead."  And: the default_selection of rEFInd
+# names this system's entry ("NimGnu from"), and still no resume.
+_p=""
+_T619="$(mktemp -d)"
+# zzz: the rEFInd default against this system's root=
+cat > "$_T619/refind.conf" <<'EOF'
+#default_selection NimGnu
+default_selection "NimGnu from"
+menuentry NimGnu {
+    loader /EFI/NimGnu/vmlinuz
+    options "ro root=/dev/nvme0n1p6 rootfstype=btrfs resume=PARTUUID=a resume_offset=7656551"
+}
+menuentry NimGnu_dev {
+    loader /EFI/NimGnu-dev/vmlinuz
+    options "ro root=/dev/nvme0n1p7 rootfstype=btrfs resume=PARTUUID=b resume_offset=533760"
+}
+EOF
+printf 'ro root=/dev/nvme0n1p6 resume=PARTUUID=a resume_offset=7656551\n' > "$_T619/c6"
+printf 'ro root=/dev/nvme0n1p7 resume=PARTUUID=b resume_offset=533760\n' > "$_T619/c7"
+printf 'freeze mem disk\n' > "$_T619/state"
+printf 'MemTotal: 8000000 kB\nMemAvailable: 6000000 kB\nSwapTotal: 4000000 kB\nSwapFree: 4000000 kB\n' > "$_T619/mi"
+printf 'Filename Type Size Used Priority\n/swap/swapfile file 33554428 0 -2\n' > "$_T619/swaps"
+printf '#!/bin/sh\necho 7656551\n' > "$_T619/btrfs"; chmod +x "$_T619/btrfs"
+_zz="$(cd "$(dirname "$LFS_TOOL")" && pwd)/stacks/systemtools/zzz"
+_z619() { ZZZ_STATE="$_T619/state" ZZZ_DISK=/dev/null ZZZ_MEMINFO="$_T619/mi" ZZZ_SWAPS="$_T619/swaps" \
+          ZZZ_BTRFS="$_T619/btrfs" ZZZ_REFIND_CONF="$_T619/refind.conf" ZZZ_LOGS="${Z_LOGS:-/dev/null}" \
+          ZZZ_BOOTLOG="${Z_BOOT:-/dev/null}" ZZZ_CMDLINE="$_T619/$1" bash "$_zz" status 2>&1; }
+_o="$(_z619 c6)"
+case "$_o" in *"!!"*) _p="$_p;zzz warns on the system rEFInd boots: $_o" ;; esac
+case "$_o" in *"hibernate: yes"*) ;; *) _p="$_p;zzz: no hibernation with the right offset: $_o" ;; esac
+_o="$(_z619 c7)"
+case "$_o" in *'rEFInd boots "NimGnu" (root=/dev/nvme0n1p6) at the next power-on, not this system (root=/dev/nvme0n1p7)'*) ;;
+    *) _p="$_p;zzz does not say the default boots the other system: $_o" ;; esac
+case "$_o" in *"resume_offset=533760 on the kernel line, but /swap/swapfile starts at 7656551"*) ;;
+    *) _p="$_p;zzz does not catch a resume_offset the swap file is not at: $_o" ;; esac
+sed -i 's/^default_selection "NimGnu from"/default_selection +/' "$_T619/refind.conf"
+case "$(_z619 c7)" in *"rEFInd boots"*) _p="$_p;zzz warns with default_selection +" ;; esac
+# the logs: going down without back, and swapon finding an unread image
+printf 'Dec 20 22:01:10 nimgnu zzz: going down (hibernate, mode platform)\nDec 20 22:01:30 nimgnu zzz: back (hibernate, mode platform)\n' > "$_T619/sys.log"
+printf 'Dec 21 12:58:02 nimgnu syswatch[812]: battery critical: hibernate\n' > "$_T619/daemon.log"
+printf 'swapon: /swap/swapfile: software suspend data detected. Rewriting the swap signature.\n' > "$_T619/boot.log"
+_o="$(Z_LOGS="$_T619/sys.log $_T619/daemon.log" Z_BOOT="$_T619/boot.log" _z619 c6)"
+case "$_o" in *"battery critical: hibernate"*"no 'back' after the last one"*"swapon found an image no kernel had loaded"*) ;;
+    *) _p="$_p;zzz status does not tell the last hibernation did not come back: $_o" ;; esac
+_o="$(Z_LOGS="$_T619/sys.log" _z619 c6)"
+case "$_o" in *"no 'back'"*) _p="$_p;zzz says a hibernation that came back did not: $_o" ;; esac
+grep -q 'log("back (%s)" % what)' "$(dirname "$LFS_TOOL")/stacks/systemtools/syswatch" || _p="$_p;syswatch does not log its way back"
+# sway-session: ALSA's default is the server, and back
+_ss="$(dirname "$LFS_TOOL")/stacks/sway-session.sh"
+mkdir -p "$_T619/cd" "$_T619/dd"; : > "$_T619/dd/50-pipewire.conf"; : > "$_T619/dd/99-pipewire-default.conf"
+printf 'pcm.intmic {\n    type plug\n}\npcm.!default {\n    type asym\n    capture.pcm "intmic"\n}\nctl.!default "hw:1"\ndefaults.pcm.card 1\n' > "$_T619/asound.conf"
+cp "$_T619/asound.conf" "$_T619/asound.orig"
+_o="$( eval "$(sed -n '/^ASOUND_MARK=/,/^}/p' "$_ss")"
+       alsa_default_for server "$_T619/cd" "$_T619/dd" "$_T619/asound.conf"
+       cp "$_T619/asound.conf" "$_T619/asound.server"
+       alsa_default_for server "$_T619/cd" "$_T619/dd" "$_T619/asound.conf" | sed 's/^/AGAIN /'
+       alsa_default_for alsa "$_T619/cd" "$_T619/dd" "$_T619/asound.conf" )"
+[ "$(readlink "$_T619/cd/99-pipewire-default.conf.off")" = "$_T619/dd/99-pipewire-default.conf" ] && [ -L "$_T619/cd/50-pipewire.conf" ] \
+    || _p="$_p;pipewire's ALSA config is not linked into conf.d (and put off again): $(ls -l "$_T619/cd")"
+[ "$(grep -c '^#off-with-a-sound-server# ' "$_T619/asound.server")" = 5 ] && grep -qx 'defaults.pcm.card 1' "$_T619/asound.server" \
+    && grep -qx 'pcm.intmic {' "$_T619/asound.server" || _p="$_p;the server run does not comment exactly the default: $(cat "$_T619/asound.server")"
+case "$_o" in *AGAIN*) _p="$_p;a second server run changes something: $_o" ;; esac
+cmp -s "$_T619/asound.conf" "$_T619/asound.orig" || _p="$_p;AUDIO=alsa does not give the file back as it was"
+# microphone with a server: its source on the mic card
+mkdir -p "$_T619/bin"
+cat > "$_T619/bin/pactl" <<'EOF'
+#!/bin/sh
+case "$1" in
+    info) echo "Server Name: PulseAudio (on PipeWire)" ;;
+    list) printf 'Source #50\n\tName: alsa_output.hdmi.monitor\n\t\talsa.card = "2"\nSource #51\n\tName: alsa_input.acp\n\t\talsa.card = "2"\nSource #52\n\tName: alsa_input.hda\n\t\talsa.card = "1"\n' ;;
+    get-source-volume) echo "Volume: front-left: 13762 /  21% / -40.67 dB" ;;
+    *) echo "pactl $*" >> "$T_LOG" ;;
+esac
+EOF
+chmod +x "$_T619/bin/pactl"
+_m619() { PATH="$_T619/bin:$PATH" T_LOG="$_T619/log" MIC_CARD=2 MIC_AUDIO_CONF=/dev/null MIC_DESKTOP_USER=nobody-such MIC_WAIT=1 \
+          bash "$(dirname "$LFS_TOOL")/stacks/systemtools/microphone" "$@" >/dev/null 2>&1; }
+_m619 default; _m619 volume 21%
+[ "$(cat "$_T619/log" 2>/dev/null)" = "pactl set-default-source alsa_input.acp
+pactl set-source-volume alsa_input.acp 21%" ] || _p="$_p;microphone default/volume do not use the server's mic source: $(cat "$_T619/log" 2>/dev/null)"
+printf 'AUDIO=pulse\n' > "$_T619/audio"
+MIC_AUDIO_CONF="$_T619/audio" MIC_CARD=x bash "$(dirname "$LFS_TOOL")/stacks/systemtools/microphone" config | grep -q 'pcm.!default' \
+    && _p="$_p;microphone config gives an ALSA default with a sound server"
+rm -rf "$_T619"
+if [ -z "$_p" ]; then
+    ok "one sound server for every account (ALSA's default included); zzz says which boot, offset and log stopped a resume"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- the seat wrapper survives a failed systemtools build  (1.14.620) #
+# "we miss the seatd daemon now somehow ... seatd-n76310: command not found
+# ... i cannot start the wayland session on my new one".  A changed tool in
+# stacks/systemtools/ runs the step again; it REMOVED the root-owned wrapper
+# before the build, the build failed, and sway had no seat.
+_p=""
+_st="$(dirname "$LFS_TOOL")/stacks/systemtools.sh"
+grep -q 'rm -f "$w"' "$_st" && _p="$_p;systemtools.sh still removes the wrapper before the build"
+grep -q 'mv -f "$w" "$prev"' "$_st" || _p="$_p;the old wrapper is not moved aside"
+grep -q 'pm-install "$acct" "$script" \\$' "$_st" && grep -q '|| { keep_old; exit 1; }' "$_st" \
+    || _p="$_p;a failed build does not put the old wrapper back"
+_T620="$(mktemp -d)"
+_o="$( eval "$(_slice_fn "$_st" keep_old)"
+       w="$_T620/seatd-me"; prev="$w.prev"
+       echo old > "$prev"; keep_old; cat "$w"; [ -e "$prev" ] && echo LEFT
+       echo new > "$w"; echo old2 > "$prev"; keep_old; cat "$w" )"
+[ "$_o" = "!! the previous $_T620/seatd-me is back -- sway keeps its seat
+old
+new" ] || _p="$_p;keep_old: $_o"
+rm -rf "$_T620"
+grep -A1 '^cfg    systemtools' "$(dirname "$LFS_TOOL")/stacks/base.stack" | grep -q "expect='test -u \"/usr/bin/seatd-" \
+    || _p="$_p;cfg systemtools does not expect the setuid wrapper"
+if [ -z "$_p" ]; then
+    ok "a failed systemtools build keeps the old seat wrapper; the stack expects it"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- microphone: the server's mic from root too, and enable sets it up  (1.14.621) #
+# "microphone default" as root: "no sound server reached as root"; as the
+# user: "the sound server has no source on the mic card (acppdmmach)".
+# "cant we auto set it up so its working".
+_p=""
+_T621="$(mktemp -d)"
+_mc="$(dirname "$LFS_TOOL")/stacks/systemtools/microphone"
+# a source found by the card's device in its name, where no alsa.card says it
+mkdir -p "$_T621/bin" "$_T621/sys/devices/platform/acp_pdm_mach.0" "$_T621/class"
+ln -s "$_T621/sys/devices/platform/acp_pdm_mach.0" "$_T621/class/card7"
+mkdir -p "$_T621/class/card7.d"; rmdir "$_T621/class/card7.d"
+mkdir -p "$_T621/cls/card7"; ln -s "$_T621/sys/devices/platform/acp_pdm_mach.0" "$_T621/cls/card7/device"
+cat > "$_T621/bin/pactl" <<'EOF'
+#!/bin/sh
+echo "Failed to load cookie file from cookie: No such file or directory" >&2
+case "$1" in
+    info) echo "Server Name: PulseAudio (on PipeWire)" ;;
+    list) [ "$2" = short ] && { printf '1\talsa_input.pci-0000_c5_00.6.analog-stereo\n'; exit 0; }
+          printf 'Source #3\n\tName: alsa_input.pci-0000_c5_00.6.analog-stereo\nSource #4\n\tName: alsa_input.pci-0000_c5_00.5-platform-acp_pdm_mach.0.stereo-fallback\n' ;;
+    *) echo "pactl $*" >> "$T_LOG" ;;
+esac
+EOF
+chmod +x "$_T621/bin/pactl"
+_o="$(PATH="$_T621/bin:$PATH" T_LOG="$_T621/log" MIC_CARD=7 MIC_SND_SYS="$_T621/cls" MIC_AUDIO_CONF=/dev/null \
+      MIC_DESKTOP_USER=nobody-such MIC_WAIT=1 bash "$_mc" default 2>&1)"
+[ "$(cat "$_T621/log" 2>/dev/null)" = "pactl set-default-source alsa_input.pci-0000_c5_00.5-platform-acp_pdm_mach.0.stereo-fallback" ] \
+    || _p="$_p;the source is not found by the card's device: $_o / $(cat "$_T621/log" 2>/dev/null)"
+case "$_o" in *cookie*) _p="$_p;pactl's cookie message reaches the screen: $_o" ;; esac
+# no source: what the server has, and the way out
+_o="$(PATH="$_T621/bin:$PATH" T_LOG="$_T621/log" MIC_CARD=8 MIC_SND_SYS="$_T621/cls" MIC_AUDIO_CONF=/dev/null \
+      MIC_DESKTOP_USER=nobody-such MIC_WAIT=1 bash "$_mc" default 2>&1)"
+case "$_o" in *"no card for it"*"alsa_input.pci-0000_c5_00.6.analog-stereo"*"audio-service stop, then audio-service"*) ;;
+    *) _p="$_p;a missing source does not say what the server has: $_o" ;; esac
+# root: as the desktop user, in that user's runtime dir; enable ends with the default
+grep -q 'pgrep -u "$u" -x pipewire-pulse' "$_mc" && grep -q 'su -s /bin/sh "$SESSION_USER"' "$_mc" \
+    || _p="$_p;root does not reach the desktop user's server"
+grep -q 'if server_up; then mic_make_default || exit 1; fi' "$_mc" || _p="$_p;enable does not make the mic the default source"
+rm -rf "$_T621"
+if [ -z "$_p" ]; then
+    ok "microphone: root reaches the session's server; enable makes the mic its default; found by its device"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- mirror on workspace 10; ~/.config is the user's  (1.14.622) #
+# "the mirror script should place the mirrored window on workspace 10 by
+# default".  And "the defaults user .config dir belonged to root": the
+# sway-session step made ~/.config/sway as root and gave only sway away.
+_p=""
+_T622="$(mktemp -d)"
+_d622="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+mkdir -p "$_T622/m"
+cat > "$_T622/m/swaymsg" <<'SW622'
+#!/bin/bash
+case "$*" in
+  "-t get_outputs -r") echo '[{"name":"eDP-1","active":true,"focused":true,"make":"BOE","model":"x","current_mode":{"width":1920,"height":1200}},{"name":"HDMI-A-1","active":true,"focused":false,"make":"LG","model":"y","current_mode":{"width":1920,"height":1080}}]' ;;
+  "-t get_tree -r") p="$(pgrep -x wl-mirror | head -n1)"
+    echo "{\"nodes\":[{\"type\":\"output\",\"name\":\"HDMI-A-1\",\"nodes\":[{\"type\":\"workspace\",\"nodes\":[{\"pid\":${p:-0},\"fullscreen_mode\":1}]}]}]}" ;;
+  *) echo "swaymsg $*" >> "$MIRROR_LOG" ;;
+esac
+SW622
+printf '#!/bin/bash\necho "wl-mirror $*" >> "$MIRROR_LOG"\nsleep 5\n' > "$_T622/m/wl-mirror"
+chmod 755 "$_T622/m/swaymsg" "$_T622/m/wl-mirror"
+if ! pgrep -u "$(id -u)" -x wl-mirror >/dev/null 2>&1; then
+    _o="$(PATH="$_T622/m:$PATH" MIRROR_LOG="$_T622/log" XDG_RUNTIME_DIR="$_T622" bash "$_d622/stacks/systemtools/mirror" 2>&1)"
+    grep -q '^swaymsg \[pid=[0-9]*\] fullscreen disable, move container to workspace number 10, move workspace to output HDMI-A-1, fullscreen enable$' "$_T622/log" \
+        && grep -qxF 'swaymsg workspace number 10' "$_T622/log" || _p="$_p;the mirror is not put on workspace 10 of the other screen: $(cat "$_T622/log")"
+    grep -qxF 'swaymsg focus output eDP-1' "$_T622/log" || _p="$_p;the focus does not come back after workspace 10"
+    PATH="$_T622/m:$PATH" bash "$_d622/stacks/systemtools/mirror" off >/dev/null 2>&1
+    : > "$_T622/log"
+    _o="$(PATH="$_T622/m:$PATH" MIRROR_LOG="$_T622/log" XDG_RUNTIME_DIR="$_T622" MIRROR_WORKSPACE= bash "$_d622/stacks/systemtools/mirror" 2>&1)"
+    grep -q 'workspace' "$_T622/log" && _p="$_p;MIRROR_WORKSPACE= still moves it: $(cat "$_T622/log")"
+    case "$_o" in *"(workspace"*) _p="$_p;MIRROR_WORKSPACE= still names a workspace: $_o" ;; esac
+    PATH="$_T622/m:$PATH" bash "$_d622/stacks/systemtools/mirror" off >/dev/null 2>&1
+fi
+rm -rf "$_T622"
+_ss="$_d622/stacks/sway-session.sh"
+grep -q 'mkdir -p "$HOME_DIR/.config/sway"' "$_ss" && _p="$_p;sway-session still makes ~/.config as root"
+grep -q 'install -d -m 755 -o "$HOME_USER"' "$_ss" || _p="$_p;sway-session does not make ~/.config as the user"
+grep -q 'chown "$HOME_USER:" "$HOME_DIR/.config" &&' "$_ss" || _p="$_p;a root-owned ~/.config is not given back"
+if [ -z "$_p" ]; then
+    ok "mirror shows on workspace 10 of the other screen (MIRROR_WORKSPACE); ~/.config is made as the user"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- the launchers are what their names start  (1.14.623) #
+# "command -v youtube -> /home/n76310/Data/bin/youtube" with PATH
+# /usr/sbin:/home/n76310/Data/bin:/opt/rustc/bin:/usr/local/bin:/usr/bin --
+# ~/bin not in it, so every launcher name ran an old copy, no sandbox.  "the
+# install of the whole system works here too".
+_p=""
+_lh="$(dirname "$LFS_TOOL")/lfs-helper"
+_T623="$(mktemp -d)"; _h="$_T623/home/me"
+mkdir -p "$_h/bin" "$_h/Data/bin"
+for n in youtube claude ard zdf; do printf '#!/bin/bash\n# Runs x as the application user u_%s.\n' "$n" > "$_h/bin/$n"; done
+for n in youtube claude; do printf '#!/bin/bash\nold\n' > "$_h/Data/bin/$n"; done
+printf '#!/bin/bash\nmine\n' > "$_h/bin/mine"
+chmod +x "$_h/bin/"* "$_h/Data/bin/"*
+_o="$( eval "$(_slice_fn "$_lh" _launchers_reached)"
+       LFS_HEALTH_PATH="/usr/sbin:$_h/Data/bin:/usr/bin" _launchers_reached me "$_h"; echo
+       LFS_HEALTH_PATH="$_h/Data/bin:$_h/bin:/usr/bin" _launchers_reached me "$_h"; echo
+       LFS_HEALTH_PATH="$_h/bin:$_h/Data/bin:/usr/bin" _launchers_reached me "$_h"; echo
+       printf 'export PATH="$HOME/Data/bin:/opt/x/bin:$PATH"\n' > "$_h/.bash_profile"
+       _launchers_reached nobody-such "$_h"; echo
+       printf 'pathprepend "$HOME/bin"\n' >> "$_h/.bash_profile"
+       _launchers_reached nobody-such "$_h" )"
+case "$_o" in "bad ~/bin is not in me's PATH: its 4 launchers do not run by name -- old copies in $_h/Data/bin do (2)|pathprepend \"\$HOME/bin\""*) ;;
+    *) _p="$_p;~/bin missing from PATH is not said: $_o" ;; esac
+printf '%s\n' "$_o" | grep -qF "bad 2 of 4 launchers in ~/bin are hidden by $_h/Data/bin, in front in me's PATH (claude youtube)|" \
+    || _p="$_p;hidden launchers are not named: $_o"
+printf '%s\n' "$_o" | grep -qxF "ok 4 launchers in ~/bin come first in me's PATH" || _p="$_p;~/bin first is not ok: $_o"
+printf '%s\n' "$_o" | grep -qF "hidden by $_h/Data/bin, in front in nobody-such's dotfiles" || _p="$_p;the dotfiles' PATH= in front is not seen: $_o"
+printf '%s\n' "$_o" | grep -qxF "ok 4 launchers in ~/bin come first in nobody-such's dotfiles" || _p="$_p;a later pathprepend ~/bin is not ok: $_o"
+rm -rf "$_T623"
+grep -q '^\[ -n "${HOME:-}" \] && \[ -d "$HOME/bin" \] && pathprepend "$HOME/bin"$' "$_lh" || _p="$_p;no profile.d snippet puts ~/bin first"
+grep -q 'zz-home-bin.sh; }; }' "$(dirname "$LFS_TOOL")/stacks/base.stack" || _p="$_p;shell-env does not expect zz-home-bin.sh"
+sed -n '/^cmd_health()/,/^}/p' "$_lh" | grep -q '_launchers_reached "$m" "$r"' || _p="$_p;health does not check the launchers"
+if [ -z "$_p" ]; then
+    ok "~/bin first for every login; health names launchers hidden in the session's PATH or the dotfiles"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- the kernel's directory by its boot entry; the mic card's profile  (1.14.624) #
+# "i think the health command still thinks im booted from NimGnu-dev ...
+# the problem was that i manually swapped the files from NimGnu-dev to
+# NimGnu": kernel.local (the chroot build's) said NimGnu-dev, now the old
+# system's, and refind.conf's own menuentries were not seen as boot entries.
+# And the mic: "the sound server has no source on the mic card".
+_p=""
+_T624="$(mktemp -d)"; _E="$_T624/efi"
+_lk="$(dirname "$LFS_TOOL")/lfs-kernel"
+mkdir -p "$_E/EFI/refind" "$_E/EFI/NimGnu" "$_E/EFI/NimGnu-dev"
+touch "$_E/EFI/NimGnu/vmlinuz" "$_E/EFI/NimGnu-dev/vmlinuz"
+cat > "$_E/EFI/refind/refind.conf" <<'EOF'
+menuentry NimGnu {
+    #options "ro root=/dev/nvme0n1p9"
+    loader /EFI/NimGnu/vmlinuz
+    options "ro root=/dev/nvme0n1p6 rootfstype=btrfs"
+}
+menuentry NimGnu_dev {
+    loader /EFI/NimGnu-dev/vmlinuz
+    options "ro root=/dev/nvme0n1p7 rootfstype=btrfs"
+}
+EOF
+printf '/dev/nvme0n1p6 / btrfs defaults 0 0\n' > "$_T624/fstab"
+printf 'ro root=/dev/nvme0n1p6\n' > "$_T624/cmdline"
+_o="$( for fn in _refind_conf _refind_entries _esp_dir_spec _esp_dir_is_ours _esp_dir_whose _kdev_spec; do eval "$(_slice_fn "$_lk" "$fn")"; done
+       export LFS_ESP_MOUNT="$_E" _PROC_CMDLINE="$_T624/cmdline"
+       echo "spec $(_esp_dir_spec "$_E/EFI/NimGnu") $(_esp_dir_spec "$_E/EFI/NimGnu-dev")"
+       _esp_dir_is_ours "$_E/EFI/NimGnu" "$_T624/fstab" && echo "ours NimGnu"
+       _esp_dir_is_ours "$_E/EFI/NimGnu-dev" "$_T624/fstab" && echo "ours NimGnu-dev" )"
+printf '%s\n' "$_o" | grep -qx 'spec /dev/nvme0n1p6 /dev/nvme0n1p7' || _p="$_p;a menuentry is not read as the directory's boot entry: $_o"
+printf '%s\n' "$_o" | grep -qx 'ours NimGnu' || _p="$_p;this system's directory (by its menuentry) is not ours: $_o"
+printf '%s\n' "$_o" | grep -q 'ours NimGnu-dev' && _p="$_p;the other system's directory is called ours"
+grep -q '"$(_esp_dir_whose "$ESP")" = other' "$_lk" && grep -q '_ESP_LOCAL_OTHER="$ESP"; ESP="$_ESP_CONF"' "$_lk" \
+    || _p="$_p;a kernel.local naming another system's directory is still used"
+[ "$(grep -n '^_ESP_FROM="$CONF"$' "$_lk" | cut -d: -f1)" -gt "$(grep -n '^_esp_dir_spec()' "$_lk" | cut -d: -f1)" ] \
+    || _p="$_p;the ESP is decided before the entries can be read"
+sed -n '/^cmd_health()/,/^}/p' "$(dirname "$LFS_TOOL")/lfs-helper" | grep -q 'r="$(lfs-kernel whose 2>/dev/null)"' \
+    || _p="$_p;health does not ask lfs-kernel whose the kernel is"
+# the mic card with its profile off: an input profile, then the source
+mkdir -p "$_T624/bin"
+cat > "$_T624/bin/pactl" <<'EOF'
+#!/bin/bash
+case "$1 $2" in
+  "info "*) echo "Server Name: PulseAudio (on PipeWire)" ;;
+  "list sources") printf 'Source #57\n\tName: alsa_input.pci-0000_c4_00.6.analog-stereo\n\t\talsa.card = "1"\n'
+       [ -f "$T_DIR/on" ] && printf 'Source #90\n\tName: alsa_input.platform-acp_pdm_mach.0.stereo-fallback\n\t\tapi.alsa.card = "2"\n' ;;
+  "list cards") printf 'Card #49\n\tName: alsa_card.platform-acp_pdm_mach.0\n\tProperties:\n\t\tsysfs.path = "/devices/platform/acp_pdm_mach.0/sound/card2"\n\tProfiles:\n\t\tpro-audio: Pro Audio (sinks: 0, sources: 1, priority: 1, available: yes)\n\t\tinput:stereo-fallback: Stereo Input (sinks: 0, sources: 1, priority: 51, available: yes)\n\t\toff: Off (sinks: 0, sources: 0, priority: 0, available: yes)\n\tActive Profile: off\n' ;;
+  "set-card-profile "*) echo "pactl $*" >> "$T_DIR/log"; touch "$T_DIR/on" ;;
+  *) echo "pactl $*" >> "$T_DIR/log" ;;
+esac
+EOF
+chmod +x "$_T624/bin/pactl"
+PATH="$_T624/bin:$PATH" T_DIR="$_T624" MIC_CARD=2 MIC_SND_SYS=/nonexistent MIC_AUDIO_CONF=/dev/null MIC_DESKTOP_USER=nobody-such MIC_WAIT=1 \
+    bash "$(dirname "$LFS_TOOL")/stacks/systemtools/microphone" default >/dev/null 2>&1
+[ "$(cat "$_T624/log" 2>/dev/null)" = "pactl set-card-profile alsa_card.platform-acp_pdm_mach.0 input:stereo-fallback
+pactl set-default-source alsa_input.platform-acp_pdm_mach.0.stereo-fallback" ] \
+    || _p="$_p;the mic card's profile is not set to its best input: $(cat "$_T624/log" 2>/dev/null)"
+rm -rf "$_T624"
+if [ -z "$_p" ]; then
+    ok "a menuentry is a boot entry; kernel.local naming another system's directory is set aside; the mic card gets an input profile"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- what a stack entry installed, and which entry installed a file  (1.14.625) #
+# "idk which command installed the microphone script, and that command i
+# pasted [stack tools --status --full] is not telling me anything about
+# what it actually installs".  And: "maybe we should add pavucontrol".
+_p=""
+_pmd="$(dirname "$LFS_TOOL")"
+_T625="$(mktemp -d)"
+mkdir -p "$_T625/root/p_me" "$_T625/root/p_jq"
+printf '/usr/sbin/microphone\n/usr/bin/mirror\n/usr/share/doc/x/README\n' > "$_T625/root/p_me/pkg.lst"
+printf 'base\tcfg\tsystemtools\n' > "$_T625/root/p_me/.stack-entry"
+printf '/usr/bin/jq\n' > "$_T625/root/p_jq/pkg.lst"
+_o="$(PKGUSR_CONFIG=/dev/null python3 - "$_pmd/packagemanager" "$_T625/root" 2>&1 <<'PY625'
+import sys, types, os
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+root = sys.argv[2]
+m.pkgusr_roots = lambda: [root]
+m.pkgusr_home = lambda n: os.path.join(root, n)
+print("records", m._stack_entry_records())
+print("of", m._stack_entry_of("p_me"), m._stack_entry_of("p_jq"))
+print("programs", m._pkg_programs("p_me"))
+PY625
+)"
+printf '%s\n' "$_o" | grep -qxF "records {('cfg', 'systemtools'): ['p_me']}" || _p="$_p;the entries' records are not read: $_o"
+printf '%s\n' "$_o" | grep -qxF "of ('base', 'cfg', 'systemtools') None" || _p="$_p;an account's entry is not read: $_o"
+printf '%s\n' "$_o" | grep -qxF "programs ['microphone', 'mirror']" || _p="$_p;the programs of a pkg.lst: $_o"
+rm -rf "$_T625"
+grep -q 'printf .%s\\n. "$PM_STACK_ENTRY" > "$home/.stack-entry"' "$_pmd/lfs-helper" || _p="$_p;pm-install does not record the stack entry"
+grep -q 'os.environ\["PM_STACK_ENTRY"\] = ' "$_pmd/packagemanager" || _p="$_p;a stack run does not name its entry"
+grep -q 'from the stack: {_se\[1\]} {_se\[2\]} (stack {_se\[0\]})' "$_pmd/packagemanager" || _p="$_p;which-package does not name the stack entry"
+grep -q '"WHAT IT INSTALLED"' "$_pmd/packagemanager" || _p="$_p;--status --full has no entry table"
+grep -q 'elif not _OVERVIEW_IN_STATUS and any(e\["kind"\] == "book"' "$_pmd/packagemanager" \
+    || _p="$_p;--status still tells to run --status"
+grep -qx 'book   pavucontrol' "$_pmd/stacks/sway.stack" || _p="$_p;no pavucontrol in the sway stack"
+# the mic card pipewire has none for: who holds it, who cannot open it
+_T625="$(mktemp -d)"
+mkdir -p "$_T625/proc/card2/pcm0c/sub0" "$_T625/dev"
+printf 'state: RUNNING\nowner_pid   : %s\n' "$$" > "$_T625/proc/card2/pcm0c/sub0/status"
+: > "$_T625/dev/controlC2"; chmod 600 "$_T625/dev/controlC2"
+_o="$( for fn in _can_open card_why_not; do eval "$(_slice_fn "$_pmd/stacks/systemtools/microphone" "$fn")"; done
+       udevadm() { return 1; }
+       SESSION_USER=nobody-such MIC_SND_DEV="$_T625/dev" MIC_PROC_ASOUND="$_T625/proc" card_why_not 2 )"
+case "$_o" in *"held open by pid $$ "*"pipewire leaves a card alone"*) ;; *) _p="$_p;a mic card held open is not named: $_o" ;; esac
+case "$_o" in *"cannot open $_T625/dev/controlC2"*) ;; *) _p="$_p;a device the session user cannot open is not named: $_o" ;; esac
+rm -rf "$_T625"
+grep -q 'if \[ -z "$card" \] && udev_announce "$(mic_num)"; then' "$_pmd/stacks/systemtools/microphone" \
+    || _p="$_p;a card udev did not mark is not announced again"
+if [ -z "$_p" ]; then
+    ok "stack entries record what they install; which-package and --status --full name them; pavucontrol; why the mic card is left out"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- the man index outlives the build; the sound servers keep their logs  (1.14.626) #
+# "WARN root: 1 process(es) the build left running -- stopped with it" -- the
+# man-page refresh pm-install starts on purpose.  And the mic: "nothing here
+# keeps it out" with wireplumber's own reason in /dev/null.
+_p=""
+_d626="$(dirname "$LFS_TOOL")"
+grep -q '( _cg_detach; exec setsid mandb ) >/dev/null 2>&1 </dev/null & disown' "$_d626/lfs-helper" \
+    || _p="$_p;the man-page refresh stays in the build's cgroup"
+_o="$( eval "$(_slice_fn "$_d626/lfs-helper" _cg_detach)"
+       _T="$(mktemp -d)"; CG_ROOT="$_T"; _cg_ok() { return 0; }
+       ( _cg_detach ); cat "$_T/background/cgroup.procs" 2>/dev/null; rm -rf "$_T" )"
+[ -n "$_o" ] || _p="$_p;_cg_detach does not move the shell to a leaf of its own"
+grep -q 'setsid "$@" > "$logs/$1.log" 2>&1 < /dev/null &' "$_d626/stacks/sway-session.sh" \
+    || _p="$_p;audio-service throws the servers' output away"
+_T626="$(mktemp -d)"
+printf '[W] spa.alsa | card 2: failed to open acp card\n[I] other line\n' > "$_T626/wp.log"
+_o="$( eval "$(_slice_fn "$_d626/stacks/systemtools/microphone" wp_says)"; mic_card() { echo acppdmmach; }
+       MIC_WP_LOG="$_T626/wp.log" wp_says 2; echo ---; MIC_WP_LOG="$_T626/none" wp_says 2 )"
+case "$_o" in *"card 2: failed to open acp card"*"spa-acp-tool -c 2 info"*---*"audio-service keeps one from 1.14.626 on"*) ;;
+    *) _p="$_p;wireplumber's lines about the card are not shown: $_o" ;; esac
+case "$_o" in *"other line"*) _p="$_p;wireplumber lines about other things are shown" ;; esac
+rm -rf "$_T626"
+if [ -z "$_p" ]; then
+    ok "the man-page refresh outlives the build; audio-service keeps logs; microphone quotes wireplumber"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- audio-service; a mic card UCM calls "linked" is taken without UCM  (1.14.627) #
+# "maybe rename audio-start to audio-service".  "spa-acp-tool -c 2 info:
+# failed to probe card: File exists"; wireplumber: "SPA handle
+# 'api.alsa.acp.device' could not be loaded ... Failed to create
+# 'api.alsa.acp.device' device".
+_p=""
+_d627="$(dirname "$LFS_TOOL")"
+_mc="$_d627/stacks/systemtools/microphone"
+_T627="$(mktemp -d)"; mkdir -p "$_T627/bin"
+printf '#!/bin/sh\necho "failed to probe card: File exists"\n' > "$_T627/bin/spa-acp-tool"
+printf '#!/bin/sh\necho SOUND_INITIALIZED=1\necho ID_PATH=pci-0000:c4:00.5-platform-acp_pdm_mach.0\n' > "$_T627/bin/udevadm"
+chmod +x "$_T627/bin/"*
+printf ' 1 [Generic_1      ]: HDA-Intel - HD-Audio Generic\n 2 [acppdmmach     ]: acp_pdm_mach - acp-pdm-mach\n' > "$_T627/cards"
+_o="$( for fn in as_session ucm_linked wp_no_ucm; do eval "$(_slice_fn "$_mc" "$fn")"; done
+       PATH="$_T627/bin:$PATH"; SESSION_USER=""; MIC_ASOUND_CARDS="$_T627/cards"; WP_RULE="$_T627/wp/51.conf"
+       id() { [ "$1" = -u ] && echo 0 || command id "$@"; }
+       ucm_linked 2 && echo linked; wp_no_ucm 2 2>/dev/null && echo written; wp_no_ucm 2 2>/dev/null || echo "not again" )"
+[ "$_o" = "linked
+written
+not again" ] || _p="$_p;a linked mic card does not get its rule once: $_o"
+grep -qF '{ device.name = "alsa_card.pci-0000_c4_00.5-platform-acp_pdm_mach.0" }' "$_T627/wp/51.conf" 2>/dev/null \
+    && grep -qF '{ api.alsa.card.name = "acp-pdm-mach" }' "$_T627/wp/51.conf" \
+    && grep -qF 'actions = { update-props = { api.alsa.use-ucm = false } }' "$_T627/wp/51.conf" \
+    || _p="$_p;the rule: $(cat "$_T627/wp/51.conf" 2>/dev/null)"
+grep -q 'if \[ -z "$card" \] && ucm_linked "$(mic_num)" && wp_no_ucm "$(mic_num)" && restart_wp; then' "$_mc" \
+    || _p="$_p;enable does not take a linked card without UCM"
+# audio-service: no audio-start left but the migration; the sway config line moves
+[ -z "$(grep -rl 'audio-start' "$_d627/lfs" "$_d627/README.md" "$_d627/stacks" | grep -v 'stacks/sway-session.sh$')" ] \
+    || _p="$_p;audio-start is still named: $(grep -rl 'audio-start' "$_d627/lfs" "$_d627/README.md" "$_d627/stacks" | tr '\n' ' ')"
+printf 'set $mod Mod4\nexec audio-start\n  exec_always audio-start pulse\nexec audio-starter\n' > "$_T627/config"
+_o="$(sed -E 's/^([[:space:]]*exec(_always)?[[:space:]]+)audio-start([[:space:]]|$)/\1audio-service\3/' "$_T627/config")"
+[ "$_o" = 'set $mod Mod4
+exec audio-service
+  exec_always audio-service pulse
+exec audio-starter' ] || _p="$_p;the sway config migration: $_o"
+grep -qF "sed -E 's/^([[:space:]]*exec(_always)?[[:space:]]+)audio-start([[:space:]]|\$)/\\1audio-service\\3/'" "$_d627/stacks/sway-session.sh" \
+    || _p="$_p;sway-session does not migrate exec audio-start"
+rm -rf "$_T627"
+if [ -z "$_p" ]; then
+    ok "audio-service (exec audio-start moved over); a mic card UCM calls linked gets a wireplumber rule without UCM"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 fi
 
 #@@ SUMMARY @@ -- everything below runs whichever blocks were selected

@@ -1,18 +1,15 @@
-1.14.612: git sources survive a cut connection
+1.14.627: audio-service; a linked mic card without UCM
 
-Checked what changed since the last full run (1.14.607) against what the
-next one needs.  usermanager reaches the tree, every subcommand parses,
-no caller of the removed `packagemanager user` is left.  The one gap was
-the network.
-
-- lfs-phases: _pp_git_net -- a git source's clone, fetch and submodule
-  update get four tries, 15 s apart and doubling (FETCH_TRIES,
-  FETCH_RETRY_WAIT), a half clone cleared between them.  A refusal (no
-  such repository, a password wanted) and a local path get one try.
-- systemtools: its downloads and git kind get the same rule (_net).
-- Suite: a block for both.
-
-Suite: 957 PASS, 0 FAIL.
+- audio-start is audio-service.  The sway-session step removes its old
+  /usr/bin/audio-start and moves `exec audio-start` in the desktop
+  user's sway config over; logs in $XDG_RUNTIME_DIR/audio-service/.
+- microphone: "spa-acp-tool -c 2 info: failed to probe card: File
+  exists" -- UCM makes the ACP mic a part of the HDA card's setup, and
+  the HDA card runs without UCM, so the mic was on neither.  Then (as
+  root) a wireplumber rule takes the mic card without UCM
+  (/etc/wireplumber/wireplumber.conf.d/51-mic-without-ucm.conf) and
+  wireplumber starts again in the session.
+- Suite: a new block.  970 PASS.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011fX6Wu4ytSyonAjwWr4mSA

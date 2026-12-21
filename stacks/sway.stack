@@ -1,6 +1,6 @@
 # sway.stack -- the Sway desktop: the compositor, its tools, your programs.
-# stack-version: 1.14.612
-# AI-modified: Claude Opus 5.5 (1.14.576)
+# stack-version: 1.14.627
+# AI-modified: Claude Opus 5.5 (1.14.627)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -168,6 +168,10 @@ include media
 book   alsa-utils
 book   pipewire
 book   wireplumber
+# The sound server's mixer (1.14.625): each program's stream, each card's
+# profile and port, the default output and input -- what alsamixer does not
+# see once pipewire holds the cards.  It talks to pipewire-pulse (AUDIO=pulse).
+book   pavucontrol
 
 # wf-recorder: screen recording for a wlroots compositor.  Not in the book.
 #
@@ -306,7 +310,7 @@ app    dokus    name=ard          share=display,audio,player dir=no run="browser
 app    dokus    name=zdf          share=display,audio,player dir=no run="browser-mini --app-id zdf --player /usr/bin/mpv-extended https://www.zdf.de/dokus" icon=-
 
 # sway-session also sets the SOUND SERVER: /etc/sysconfig/audio, AUDIO=alsa
-# (default: no server), pipewire or pulse, started by `exec audio-start` in
+# (default: no server), pipewire or pulse, started by `exec audio-service` in
 # the sway config.  pipewire and wireplumber above are installed either way
 # -- apps link them; AUDIO decides only what runs.  Choose on this step:
 #     AUDIO=pipewire packagemanager stack sway --only sway-session --run
@@ -314,4 +318,4 @@ app    dokus    name=zdf          share=display,audio,player dir=no run="browser
 # light's udev rule, cameras) and audio.  Others:
 #     DESKTOP_GROUPS="video audio input" packagemanager stack sway --only sway-session --run
 cfg    sway-session \
-       expect='test -x /usr/bin/audio-start && test -f /etc/sysconfig/audio && { u="$(head -n1 /etc/pkgusr/desktop-user 2>/dev/null)"; [ -z "$u" ] || id -nG "$u" | tr " " "\n" | grep -qx video; }'
+       expect='test -x /usr/bin/audio-service && test -f /etc/sysconfig/audio && { u="$(head -n1 /etc/pkgusr/desktop-user 2>/dev/null)"; [ -z "$u" ] || id -nG "$u" | tr " " "\n" | grep -qx video; }'

@@ -9,17 +9,17 @@ SysV book (`lfs-sysvbook`: 13.1-sysv); BLFS from the **systemd** stable book
 (13.1-systemd), with the svn book -- the **System V Edition** -- for the
 pages that need SysV commands (media.stack `from-book svn`, elogind).
 
-    all seven tools at 1.14.612  (lfs-backup has its own: 1.3.25)
-    lfs               1755822
-    lfs-helper        aae1865
-    packagemanager    f66fdbb
-    usermanager       c164294   (1.14.609: the application accounts, out of packagemanager)
-    blfs              d86023a
-    lfs-phases        bc95f27
-    lfs-kernel        9feb3f0   (no version line of its own)
-    lfs-backup        bc0b7a0   (1.3.25; replaces lfs-config)
+    all seven tools at 1.14.627  (lfs-backup has its own: 1.3.26)
+    lfs               4017ceb
+    lfs-helper        72ed426
+    packagemanager    fa1342f
+    usermanager       812e9e5   (1.14.609: the application accounts, out of packagemanager)
+    blfs              d1f4549
+    lfs-phases        98f9d5e
+    lfs-kernel        5d716cf   (no version line of its own)
+    lfs-backup        0aaf0f6   (1.3.26; replaces lfs-config)
     lfs-sysvbook      327c03d   (1.0.3)
-    suite             957 PASS, 0 FAIL  (make check as root, overlay copy)
+    suite             970 PASS, 0 FAIL  (make check as root, overlay copy)
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -81,6 +81,126 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
 
 What is left to do is in NEXT-TASK.md -- one list, kept there.  Below:
 each request and what answered it.
+
+131. "maybe rename audio-start to audio-service or so..."; and the mic:
+   "spa-acp-tool -c 2 info: failed to probe card: File exists", wireplumber
+   "SPA handle 'api.alsa.acp.device' could not be loaded ... Failed to
+   create 'api.alsa.acp.device' device".  EEXIST is ACP's answer for a card
+   UCM calls Linked (part of the HDA card's setup); the HDA card runs
+   without UCM here (analog-stereo), so the mic was on neither.
+   -> 1.14.627.
+
+130. "all good here? mic says the same" -- the systemtools run was clean
+   but for "WARN root: 1 process(es) the build left running -- stopped
+   with it": pm-install's own man-page refresh, killed with the build's
+   cgroup.  The mic: "nothing here keeps it out"; wireplumber's reason
+   went to /dev/null (audio-start).  -> 1.14.626.
+
+129. "idk which command installed the microphone script, and that command
+   i pasted [stack tools --status --full] is not telling me anything about
+   what it actually installs" -- --full listed book packages only, and
+   told to run --status from --status.  "maybe we should add pavucontrol
+   to a stack now".  And `microphone enable` after audio-start stop/start:
+   "no card for it -- the server's cards: alsa_card.pci-0000_c4_00.1,
+   alsa_card.pci-0000_c4_00.6".  -> 1.14.625.
+
+128. "mic seems to still have a problem" (pipewire: no source and no word
+   of card 2), "i think the health command still thinks im booted from
+   NimGnu-dev? something is off there", "the problem was that i manually
+   swapped the files from NimGnu-dev to NimGnu dir in /boot".  kernel.local
+   (the chroot build's) said NimGnu-dev, now the old system's kernel, with
+   a hand-written menuentry; `lfs-kernel` planned "It REPLACES what
+   /boot/efi/EFI/NimGnu-dev/vmlinuz boots".  -> 1.14.624.
+
+127. "so we somehow need to fix that ... eather keep them separated but add
+   ~bin first in path or merge ... important is that the install of the
+   whole system works here too."  PATH was /usr/sbin:~/Data/bin:/opt/rustc/
+   bin:/usr/local/bin:/usr/bin: ~/bin not in it.  The old system had
+   ~/bin -> Data/bin; the app-users step made ~/bin a directory before the
+   restore, which left the link out (right).  Kept separate: ~/bin this
+   system's launchers, ~/Data/bin the user's.  -> 1.14.623.
+
+126. "the defaults user .config dir belonged to root ... is the backup
+   apply script doing something bad here?" -- no: lfs-backup gives the
+   dirs it makes in a home to the user; sway-session's `mkdir -p
+   ~/.config/sway` as root did it.  "the mirror script should place the
+   mirrored window on workspace 10 by default."  "how can i propperly
+   check that namespacing and cgroups are working" -- answered with
+   commands; the u_youtube launcher ran without app-sandbox (its ps line).
+   -> 1.14.622.
+
+125. "cant we auto set it up so its working" -- pipewire routes every
+   account (five sink inputs at once, ALSA's default is PipeWire), but
+   `microphone default` as root: "no sound server reached as root", and
+   as the user: "no source on the mic card (acppdmmach)".  -> 1.14.621.
+
+124. "we miss the seatd daemon now somehow on the new system ...
+   seatd-n76310: command not found ... im back on my old system as i
+   cannot start the wayland session on my new one" -- the zzz/microphone
+   changes of 1.14.618/619 changed stacks/systemtools/, so cfg systemtools
+   ran again (its cfg md5); step 2 REMOVED the root-owned wrapper, the
+   build failed after it, and sway had no seat.  Also asked whether the
+   UUIDs are wrong: lsblk -f shows filesystem UUIDs, resume= uses the
+   PARTUUID.  -> 1.14.620.
+
+123. "im not sure if we can make use of plain alsa and play audio from
+   different applications/account users ... if this is not possible with
+   plain alsa we should switch to pipewire instead" -- not possible: the
+   first program holds the card, dmix cannot cross the sandboxes' own SysV
+   IPC.  And on hibernation: "i already made the new system my default
+   system" (default_selection "NimGnu from" = p6), so 1.14.618's warning
+   was wrong there, and the reason it did not resume is still open: zzz
+   status now shows it.  -> 1.14.619.
+
+122. "my computer just hibernated as battery was below 1% ... when pressing
+   power button again we booted up normally, and did not resumed" -- the
+   log is the OLD system's (root=/dev/nvme0n1p7, 7.3.9, its own resume=):
+   rEFInd booted its default, the image of the new system (p6) waited, and
+   the old one mounted p8 (data), which the hibernated one has open.  Told:
+   do not resume it now -- mkswap its swap file from the old system, or
+   boot p6 once with noresume.  -> 1.14.618.
+
+121. "something is off with what a shared user can access! ... su -
+   u_claude; ls /home/n76310/Data/Documents/ ... a big security flaw" --
+   the accounts' homes are 0700 (1.14.315), the main user's was never
+   touched: useradd -m under LFS's login.defs (UMASK 022, no HOME_MODE)
+   makes 0755.  -> 1.14.617.
+
+120. "still the setting is not doing a difference for the script, but for
+   the command!" (+21-27 is the good range) -- `test` said "no slider":
+   arecord -L lists only devices with a hint, and the lines had none.
+   "the wrong one is getting picked by default from my browser": WebKit's
+   GStreamer, on ALSA alone, lists the cards' hw devices (card 1's jack
+   mic first) -- never "default", never softvol -- and app-sandbox's
+   --unshare-ipc keeps dsnoop from sharing.  The answer there is a sound
+   server: AUDIO=pulse (pipewire + wireplumber + pipewire-pulse), the
+   default source and its volume with wpctl.  Explained; not switched.
+   -> 1.14.616 (the detection).
+
+119. "i am not able to increase or decrease the capturing ... PDM
+   hardware-gain?" -- the ACP70 driver writes PDM_MISC_CTRL_MASK 0x18 into
+   ACP_WOV_MISC_CTRL (0x2C5C): bits 4:3, the 2-bit PDM gain, at its
+   maximum (read on the machine: 0x18, gain 3).  The mic card has no
+   control.  Louder is software: softvol over dsnoop ("intmic", given for
+   /etc/asound.conf); the slider worked through `default`, but "not for
+   our microphone script" -- `test` recorded from plughw:.  -> 1.14.615.
+
+118. The answers: logs step ran (6 files 640 root:root); the archive is
+   12-19 23:43 (copied to the new system 00:13); the dry restore now says
+   wkview "IN USE HERE (20 of 53 differ)" -- the hand copy.  Restore writes
+   app files as the account (dirs 700, ids from the new passwd), so the
+   archived copy itself was the logged-out one: made with the browser
+   running (the 1.14.607 run's notes say the same of that archive).
+   -> 1.14.614: create refuses while an app account runs.
+
+117. "im booted in my new system" (12-20, kernel 7.3.10, 1.14.612 build):
+   youtube again not logged in -- copying the old
+   ~u_youtube/.local/share/wkview/default/ fixed it (asked: the archive's
+   date and whether u_youtube ran during `create`, and setup-system's
+   step-8 line for u_youtube); no sound (Speaker/Headphone [off] in amixer,
+   "Restoring volumes... FAIL" at boot: no asound.state on a first boot --
+   unmute, `alsactl store`); `packagemanager errors` said only "No
+   install/update run recorded yet"; /var/log/*.log 0644.  -> 1.14.613.
 
 116. "Ok so think if we should do anything else before the next run and do
    so." -- 1.14.612: what changed since the last full run (1.14.607)
@@ -651,6 +771,191 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.627 -- audio-service; a linked mic card without UCM
+
+  * audio-start is audio-service everywhere (lfs, README, sway-session,
+    app-users, sway.stack expect=, microphone, suite).  sway-session
+    removes its old /usr/bin/audio-start and turns `exec audio-start` in
+    the desktop user's sway config into `exec audio-service` (file kept).
+    Logs: $XDG_RUNTIME_DIR/audio-service/.
+  * microphone: ucm_linked (spa-acp-tool -c N info says "File exists"),
+    wp_no_ucm (root: /etc/wireplumber/wireplumber.conf.d/
+    51-mic-without-ucm.conf, device.name from udev ID_PATH and
+    api.alsa.card.name, api.alsa.use-ucm = false), restart_wp (wireplumber
+    again with its own environment, as the session user); only when the
+    server has no source on the mic card.  card_why_not names it.
+  * Suite: a 1.14.627 block.  970 PASS.
+
+## 1.14.626 -- the man index outlives the build; the sound servers keep logs
+
+  * lfs-helper _cg_detach: a (sub)shell into $CG_ROOT/background; pm-install
+    starts mandb from there, so the build's cgroup no longer kills it.
+  * audio-start: each server's output in $XDG_RUNTIME_DIR/audio-start/
+    <name>.log (new at each start); status names the directory.
+  * microphone wp_says: with no reason of its own, wireplumber's lines
+    about the card from that log, and `spa-acp-tool -c N info`.
+  * Suite: a 1.14.626 block.  969 PASS.
+
+## 1.14.625 -- what a stack entry installed; pavucontrol; why the mic card is left out
+
+  * packagemanager: a stack run sets PM_STACK_ENTRY (stack file, kind,
+    name); lfs-helper pm-install writes it to the package home as
+    .stack-entry.  which-package names the entry and the command to run it
+    again; `stack <name> --status --full` has an entry table (KIND, ENTRY,
+    STATE, WHAT IT INSTALLED: the programs of its package users' pkg.lst,
+    or a cfg step's script).  The "once --status" hint only outside
+    --status, and only for stacks with book entries.
+  * sway.stack: book pavucontrol after wireplumber.
+  * microphone card_why_not, when the server has no card for the mic: a
+    PCM held open (/proc/asound owner_pid), device files the session user
+    cannot open, udev's SOUND_INITIALIZED missing; udev_announce (root)
+    triggers a change event for that card and waits again.
+  * README: which-package, --status --full, pavucontrol.
+  * Suite: a 1.14.625 block.  968 PASS.
+
+## 1.14.624 -- the kernel's directory by its boot entry; the mic card's profile
+
+  * lfs-kernel _esp_dir_spec: the root a directory's kernel boots, from
+    refind_linux.conf or else a refind.conf menuentry loading from it;
+    _esp_dir_is_ours and _esp_dir_whose use it.
+  * lfs-kernel: the ESP decision moved below the helpers; booted natively,
+    a kernel.local whose directory boots another system is set aside for
+    kernel.conf's (when that one is this system's), with a warning and
+    `rm kernel.local`.  New `lfs-kernel whose [<dir>]`, reads only.
+  * lfs-helper health: the kernel line from `lfs-kernel whose`, plus a
+    line for a kernel.local set aside; the old check stays as fallback.
+  * microphone: mic_on_card finds the server's source or card by card
+    number, sysfs path or device; a card without a source gets its best
+    input profile (set-card-profile); the failure shows the card's
+    profiles, or the server's cards when it has none for the mic.
+  * Suite: the ESP tests load _esp_dir_spec; health stubs lfs-kernel;
+    the 1.14.621 message; a 1.14.624 block.  967 PASS.
+
+## 1.14.623 -- ~/bin first for every login; health checks the launchers
+
+  * install_shell_startup_files: /etc/profile.d/zz-home-bin.sh prepends
+    ~/bin (the skeleton ~/.bash_profile never put it in PATH).  base.stack
+    shell-env expects it, so existing systems get it from a stack run.
+  * lfs-helper _launchers_reached, in health: the launchers in ~/bin
+    against the session's PATH (the user's sway or bash, /proc environ),
+    or, with no session, the dirs the user's dotfiles prepend; says when
+    ~/bin is missing, and which launchers an earlier dir hides.
+  * README: ~/bin comes first from profile.d; your scripts elsewhere.
+  * Suite: a 1.14.623 block.  966 PASS.
+
+## 1.14.622 -- mirror on workspace 10; ~/.config made as the user
+
+  * mirror: the window goes to workspace number MIRROR_WORKSPACE (10),
+    that workspace onto <to>, full screen, shown; the focus back.  Empty
+    MIRROR_WORKSPACE: as before.  The message names the workspace.
+  * sway-session: ~/.config and ~/.config/sway made with install -d as the
+    desktop user; a root-owned ~/.config in a home the user owns is given
+    back (the directory alone).
+  * Suite: the 1.14.588 mirror message; a 1.14.622 block.  965 PASS.
+
+## 1.14.621 -- microphone: the session's server from root; enable sets the default
+
+  * find_session/as_session: as root, pactl and pw-record/pw-play run as
+    the desktop user, in the runtime dir its pipewire-pulse runs in (from
+    /proc/<pid>/environ); runuser where it exists, else shadow's su.
+  * mic_source also matches api.alsa.card / api.alsa.pcm.card and the
+    card's device (acp_pdm_mach.0) in the node name; wait_source waits up
+    to MIC_WAIT (10) s for a card loaded after the server started.
+  * enable: with a server, ends with the mic as its default source.  A
+    missing source lists what the server has, and the restart that helps.
+  * pa(): libpulse's cookie message filtered.
+  * Suite: microphone blocks hermetic against a live session; a 1.14.621
+    block.  964 PASS.
+
+## 1.14.620 -- a failed systemtools build keeps the seat wrapper
+
+  * systemtools.sh: the root-owned wrapper is moved to seatd-<user>.prev,
+    not removed; keep_old puts it back when pm-install fails or installs
+    no wrapper, and a good build removes .prev.
+  * base.stack: cfg systemtools expect='test -u /usr/bin/seatd-<user>', so
+    a missing wrapper makes the step fail and a stack run rebuilds it.
+  * Suite: the 1.14.102 checks look for the move aside; a 1.14.620 block.
+    963 PASS.
+
+## 1.14.619 -- one sound server for every account; zzz says why no resume
+
+  * sway-session alsa_default_for: AUDIO=pipewire|pulse links pipewire's
+    50-pipewire.conf / 99-pipewire-default.conf into /etc/alsa/conf.d and
+    turns pcm.!default / ctl.!default of /etc/asound.conf and ~/.asoundrc
+    into marked comments (.bak kept); AUDIO=alsa gives them back.
+  * microphone: with a server (pactl reaches one) default / volume / test /
+    status use the server's source on the ACP card; config leaves out the
+    ALSA default; as root it says the server is not reached.
+  * zzz: the rEFInd check warns only when the default selects a menuentry
+    whose root= is not this system's ("NimGnu from" is right); hib_why_not
+    compares resume_offset= with btrfs map-swapfile; status shows the last
+    hibernations from the logs, "no 'back'", and boot.log's "software
+    suspend data detected".  syswatch logs "back (hibernate)".
+  * Suite: the zzz and microphone blocks hermetic (no real swaps, logs,
+    ESP or server); a 1.14.619 block.  962 PASS.
+
+## 1.14.618 -- zzz: the next power-on must boot the system that hibernated
+
+  * zzz boot_back_why_not: refind.conf (ZZZ_REFIND_CONF, else on the ESP)
+    without `default_selection +` -> `zzz status` warns, and every
+    hibernation (the critical battery's too) says so and logs it.  Not
+    refused: at 1 % an image is better than none.
+  * README Power: one system's hibernation and the other's boot do not mix.
+  * Suite: the power block checks both cases.  961 PASS.
+
+## 1.14.617 -- the main user's home is closed to the application accounts
+
+  * usermanager _private_main_home, step 0b of every account's setup (so
+    `cfg app-users`, which re-applies them all, fixes a running system):
+    `chmod o-rwx` on the main user's home and on each directory of HIS a
+    link in it points to outside it (~/Data -> /data).  Not the hub
+    (/home/Shared), not a directory someone else owns; group bits and ACL
+    entries untouched (a dev source's named entry keeps working).
+  * lfs-helper init-accounts: the same on the home useradd just made.
+  * Suite: one block.  961 PASS.
+
+## 1.14.616 -- microphone: intmic found from the config files
+
+  * has_intmic greps /etc/asound.conf, ~/.asoundrc, /etc/alsa/conf.d
+    (MIC_ALSA_CONF overrides) instead of `arecord -L`, which lists only
+    devices with a hint; `config` gives intmic a hint, so it is listed too.
+  * Suite: the microphone block no longer fakes `arecord -L`.  960 PASS.
+
+## 1.14.615 -- microphone: the test goes through the slider
+
+  * systemtools/microphone: `test` records through "intmic" when that
+    device is defined (arecord -L), plughw: otherwise (and says so);
+    `volume [N%]` shows or sets the "Internal Mic" slider (made on first
+    open, stored with alsactl); `config` prints the ALSA lines (dsnoop +
+    softvol -10..+30 dB + capture default) for /etc/asound.conf; status
+    shows the slider.  The header says why the gain is software.
+  * Suite: one block.  960 PASS.
+
+## 1.14.614 -- lfs-backup 1.3.26: create refuses while an app account runs
+
+  * running_apps_check, before anything is copied (it was a warning after
+    the copy, under a page of rows): an application account with a process
+    -> its data would be copied mid-write (cookies.sqlite and its -wal a
+    moment apart: a login lost).  A dry run says so; `create --run` stops
+    with the accounts named and `pkill -u <account>`; `--running-ok` copies
+    them anyway.  Only on the running system, only when the config has an
+    [app:] section.
+  * Suite: one block.  959 PASS.
+
+## 1.14.613 -- the first boot: logs root's, errors says nothing failed
+
+  * services.stack `cfg logs` (stacks/logs.sh): every file /etc/syslog.conf
+    names 0640 root:root, made empty when the first boot has not made it
+    yet.  syslogd made them 0644 -- auth.log (every su and login) readable
+    by every account.  syslogd keeps the mode of a file that is there, and
+    nothing rotates them.  --check: none readable by others.
+  * `packagemanager errors` after a clean setup-system: "Nothing has failed:
+    no stack entry is failing, and no install/update run is recorded yet."
+  * Not changed, waiting for the user's answer: the YouTube login (archive
+    made with u_youtube running?  step 8 "IN USE HERE"?).
+  * Suite: one block.  958 PASS (the new sandbox needed the LFS book in
+    /usr/share/lfs/books for the book's own checks).
 
 ## 1.14.612 -- before the next full run: git sources survive a cut connection
 

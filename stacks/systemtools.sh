@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.604)
+# AI-modified: Claude Opus 5.5 (1.14.620)
 # systemtools.sh -- install the system tools under ONE package user.
 #
 # The work is in stacks/systemtools/install_systemtools, an ordinary package-
@@ -40,12 +40,24 @@ fi
 # and once step 3 below has made seatd-<user> root-owned and setuid, the
 # package user can no longer overwrite it:
 #     install: cannot remove '/usr/bin/seatd-n76310': Operation not permitted
-# Root can, and root is running this.  Remove it before the build so the
-# package user writes a fresh one, and step 3 puts the bit back.
+# Root can, and root is running this.  Move it aside before the build so
+# the package user writes a fresh one, and step 6 puts the bit back.
+#
+# KEPT UNTIL THE NEW ONE IS IN (1.14.620).  "we miss the seatd daemon now
+# somehow ... i cannot start the wayland session": a changed tool in
+# stacks/systemtools/ runs this step again, the old wrapper was REMOVED
+# here, the build after it failed -- and sway had no seat.  Now a failed
+# build puts the old one back.
 w="/usr/bin/seatd-$u"
+prev="$w.prev"
 if [ -e "$w" ] && [ "$(stat -c %U "$w")" != "$acct" ]; then
-    rm -f "$w" && echo "# removed the old $w (root-owned; the build replaces it)"
+    mv -f "$w" "$prev" && echo "# moved the old $w aside (root-owned; the build replaces it)"
 fi
+keep_old() {   # no new wrapper: the old one back, as it was
+    [ ! -e "$w" ] && [ -e "$prev" ] && mv -f "$prev" "$w" \
+        && echo "!! the previous $w is back -- sway keeps its seat"
+    return 0
+}
 
 # 3. THE HOME MUST BE WHERE EVERY TOOL LOOKS.
 #
@@ -78,14 +90,17 @@ if [ -f "$home_script" ] && ! cmp -s "$script" "$home_script"; then
 fi
 
 # 5. build and install as that user, through the one runner
-DESKTOP_USER="$u" SYSTEMTOOLS_NAME="$pkg" lfs-helper pm-install "$acct" "$script" || exit 1
+DESKTOP_USER="$u" SYSTEMTOOLS_NAME="$pkg" lfs-helper pm-install "$acct" "$script" \
+    || { keep_old; exit 1; }
 
 # 6. the setuid bit: root's job, refused to the package user on purpose
 if [ -f "$w" ]; then
     chown root:"$u" "$w" && chmod 4750 "$w" \
         && echo "# $w  -> $(stat -c '%a %U:%G' "$w")"
+    rm -f "$prev"
 else
     echo "!! $w was not installed -- see the build output above"
+    keep_old
     exit 1
 fi
 

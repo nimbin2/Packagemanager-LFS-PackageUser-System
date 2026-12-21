@@ -1,6 +1,6 @@
 # services.stack -- the boot-time services a SysV desktop needs.
-# stack-version: 1.14.612
-# AI-modified: Claude Opus 5.5 (1.14.603)
+# stack-version: 1.14.627
+# AI-modified: Claude Opus 5.5 (1.14.613)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -151,3 +151,10 @@ cfg    leds \
 # and leds (leds-off after a suspend).
 cfg    syswatch \
        expect='bash "${PM_STACK_DIR:-/etc/pkgusr/stacks}/syswatch.sh" --check'
+
+# THE SYSTEM LOGS ARE ROOT'S (1.14.613).  syslogd makes auth.log, sys.log,
+# kern.log ... with the boot's umask, 0644: every account could read every
+# su and login.  Each file /etc/syslog.conf names: 0640 root:root, made
+# empty first when the first boot has not made it yet.
+cfg    logs \
+       expect='bash "${PM_STACK_DIR:-/etc/pkgusr/stacks}/logs.sh" --check'

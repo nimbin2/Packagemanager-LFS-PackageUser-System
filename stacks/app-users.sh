@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.610)
+# AI-modified: Claude Opus 5.5 (1.14.627)
 # app-users.sh -- create the application accounts the stacks declare.
 #
 # THE STACKS ARE THE ONE PLACE (1.14.501).  Every account is an `app` line
@@ -302,8 +302,8 @@ fetch_to() {  # url file
 # account opened its windows: the grep read only the config file itself.
 # The session runs it when the config, or a file it includes, says
 #   exec xdg-runtime-share, or
-#   exec audio-start pipewire|pulse -- or a bare audio-start with AUDIO=
-#   pipewire or pulse in /etc/sysconfig/audio: audio-start runs it too.
+#   exec audio-service pipewire|pulse -- or a bare audio-service with AUDIO=
+#   pipewire or pulse in /etc/sysconfig/audio: audio-service runs it too.
 sway_runs_share() {   # <sway config> <its owner's home>
     local cfg="$1" home="$2" dir inc f mode files
     dir="$(dirname "$cfg")"
@@ -320,7 +320,7 @@ sway_runs_share() {   # <sway config> <its owner's home>
         sed -nE 's/^[[:space:]]*exec(_always)?[[:space:]]+(--no-startup-id[[:space:]]+)?//p' "$f" 2>/dev/null
     done | awk -v mode="$mode" '
         $1 ~ /(^|\/)xdg-runtime-share$/ { ok = 1 }
-        $1 ~ /(^|\/)audio-start$/ {
+        $1 ~ /(^|\/)audio-service$/ {
             m = ($2 == "") ? mode : $2
             if (m == "pipewire" || m == "pulse") ok = 1
         }

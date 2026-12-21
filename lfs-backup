@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.611)
+# AI-modified: Claude Opus 5.5 (1.14.614)
 # lfs-backup -- back up the configuration files you changed, and put them on
 # another system without overwriting anything there.
 #
@@ -10,6 +10,8 @@
 #   lfs-backup create [--run] [ARCHIVE]  write the archive (root; secrets inside)
 #                                        (first refreshes the collector-group
 #                                        export: lfs-helper export-groups)
+#                                        --running-ok: even while an app account
+#                                        runs (its databases copied mid-write)
 #   lfs-backup show ARCHIVE              what an archive holds
 #   lfs-backup restore ARCHIVE [--run]   put it on THIS system:
 #                                          missing file   -> created (a
@@ -110,7 +112,7 @@
 # accounts' logins): created 0600, root.
 set -u
 
-VERSION="1.3.25"
+VERSION="1.3.26"
 PROG="lfs-backup"
 CONF="${LFS_BACKUP_CONF:-/etc/pkgusr/backup.conf}"
 # ROOT: the tree to read from (create) and write to (restore).  / on a
@@ -128,6 +130,7 @@ ONLY=""
 SKIP=""
 ACCOUNTS=""
 AUTO=0
+RUNNING_OK=0
 TMPD=""
 trap '[ -n "$TMPD" ] && rm -rf "$TMPD"' EXIT
 
@@ -726,6 +729,30 @@ do_uncovered() {
 }
 
 # ---- create -------------------------------------------------------------
+# A PROGRAM STILL RUNNING WRITES ITS DATABASES WHILE THEY ARE COPIED
+# (1.3.26).  A browser's cookies.sqlite and its -wal, copied a moment apart,
+# no longer belong together, and the copy restores as a login lost -- two
+# reinstalls running, u_youtube came back logged out.  This was a warning
+# printed after the copy, under a page of rows.  Now it is asked BEFORE
+# anything is copied, and a --run refuses: close the program, or
+# --running-ok to copy it anyway.  Only on the running system (ROOT /), and
+# only for accounts the config takes a section of.
+running_apps_check() {
+    [ -z "$ROOT" ] || return 0
+    grep -qE '^\[app:' "$CONF" 2>/dev/null || return 0
+    local u a h busy=()
+    while IFS=$'\t' read -r u a h; do
+        [ -n "$u" ] || continue
+        pgrep -u "$u" >/dev/null 2>&1 && busy+=("$u")
+    done < <(app_accounts)
+    [ "${#busy[@]}" -gt 0 ] || return 0
+    warn "running now, their data would be copied mid-write: ${busy[*]}"
+    say "    close them (their windows, or:  pkill -u ${busy[0]}), then create again"
+    if [ "$RUN" = 1 ] && [ "$RUNNING_OK" != 1 ]; then
+        die "not written -- or copy them as they are:  $PROG create --run --running-ok"
+    fi
+}
+
 do_create() {
     need_root create
     local out="${1:-}" host stage scope name src mode owner group n=0 m=0 link label unit kind ar
@@ -751,6 +778,7 @@ do_create() {
         lfs-helper export-groups >/dev/null 2>&1 \
             || warn "lfs-helper export-groups failed -- the archive takes the last export, if there is one"
     fi
+    running_apps_check
     while IFS=$'\t' read -r scope name src label unit kind; do
         if [ "$scope" = missing ]; then
             u_flush
@@ -786,18 +814,6 @@ do_create() {
     u_flush
     ag_print
     rows_print
-    # A PROGRAM STILL RUNNING writes its databases while they are copied:
-    # cookies.sqlite without its -wal is a login lost.  Said, not refused.
-    if [ -z "$ROOT" ] && [ "${#AG_K[@]}" -gt 0 ]; then
-        local k a seen_a=" "
-        for k in "${AG_K[@]}"; do
-            a="${k#*$'\t'}"; a="${a#\~}"; a="$APFX${a%%/*}"
-            case "$seen_a" in *" $a "*) continue ;; esac
-            seen_a="$seen_a$a "
-            pgrep -u "$a" >/dev/null 2>&1 \
-                && warn "$a is running -- close it and create again, or its databases may be copied mid-write"
-        done
-    fi
     say ""
     if [ "$RUN" != 1 ]; then
         note "dry run: $n file(s) would go into $out ($m entr(y/ies) with nothing there)"
@@ -1726,6 +1742,7 @@ while [ $# -gt 0 ]; do
         --missing-only) MISSING_ONLY=1 ;;
         --make-dirs) MAKE_DIRS=1 ;;
         --auto)   AUTO=1 ;;
+        --running-ok) RUNNING_OK=1 ;;
         --only)   ONLY="${2:?--only needs section names}"; shift ;;
         --only=*) ONLY="${1#--only=}" ;;
         --skip)   SKIP="${2:?--skip needs section names}"; shift ;;
