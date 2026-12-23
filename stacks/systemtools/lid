@@ -1,7 +1,7 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.451)
+# AI-modified: Claude Opus 5.5 (1.14.636)
 #
-# lid -- what closing the lid does.
+# lid -- what closing the lid does: suspend, or keep working (lid on | off).
 #
 #   lid           show it
 #   lid off       keep working with the lid closed

@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.599)
+# AI-modified: Claude Opus 5.5 (1.14.634)
 # app-sandbox -- an application account's program in namespaces of its own.
 #
 #   app-sandbox [--no-net] -- <command> [args]   run it (the launchers do)
@@ -14,9 +14,11 @@
 #   /tmp, /var/tmp, /dev/shm   its own, empty -- and in its /tmp what of the
 #                              real one is shared WITH IT: what it owns (its
 #                              runtime dir), what its groups may reach (files
-#                              you open with it, /tmp/open-<account>; your
-#                              session's sockets -- wayland, pipewire, the
-#                              player -- in your runtime dir)
+#                              you open with it, /tmp/open-<account>), and
+#                              the player's /tmp/mpv-extended-<you> (its push
+#                              socket; the player decides who may push).
+#                              Your session's sockets -- wayland, pipewire --
+#                              are in your runtime dir, reached as before
 #   the system                 read-only.  Writable: its home, and the shared
 #                              directories it may write (/home/Shared/<Name>)
 #   processes                  only its own: a pid namespace, a fresh /proc
@@ -68,6 +70,20 @@ shared_tmp() {
          ! -name .X11-unix ! -name .ICE-unix ! -name .font-unix ! -name .XIM-unix \
          -print 2>/dev/null | sort
 }
+# THE PLAYER'S DIRECTORY (1.14.634).  mpv-extended keeps its push socket in
+# /tmp/mpv-extended-<user>, 0711 in that user's own group -- none of the
+# account's groups, so shared_tmp left it out and every push from a video
+# site said "<user> has no player running".  Brought in when it is a real
+# directory of $MPVX_USER's (the login profile names whose player), checked
+# HERE: inside, every other user's files belong to "nobody".  Who may push
+# is the player's own decision (MPVX_SHARE/MPVX_GROUP), not this one's.
+player_dir() {
+    local u="${MPVX_USER:-}" d
+    [ -n "$u" ] && [ "$u" != "$ME" ] || return 0
+    d="$TMPD/mpv-extended-$u"
+    [ -d "$d" ] && [ ! -L "$d" ] && [ "$(stat -c %U "$d" 2>/dev/null)" = "$u" ] && printf '%s\n' "$d"
+    return 0
+}
 # the shared directories it may write
 shared_dirs() {
     local d
@@ -89,6 +105,7 @@ args() {
     while IFS= read -r e; do
         case "$e" in "$TMPD"/*) A+=(--bind "$e" "/tmp/${e#"$TMPD"/}") ;; esac
     done < <(shared_tmp)
+    while IFS= read -r e; do A+=(--ro-bind "$e" "/tmp/${e#"$TMPD"/}"); done < <(player_dir)
     # (the working directory: bwrap keeps it where it can, else $HOME)
 }
 
@@ -116,6 +133,9 @@ if [ "$show" = yes ]; then
         printf '  %-12s %s  (%s:%s)\n' "in its /tmp" "/tmp/${e#"$TMPD"/}" \
             "$(stat -c %U "$e" 2>/dev/null)" "$(stat -c %G "$e" 2>/dev/null)"
     done < <(shared_tmp)
+    while IFS= read -r e; do
+        printf '  %-12s %s  (the player of %s: pushes)\n' "in its /tmp" "/tmp/${e#"$TMPD"/}" "$MPVX_USER"
+    done < <(player_dir)
     if [ "$net" = yes ]; then
         printf '  %-12s %s\n' "network" "yes (net=no on its app line cuts it)"
     else

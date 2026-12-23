@@ -1,5 +1,5 @@
 # lfs-pkgusr -- install the package-user toolchain.
-# AI-modified: Claude Opus 5.5 (1.14.609)
+# AI-modified: Claude Opus 5.5 (1.14.638)
 #
 #   make install                    -> /usr
 #   make install PREFIX=/usr/local  -> /usr/local
@@ -62,6 +62,20 @@ MKDIR       ?= mkdir -p
 # the "\-" already written (NAME's separator) stays one.
 MANESC = sed -e 's/-/\\-/g' -e 's/\\\\-/\\-/g'
 
+# A README SECTION ON A TOOL'S PAGE TOO (1.14.638): "its nice that its
+# within the readme, can we add it to man/info page?" -- `man packagemanager`
+# (and `info packagemanager`) is where one looks after a month away, not
+# the middle of lfs-pkgusr(7).  A line  <!-- man: <tool> <tool> -->  above
+# a README heading puts that section, to the next heading of its level, on
+# those tools' pages as a section of its own.  One text: the README's.
+define MANSECT
+/^<!-- man: .* -->[ ]*$$/ { s = $$0; sub(/^<!-- man: /, "", s); sub(/ -->[ ]*$$/, "", s); want = index(" " s " ", " " t " ") > 0; next }
+want && !on && /^##+ / { on = 1; lv = index($$0, " "); print "## " substr($$0, lv + 1); next }
+on && /^##+ / && index($$0, " ") <= lv { on = 0; want = 0 }
+on { print }
+endef
+export MANSECT
+
 define MKMAN
 t="$$1"; v="$$2"; out="$$3"; \
 err="$$(NO_COLOR=1 ./$$t --help 2>&1 >/dev/null </dev/null)"; \
@@ -73,7 +87,9 @@ desc="$$(printf '%s\n' "$$help" | awk '!f && /^[^ ].* -- / {sub(/^[^ ].* -- /, "
   printf '.SH NAME\n%s \\- %s\n' "$$t" "$$(printf %s "$$desc" | sed 's/\\/\\e/g')"; \
   printf '.SH DESCRIPTION\n.nf\n'; \
   printf '%s\n' "$$help" | sed -e 's/\\/\\e/g' -e "s/^\([.']\)/\\\\\&\1/"; \
-  printf '.fi\n.SH SEE ALSO\n'; \
+  printf '.fi\n'; \
+  awk -v t="$$t" "$$MANSECT" README.md | awk "$$MD2MAN"; \
+  printf '.SH SEE ALSO\n'; \
   { for o in $(TOOLS); do [ "$$o" = "$$t" ] || printf '%s(1)\n' "$$o"; done; \
     printf 'lfs-pkgusr(7)\nlfs-pkgusr-build(7)\n'; } | paste -sd, - | sed 's/,/, /g'; \
   printf '.PP\nHow to build a system: lfs-pkgusr(7) for the overview and the quick way,\nlfs-pkgusr-build(7) step by step.\n'; \
@@ -103,6 +119,7 @@ function inl(s,    t, i, r) {
     if (s ~ /^[.']/) s = "\\&" s
     return s
 }
+/^<!--.*-->[ ]*$$/ && !incode { next }
 /^```/ { if (incode) { out(".fi"); out(".RE"); incode = 0 } else { out(".RS 2"); out(".nf"); incode = 1 }; next }
 incode { l = esc($$0); if (l ~ /^[.']/) l = "\\&" l; print l; last = l; next }
 intable && !/^\|/ { out(".fi"); out(".RE"); intable = 0 }

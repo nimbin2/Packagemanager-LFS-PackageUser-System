@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.627)
+# AI-modified: Claude Opus 5.5 (1.14.641)
 # app-users.sh -- create the application accounts the stacks declare.
 #
 # THE STACKS ARE THE ONE PLACE (1.14.501).  Every account is an `app` line
@@ -70,6 +70,20 @@ if [ "${1:-}" = --check ]; then
     ! grep -q 'UMPV_SOCKET_DIR' "$PROFILE_D/xdg-runtime-share.sh" 2>/dev/null || exit 1
     _ms="${APP_USERS_MPV_SCRIPT:-/etc/mpv/scripts/umpv-shared.lua}"
     [ ! -f "$_ms" ] || ! grep -qF "$MARKER" "$_ms" || exit 1
+    # the sandbox installed is the one beside this script (1.14.634: a new
+    # one was never installed -- the check passed, so the step was skipped)
+    _sbs="${APP_USERS_SANDBOX_SRC:-$(dirname "$0")/app-sandbox}"
+    [ ! -f "$_sbs" ] || cmp -s "$_sbs" "${APP_USERS_SANDBOX_DST:-/usr/bin/app-sandbox}" || exit 1
+    # each account's cgroup (1.14.637): appctl, its list, and the su line
+    _acs="${APP_USERS_APPCTL_SRC:-$(dirname "$0")/appctl}"
+    _acd="${APP_USERS_APPCTL_DST:-/usr/bin/appctl}"
+    if [ -f "$_acs" ]; then
+        cmp -s "$_acs" "$_acd" || exit 1
+        [ -f "${APP_USERS_CGROUP_LIST:-/etc/pkgusr/app-cgroups}" ] || exit 1
+        for _pf in "$_su" "${APP_USERS_PAM_LOGIN:-/etc/pam.d/login}"; do
+            [ ! -f "$_pf" ] || grep -qE "^[[:space:]]*session[[:space:]]+optional[[:space:]]+pam_exec[.]so.*$(basename "$_acd")([[:space:]]|$)" "$_pf" || exit 1
+        done
+    fi
     exit 0
 fi
 
@@ -141,7 +155,7 @@ echo
 # account is the name.  Missing trailing fields take the defaults
 # (slim, yes, yes, yes, -, auto icon).
 trim() { printf '%s' "${1:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
-declare -A A_SHARE A_DIR A_GROUPS
+declare -A A_SHARE A_DIR A_GROUPS A_MEM A_CPU
 accounts=""
 L_ACCT=(); L_NAME=(); L_APP=(); L_DESK=(); L_LAUNCH=(); L_ICON=(); L_PRIV=(); L_SBX=(); L_NET=()
 format=new
@@ -165,7 +179,7 @@ while IFS= read -r raw || [ -n "$raw" ]; do
             continue ;;
         @*) warn "line '$raw': unknown directive -- skipped"; continue ;;
     esac
-    IFS='|' read -r f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 <<< "$raw"
+    IFS='|' read -r f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 <<< "$raw"
     f1="$(trim "$f1")"
     # the header tells the format
     case "$f1" in
@@ -175,12 +189,13 @@ while IFS= read -r raw || [ -n "$raw" ]; do
     if [ "$format" = old ]; then
         acct="$f1"; lname="$f1"; app="$(trim "$f2")"; share="$(trim "$f3")"
         dir="$(trim "$f4")"; desktop="$(trim "$f5")"; launcher="$(trim "$f6")"
-        groups="$(trim "$f7")"; icon=""; priv=no; sbx=yes; net=yes
+        groups="$(trim "$f7")"; icon=""; priv=no; sbx=yes; net=yes; mem=""; cpu=""
     else
         acct="$f1"; lname="$(trim "$f2")"; app="$(trim "$f3")"; share="$(trim "$f4")"
         dir="$(trim "$f5")"; desktop="$(trim "$f6")"; launcher="$(trim "$f7")"
         groups="$(trim "$f8")"; icon="$(trim "$f9")"; priv="$(trim "$f10")"
         sbx="$(trim "$f11")"; net="$(trim "$f12")"
+        mem="$(trim "$f13")"; cpu="$(trim "$f14")"
     fi
     # sandbox= / net= (1.14.599): yes unless the line says no
     sbx="${sbx:-yes}"; net="${net:-yes}"
@@ -188,6 +203,9 @@ while IFS= read -r raw || [ -n "$raw" ]; do
         *) warn "${lname:-$acct}: sandbox=$sbx net=$net -- each is yes or no -- skipped"; continue ;;
     esac
     case "$acct" in *[!a-z0-9_-]*|"") warn "line '$raw': account '$acct' is not a plain name -- skipped"; continue ;; esac
+    # memory= / cpu= (1.14.637): the account's cgroup limits -- 4G, 200%
+    [ -z "$mem" ] || [[ "$mem" =~ ^[1-9][0-9]*[KMGT]?$ ]] || { warn "$acct: memory=$mem is not a size (4G, 512M) -- skipped"; continue; }
+    [ -z "$cpu" ] || [[ "$cpu" =~ ^[1-9][0-9]*%$ ]] || { warn "$acct: cpu=$cpu is not a share of a core (50%, 200%) -- skipped"; continue; }
     [ -z "$ONLY" ] || [ "$acct" = "$ONLY" ] || continue
     [ -n "$lname" ] && [ "$lname" != - ] || lname="$acct"
     case "$lname" in *[!a-zA-Z0-9_.-]*) warn "$acct: launcher name '$lname' is not a plain name -- skipped"; continue ;; esac
@@ -221,6 +239,16 @@ while IFS= read -r raw || [ -n "$raw" ]; do
     done
     A_SHARE[$acct]="${A_SHARE[$acct]:-}"
     [ "$dir" = yes ] && A_DIR[$acct]=yes
+    # one limit per account: the first line that names it; another value warns
+    for _k in mem cpu; do
+        _v="${!_k}"; [ -n "$_v" ] || continue
+        if [ "$_k" = mem ]; then _have="${A_MEM[$acct]:-}"; else _have="${A_CPU[$acct]:-}"; fi
+        if [ -z "$_have" ]; then
+            if [ "$_k" = mem ]; then A_MEM[$acct]="$_v"; else A_CPU[$acct]="$_v"; fi
+        elif [ "$_have" != "$_v" ]; then
+            note "$acct: ${_k/mem/memory}=$_v on one line, $_have on another -- $_have counts (the first)"
+        fi
+    done
     case "$groups" in -|"") ;; *) A_GROUPS[$acct]="${A_GROUPS[$acct]:+${A_GROUPS[$acct]},}$groups" ;; esac
     case " $accounts " in *" $acct "*) ;; *) accounts="$accounts $acct" ;; esac
     case "$app" in -|"") continue ;; esac
@@ -302,8 +330,8 @@ fetch_to() {  # url file
 # account opened its windows: the grep read only the config file itself.
 # The session runs it when the config, or a file it includes, says
 #   exec xdg-runtime-share, or
-#   exec audio-service pipewire|pulse -- or a bare audio-service with AUDIO=
-#   pipewire or pulse in /etc/sysconfig/audio: audio-service runs it too.
+#   exec audio pipewire|pulse -- or a bare audio with AUDIO=
+#   pipewire or pulse in /etc/sysconfig/audio: audio runs it too.
 sway_runs_share() {   # <sway config> <its owner's home>
     local cfg="$1" home="$2" dir inc f mode files
     dir="$(dirname "$cfg")"
@@ -320,7 +348,7 @@ sway_runs_share() {   # <sway config> <its owner's home>
         sed -nE 's/^[[:space:]]*exec(_always)?[[:space:]]+(--no-startup-id[[:space:]]+)?//p' "$f" 2>/dev/null
     done | awk -v mode="$mode" '
         $1 ~ /(^|\/)xdg-runtime-share$/ { ok = 1 }
-        $1 ~ /(^|\/)audio-service$/ {
+        $1 ~ /(^|\/)audio$/ {
             m = ($2 == "") ? mode : $2
             if (m == "pipewire" || m == "pulse") ok = 1
         }
@@ -845,6 +873,72 @@ else
         warn "could not back up $PAM_SU -- not touching it"
         note "   add by hand, above the other auth lines:  $PAM_LINE"
     fi
+fi
+
+# ---- 2c. each account's cgroup (1.14.637) ----------------------------------
+# /sys/fs/cgroup/apps/<account>: its programs' memory and CPU to see
+# (appctl, isolation), its limits (the app line's memory= and cpu=), and a
+# way to end or pause one app as a whole.  appctl does it all: the su
+# session hook (pam_exec, as root) moves a launcher's su into its account's
+# group; this step writes appctl, root's list of the accounts it acts for,
+# and the su line, then makes the groups and sets their limits.
+_ac_src="${APP_USERS_APPCTL_SRC:-$(dirname "$0")/appctl}"
+_ac_dst="${APP_USERS_APPCTL_DST:-/usr/bin/appctl}"
+_ac_list="${APP_USERS_CGROUP_LIST:-/etc/pkgusr/app-cgroups}"
+PAM_SESSION_LINE="session   optional    pam_exec.so quiet seteuid $_ac_dst"
+PAM_LOGIN="${APP_USERS_PAM_LOGIN:-/etc/pam.d/login}"
+if [ -f "$_ac_src" ]; then
+    if ! cmp -s "$_ac_src" "$_ac_dst"; then
+        if install -m 755 "$_ac_src" "$_ac_dst" 2>/dev/null; then
+            chown root:root "$_ac_dst" 2>/dev/null
+            note "wrote $_ac_dst (each account's programs in a cgroup of its own: appctl)"
+        else
+            warn "could not install $_ac_dst -- the accounts run without cgroups of their own"
+        fi
+    fi
+    # the list: one line per account, its limits; ONE account (an app
+    # entry of a stack) changes its own line and keeps the others'
+    _ac_line() { printf '%s%s%s\n' "$PREFIX$1" "${A_MEM[$1]:+ memory=${A_MEM[$1]}}" "${A_CPU[$1]:+ cpu=${A_CPU[$1]}}"; }
+    _ac_tmp="$(mktemp)"
+    {
+        echo "# /etc/pkgusr/app-cgroups -- written by stacks/app-users.sh on every run:"
+        echo "# the application accounts appctl acts for, and their app lines' memory= and"
+        echo "# cpu=.  The su session hook trusts it as root, so it is root's alone."
+        echo "prefix $PREFIX"
+        if [ -n "$ONLY" ] && [ -f "$_ac_list" ]; then
+            awk -v me="$PREFIX$ONLY" '$1 !~ /^#/ && $1 != "prefix" && $1 != me && NF' "$_ac_list"
+        fi
+        for n in $names; do _ac_line "$n"; done
+    } > "$_ac_tmp"
+    if ! cmp -s "$_ac_tmp" "$_ac_list"; then
+        install -o root -g root -m 644 "$_ac_tmp" "$_ac_list" \
+            && note "wrote $_ac_list: $(grep -cvE '^(#|prefix )' "$_ac_list") account(s)" \
+            && awk '$1 !~ /^#/ && $1 != "prefix" && NF > 1 { $1 = $1 ":"; print "#     limits  " $0 }' "$_ac_list"
+    fi
+    rm -f "$_ac_tmp"
+    # the session line, at the end of the session lines -- after the
+    # session is opened, before the account's command: in su (the app
+    # accounts) and in login (the desktop user's own tree, 1.14.641)
+    for _pf in "$PAM_SU" "$PAM_LOGIN"; do
+        [ -f "$_pf" ] || continue
+        grep -qE "^[[:space:]]*session[[:space:]]+optional[[:space:]]+pam_exec\.so.*$(basename "$_ac_dst")([[:space:]]|$)" "$_pf" && continue
+        bak="$_pf.bak-$(date +%Y%m%d-%H%M%S)"
+        if cp -p "$_pf" "$bak"; then
+            tmp="$(mktemp)"
+            awk -v line="$PAM_SESSION_LINE" '
+                /^[[:space:]]*#[[:space:]]*End/ && !done { print line; done = 1 }
+                { print }
+                END { if (!done) print line }' "$_pf" > "$tmp" && cat "$tmp" > "$_pf"
+            rm -f "$tmp"
+            note "added to $_pf (backup: $(basename "$bak")):"
+            note "    $PAM_SESSION_LINE"
+        else
+            warn "could not back up $_pf -- add by hand:  $PAM_SESSION_LINE"
+        fi
+    done
+    [ -x "$_ac_dst" ] && APPCTL_LIST="${APP_USERS_CGROUP_LIST:-}" "$_ac_dst" --apply 2>&1
+else
+    warn "$_ac_src is missing -- no cgroups for the accounts (make install brings it)"
 fi
 
 echo

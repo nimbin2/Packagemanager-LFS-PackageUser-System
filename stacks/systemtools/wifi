@@ -1,14 +1,16 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.509)
+# AI-modified: Claude Opus 5.5 (1.14.636)
 #
-# wifi -- join one known network, by its name.
+# wifi -- Wi-Fi: join, add, remove and list networks; the card up or down.
 #
-#   wifi connect <ssid>       join that network (its file in WIFI_DIR); every
-#                             step is shown, and a failed one asks: retry,
-#                             wait, keep the router connection, disconnect
-#   wifi new <ssid> [psk]     add a network (asks for the password), then join
-#   wifi remove <ssid>        forget a network
-#   wifi list                 the networks known here
+#   wifi connect <name|nr>    join that network (its name, or its number from
+#                             `wifi list`); every step is shown, and a failed
+#                             one asks: retry, wait, keep the router
+#                             connection, disconnect
+#   wifi new [name] [psk]     add a network (asks for what is not given --
+#                             any name, "Bob's iPhone" too), then join
+#   wifi remove <name|nr>     forget a network
+#   wifi list                 the networks known here, with their numbers
 #   wifi scan                 the networks in range
 #   wifi active | status      what this card is joined to, and its address
 #   wifi up                   the boot profile (ifup <profile>: every network
@@ -17,10 +19,16 @@
 #                             stopped); the card stays on
 #   wifi down                 leave it and take the card down
 #
-# One file per network in WIFI_DIR, named after the network:
-#     /etc/sysconfig/wpa_supplicant/HN1X
-#     /etc/sysconfig/wpa_supplicant/nSchnellererKeks
-# Each holds a network={...} block (psk, open, or EAP).
+# One file per network in WIFI_DIR, NUMBERED (1.14.630):
+#     /etc/sysconfig/wpa_supplicant/wifi_0001
+#     /etc/sysconfig/wpa_supplicant/wifi_0002
+# Each holds a network={...} block (psk, open, or EAP); its name is its
+# ssid= line -- "quoted", or hex when it has a " or \.  Nothing is ever
+# made from a name: "lets maybe just name wifi files wifi_0001 wifi_0002 ...
+# so we get the real name through the config file itself" -- a name with
+# a / or .. had been a path (`wifi remove ../../etc/passwd`, as root).
+# Files named after their network (before 1.14.630) are renumbered by the
+# first wifi run as root; a certificate or wpa_supplicant-*.conf stays.
 #
 # Settings (all optional) in /etc/sysconfig/wifi:
 #     WIFI_IFACE=wlp194s0       default: the first wireless card
@@ -88,10 +96,16 @@ ask() {
     fi
 }
 
-need_root() {
+# ROOT THROUGH user-service (1.14.629): run as yourself, what needs root
+# asks the setuid helper -- `user-service` lists what it may run.
+as_root() {   # <tool> <args...> -- root already, or this again through user-service
     [ "$(id -u)" = 0 ] && return 0
-    logError "wifi $1 needs root:  su -c 'wifi $*'"
+    [ -x /usr/bin/user-service ] && exec /usr/bin/user-service "$@"
+    echo "!! $1 ${2:-} needs root, and there is no user-service here:  su -c '$*'" >&2
     exit 1
+}
+need_root() {   # <subcommand> <args...>
+    as_root wifi "$@"
 }
 
 iface() {   # the card: WIFI_IFACE, else the first wireless one
@@ -112,7 +126,78 @@ iface() {   # the card: WIFI_IFACE, else the first wireless one
     return 1
 }
 
-net_file() { printf '%s/%s' "$WIFI_DIR" "$1"; }
+# ---- the network files: numbered, the name inside (1.14.630) ---------------
+# a network file: one network={ block, not the boot profile (by its name,
+# wpa_supplicant-<profile>.conf -- a network file may name a ctrl_interface
+# too, run_conf drops it)
+is_net_file() {   # <file>
+    case "${1##*/}" in wpa_supplicant*) return 1 ;; esac
+    [ -f "$1" ] && [ "$(grep -cE '^[[:space:]]*network[[:space:]]*=[[:space:]]*\{' "$1" 2>/dev/null)" = 1 ]
+}
+ssid_of() {   # <file> -> the network's name, from its ssid= line
+    local v
+    v="$(sed -n 's/^[[:space:]]*ssid=//p' "$1" 2>/dev/null | head -n1)"
+    case "$v" in
+        P\"*\") v="${v#P\"}"; printf '%s' "${v%\"}" ;;
+        \"*\")  v="${v#\"}";  printf '%s' "${v%\"}" ;;
+        *) if [[ "$v" =~ ^([0-9a-fA-F]{2})+$ ]]; then
+               # shellcheck disable=SC2059 # hex digits only, checked above
+               printf "$(printf '%s' "$v" | sed 's/../\\x&/g')"
+           else printf '%s' "$v"; fi ;;
+    esac
+}
+ssid_line() {   # <name> -> its ssid= line: quoted, or hex when it has a " or \ or a control character
+    case "$1" in
+        *[\"\\]*|*[[:cntrl:]]*) printf 'ssid=%s' "$(printf '%s' "$1" | od -An -tx1 | tr -d ' \n')" ;;
+        *) printf 'ssid="%s"' "$1" ;;
+    esac
+}
+net_files() {   # every network file, numbered ones first
+    local f
+    for f in "$WIFI_DIR"/wifi_[0-9][0-9][0-9][0-9] "$WIFI_DIR"/*; do
+        is_net_file "$f" && printf '%s\n' "$f"
+    done | awk '!seen[$0]++'
+}
+net_next() {   # -> the first free wifi_NNNN
+    local n=1
+    while [ -e "$(printf '%s/wifi_%04d' "$WIFI_DIR" "$n")" ]; do n=$((n + 1)); done
+    printf '%s/wifi_%04d' "$WIFI_DIR" "$n"
+}
+net_find() {   # <name|number|wifi_NNNN> -> its file (the first, when two have the name)
+    local a="$1" f
+    case "$a" in
+        wifi_[0-9][0-9][0-9][0-9]) f="$WIFI_DIR/$a" ;;
+        *[!0-9]*|"") f="" ;;
+        *) f="$(printf '%s/wifi_%04d' "$WIFI_DIR" "$((10#$a))")" ;;
+    esac
+    if [ -n "$f" ]; then is_net_file "$f" && { printf '%s' "$f"; return 0; }; return 1; fi
+    while IFS= read -r f; do
+        [ "$(ssid_of "$f")" = "$a" ] && { printf '%s' "$f"; return 0; }
+    done < <(net_files)
+    return 1
+}
+# THE FILES OF BEFORE: named after their network.  Each gets a number; one
+# a numbered file already holds as it is goes; two that differ are both
+# kept (`wifi list` shows the name twice).  Root only (the directory is).
+wifi_renumber() {
+    local f s other to
+    [ -d "$WIFI_DIR" ] && [ -w "$WIFI_DIR" ] || return 0
+    for f in "$WIFI_DIR"/*; do
+        case "${f##*/}" in wifi_[0-9][0-9][0-9][0-9]|wpa_supplicant*) continue ;; esac
+        is_net_file "$f" || continue
+        s="$(ssid_of "$f")"
+        other=""
+        for to in "$WIFI_DIR"/wifi_[0-9][0-9][0-9][0-9]; do
+            [ -f "$to" ] && [ "$(ssid_of "$to")" = "$s" ] && { other="$to"; break; }
+        done
+        if [ -n "$other" ] && cmp -s "$f" "$other"; then
+            rm -f "$f" && logInfo "wifi: ${f##*/} is ${other##*/} ('$s') -- the copy removed"
+            continue
+        fi
+        to="$(net_next)"
+        mv -n "$f" "$to" && chmod 600 "$to" && logInfo "wifi: ${f##*/} -> ${to##*/} ('$s')${other:+ -- ${other##*/} has that name too: wifi remove one}"
+    done
+}
 
 cli() { wpa_cli -p "$WIFI_RUN" -i "$IFACE" "$@" 2>/dev/null; }
 
@@ -376,10 +461,9 @@ s_kept() {   # <why>
 
 wifiConnect() {
     local conf phase=join a
-    SSID="${1:-}"
-    [ -n "$SSID" ] || { logError "which network?  wifi list"; return 1; }
-    NETFILE="$(net_file "$SSID")"
-    [ -f "$NETFILE" ] || { logError "no file for '$SSID': $NETFILE   (wifi list / wifi new '$SSID')"; return 1; }
+    [ -n "${1:-}" ] || { logError "which network?  wifi list"; return 1; }
+    NETFILE="$(net_find "$1")" || { logError "no network '$1' here   (wifi list / wifi new)"; return 1; }
+    SSID="$(ssid_of "$NETFILE")"
     logInfo "wifi: joining '$SSID' on $IFACE"
     step network
     echo "$NETFILE ($(kind_of "$NETFILE")$(grep -qE '^[[:space:]]*bssid=' "$NETFILE" && printf ', bssid pinned'))"
@@ -400,7 +484,7 @@ wifiConnect() {
             address|again)
                 if s_address "$([ "$phase" = again ] && echo again)"; then phase=online; continue; fi
                 case "$(ask "[r]etry from the start  [w]ait longer  [k]eep (dhcpcd keeps asking)  [d]isconnect:" k)" in
-                    r) phase=join ;;
+                    r) phase="join" ;;
                     w) phase=again ;;
                     d) wifiDisconnect; return 1 ;;
                     *) s_kept "no address yet"; return 1 ;;
@@ -413,7 +497,7 @@ wifiConnect() {
                 case "$(ask "[r]etry the checks  [w]ait until online  [j]oin again  [k]eep the router only  [d]isconnect:" k)" in
                     r) ;;
                     w) s_wait_online || true ;;
-                    j) phase=join ;;
+                    j) phase="join" ;;
                     d) wifiDisconnect; return 1 ;;
                     *) s_kept "router only, no internet ($(addr_of))"; return 2 ;;
                 esac ;;
@@ -470,7 +554,7 @@ wifiActive() {
 }
 
 wifiList() {
-    local f name kind nn
+    local f name kind nn nr
     [ -d "$WIFI_DIR" ] || { echo "no networks yet: wifi new <ssid>"; return 0; }
     for f in "$WIFI_DIR"/*; do
         [ -f "$f" ] || continue
@@ -481,11 +565,13 @@ wifiList() {
         [ "${nn:-0}" -ge 1 ] || continue
         name="$(basename "$f")"
         if [ "$nn" -gt 1 ]; then
-            printf '  %-24s %s\n' "$name" "($nn networks in one file -- not one to connect to)"
+            printf '  %-4s %-24s %s\n' "" "$name" "($nn networks in one file -- not one to connect to)"
             continue
         fi
         kind="$(kind_of "$f")"
-        printf '  %-24s %-9s' "$name" "$kind"
+        # the number to connect with, and the name from the file (1.14.630)
+        case "$name" in wifi_[0-9][0-9][0-9][0-9]) nr="$((10#${name#wifi_}))" ;; *) nr="" ;; esac
+        printf '  %-4s %-24s %-9s' "$nr" "$(ssid_of "$f")" "$kind"
         # "the BSSID is not a fixed value": a network of several access
         # points answers from whichever is nearest
         grep -qE '^[[:space:]]*bssid=' "$f" && printf ' bssid pinned -- one access point only'
@@ -515,52 +601,62 @@ wifiScan() {
 }
 
 wifiNew() {
-    local ssid="$1" psk="${2:-}" f yn
-    [ -n "$ssid" ] || { logError "wifi new <ssid> [password]"; return 1; }
-    case "$ssid" in */*|.*) logError "'$ssid' cannot be a file name"; return 1 ;; esac
-    f="$(net_file "$ssid")"
-    [ -e "$f" ] && { logError "'$ssid' is known already: $f"; return 1; }
+    local ssid="${1:-}" psk="${2:-}" f yn key
+    # any name: asked for when not given -- a name user-service does not
+    # pass as an argument ("Bob's iPhone") is typed here (1.14.630)
+    [ -n "$ssid" ] || read -r -p "network name: " ssid
+    [ -n "$ssid" ] || { logError "wifi new [name] [password]"; return 1; }
+    f="$(net_find "$ssid")" && { logError "'$ssid' is known already: ${f##*/}"; return 1; }
     if [ -z "$psk" ]; then
         read -r -s -p "password for '$ssid' (empty: an open network): " psk; echo
     fi
     install -d -m 700 "$WIFI_DIR"
+    f="$(net_next)"
     if [ -n "$psk" ]; then
         # the key as wpa_passphrase derives it -- not the password in plain text
-        ( umask 077; wpa_passphrase "$ssid" "$psk" | grep -v '^[[:space:]]*#psk=' > "$f" ) \
-            || { rm -f "$f"; logError "wpa_passphrase refused it (8 to 63 characters)"; return 1; }
+        key="$(wpa_passphrase "$ssid" "$psk" 2>/dev/null | sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')"
+        [ -n "$key" ] || { logError "wpa_passphrase refused it (8 to 63 characters)"; return 1; }
+        ( umask 077; printf 'network={\n\t%s\n\tpsk=%s\n}\n' "$(ssid_line "$ssid")" "$key" > "$f" )
     else
         read -r -p "no password: an OPEN network? [y/N] " yn
         [ "$yn" = y ] || { echo "nothing written"; return 1; }
-        ( umask 077; printf 'network={\n\tssid="%s"\n\tkey_mgmt=NONE\n}\n' "$ssid" > "$f" )
+        ( umask 077; printf 'network={\n\t%s\n\tkey_mgmt=NONE\n}\n' "$(ssid_line "$ssid")" > "$f" )
     fi
     chmod 600 "$f"
-    logValid "added '$ssid': $f"
-    wifiConnect "$ssid"
+    logValid "added '$ssid': ${f##*/}"
+    wifiConnect "${f##*/}"
 }
 
 wifiRemove() {
-    local f yn
-    f="$(net_file "$1")"
-    [ -f "$f" ] || { logError "no file for '$1': $f"; return 1; }
-    read -r -p "forget '$1' ($f)? [y/N] " yn
+    local f yn s
+    f="$(net_find "${1:-}")" || { logError "no network '${1:-}' here   (wifi list)"; return 1; }
+    s="$(ssid_of "$f")"
+    read -r -p "forget '$s' (${f##*/})? [y/N] " yn
     [ "$yn" = y ] || return 1
-    rm -f "$f" && logValid "forgot '$1'"
+    rm -f "$f" && logValid "forgot '$s'"
 }
 
 usage() {
-    echo "Usage: wifi {connect <ssid>|new <ssid> [psk]|remove <ssid>|list|scan|active|status|up|disconnect|down}"
+    echo "Usage: wifi {connect <name|nr>|new [name] [psk]|remove <name|nr>|list|scan|active|status|up|disconnect|down}"
 }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 case "$cmd" in
-    list)        wifiList; exit $? ;;
     ""|-h|--help|help) usage; exit 0 ;;
+esac
+# the files are root's (0700): what reads or writes them asks for root, and
+# a root run renumbers files named after their network (1.14.630)
+case "$cmd" in
+    list|connect|new|remove) need_root "$cmd" "$@"; wifi_renumber ;;
+esac
+case "$cmd" in
+    list)        wifiList; exit $? ;;
+    remove)      wifiRemove "$@"; exit $? ;;
 esac
 IFACE="$(iface)" || exit 1
 case "$cmd" in
     connect)          need_root connect "$@"; wifiConnect "$@" ;;
     new)              need_root new "$@";     wifiNew "$@" ;;
-    remove)           need_root remove "$@";  wifiRemove "$@" ;;
     scan)             need_root scan;         wifiScan ;;
     active|status)    wifiActive ;;
     up)               need_root up;           wifiUp ;;

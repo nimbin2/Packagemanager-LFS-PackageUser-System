@@ -1,8 +1,8 @@
 # base.stack -- the base of the system that is not a boot service: your own
 # tools (systemtools), the shell, the filesystem tools, PAM and what the
 # application accounts share.
-# stack-version: 1.14.627
-# AI-modified: Claude Opus 5.5 (1.14.623)
+# stack-version: 1.14.641
+# AI-modified: Claude Opus 5.5 (1.14.629)
 #
 #   packagemanager stack base --run
 #
@@ -30,7 +30,7 @@ include avoid
 # username, so there is no daemon and no `seat` group.  expect=: the wrapper
 # is there and setuid -- a stack run puts back what went missing (1.14.620).
 cfg    systemtools \
-       expect='test -u "/usr/bin/seatd-$(head -n1 /etc/pkgusr/desktop-user 2>/dev/null)"'
+       expect='test -u "/usr/bin/seatd-$(head -n1 /etc/pkgusr/desktop-user 2>/dev/null)" && test -u /usr/bin/user-service && test -f /etc/pkgusr/user-service.conf'
 
 # (The kernel is NOT a stack entry: it is `lfs-kernel`, its own tool, so the
 #  config can be edited before anything is built.  See /etc/pkgusr/kernel.conf

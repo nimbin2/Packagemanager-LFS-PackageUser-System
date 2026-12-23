@@ -9,17 +9,17 @@ SysV book (`lfs-sysvbook`: 13.1-sysv); BLFS from the **systemd** stable book
 (13.1-systemd), with the svn book -- the **System V Edition** -- for the
 pages that need SysV commands (media.stack `from-book svn`, elogind).
 
-    all seven tools at 1.14.627  (lfs-backup has its own: 1.3.26)
-    lfs               4017ceb
-    lfs-helper        72ed426
-    packagemanager    fa1342f
-    usermanager       812e9e5   (1.14.609: the application accounts, out of packagemanager)
-    blfs              d1f4549
-    lfs-phases        98f9d5e
+    all seven tools at 1.14.641  (lfs-backup has its own: 1.3.26)
+    lfs               4d947ae
+    lfs-helper        38933c6
+    packagemanager    d854045
+    usermanager       3b7ba2d   (1.14.609: the application accounts, out of packagemanager)
+    blfs              4b0b89d
+    lfs-phases        817f3f0
     lfs-kernel        5d716cf   (no version line of its own)
     lfs-backup        0aaf0f6   (1.3.26; replaces lfs-config)
-    lfs-sysvbook      327c03d   (1.0.3)
-    suite             970 PASS, 0 FAIL  (make check as root, overlay copy)
+    lfs-sysvbook      41d6aaa   (1.0.4)
+    suite             973 PASS, 0 FAIL at 1.14.630; 1.14.631-641 ran their blocks only
 
 **RELEASE RULE (1.14.461) -- every zip, no exceptions:**
 
@@ -81,6 +81,83 @@ in `video`.  u_libreoffice is declared (1.14.501), not made yet.
 
 What is left to do is in NEXT-TASK.md -- one list, kept there.  Below:
 each request and what answered it.
+
+144. "no chance for a user to create its own cgroups?  job --memory 2G --
+   sleep 20 / job: a job needs its own cgroup -- the cgroup files are
+   root's"  -> 1.14.641.
+
+143. "can we somehow add a command so i can easily do a command within a
+   cgroup or a namespace? actually i want to do a rsyonc command which
+   would be nice to do within a cgroup as i think id see the process in
+   my bar then.."  -> 1.14.640 (job).  swbr's builds cell reads only
+   /sys/fs/cgroup/builds (no option for the path): a `jobs` source in
+   swbr is the user's repo -- offered.
+
+142. "dosent appctl belong into the nimgnu_tools?" -> 1.14.639.
+
+141. "its nice that its within the readme, can we add it to man/info page?"
+   (Add a package or an account) -> 1.14.638.
+
+140. "cgroups as explained are fine." (each application account in a cgroup
+   of its own: what it uses, limits, stop/pause one as a whole).  And:
+   "btw there still is something off with the update info" -- the stack
+   list's UPDATES (base 1, network 1, media 9) beside --status (all
+   current but webkitgtk); WHAT IT INSTALLED "-" for mpv, webkitgtk,
+   btrfs-progs; "sdl3  sdl3-git  3.4.14  newer than book".  -> 1.14.637.
+
+139. `packagemanager stack media update`: "not built yet: 30 (packagemanager
+   stack build media --run)" beside --status "22 of 22 done, 192/192,
+   behind: 84".  nimgnu_tools: "i think the info for "syswatch" is kinda
+   irritating ... also check the other infos."  isolation: "we dont seem
+   to be having our shared user in cgrous,- thats wanted?" (answered; per-
+   account cgroups offered).  "do we have a clear info on how i would
+   install a new package? ... the same for users? ... so that i easily can
+   add something also i wasnt using it for a month or so.."  "if i press
+   ctrl+c while the packagemanager script is running i get an ugly python
+   error".  "ran late-deps commands,- so we are good now?" (yes: cmake/git
+   is docs-only).  -> 1.14.636.
+
+138. "maybe add a script to my scripts so i can easily see which cgroups
+   or namespoaces are in use (and similar system infos)."  -> 1.14.635.
+
+137. `packagemanager info shadow` at 1.14.633: "AttributeError: 'tuple'
+   object has no attribute 'lstrip'" (the built row).  "also is it
+   possible that the sandboxing makes a problem form my browser
+   functionality of piping a video into mpv-extended? thats not working
+   naymore for youtube or arte or similar.."  -> 1.14.634.
+
+136. "packagemanager info shadow ... that info is trash btw.  dont run the
+   suite if not rewuired." -- about was BLFS's opening note ("Shadow was
+   indeed installed in LFS and there is no reason to reinstall it ..."),
+   required said Linux-PAM without saying it is here, the account row
+   wrapped "129 / file(s)", nothing said what it installed or when.
+   -> 1.14.633.
+
+135. "what about that last opetional features message? ... is it someting
+   i shall care about? why ist it part of the setup system? why
+   constantely inform? missing something?" -- it ended every stack run
+   that did anything, unasked.  -> 1.14.632.
+
+134. "lets use pulsemixer instead. also provide a command for purging the
+   pavucontrol" -- pavucontrol stopped on cairomm-1.16: the auto-repair
+   put -Dbuild-tests=false in front of the page's -D build-tests=true,
+   meson took the last, and the retry failed the same way.  -> 1.14.631.
+
+133. "lets maybe just name wifi files "wifi_0001 wifi_0002" and so o ... so
+   we get the real name through the config file itself"; "please explain
+   to me what the user-service command is actually used for ond if or
+   weather it is usefull and good idea at all"; "maybe in further runs dont
+   run the full suite if not required!" -- releases now run the blocks a
+   change touches; the full suite only when it reaches across tools (or
+   the suite file itself changed).  -> 1.14.630.
+
+132. "its working. but its kinda sad that in the microphone test commmand i
+   dont see the "###" volume bar".  And: a setuid "user-service" C program
+   for webcam, microphone, audio-service (bluetooth later), "needs to be
+   secure", "maybe the commandinterface gets kinda clean?" -- answered:
+   the tools elevate themselves; audio-service is `audio`; microphone,
+   webcam, wifi, cursor --system, bluetooth later.  -> 1.14.628 (the bar),
+   1.14.629 (user-service, audio).
 
 131. "maybe rename audio-start to audio-service or so..."; and the mic:
    "spa-acp-tool -c 2 info: failed to probe card: File exists", wireplumber
@@ -771,6 +848,303 @@ tell you whether they are.
 booted, because an empty file looked like something to fill in.
 
 ---
+
+## 1.14.641 -- your own cgroup tree: job without root
+
+  * appctl: desktop_user (/etc/pkgusr/desktop-user; APPCTL_DESKTOP_USER),
+    user_tree: /sys/fs/cgroup/user/<you> with session/ and jobs/,
+    controllers enabled below / , user/, <you>/ and jobs/ before the
+    handover; the three directories and their cgroup.procs,
+    cgroup.threads, cgroup.subtree_control chowned to you (the tree's own
+    limits stay root's).  The hook: the desktop user's session from / ->
+    user/<you>/session (any PAM service; from anywhere else: untouched);
+    an app account's su is moved from / , /apps/* or /user/*/session.
+    --apply makes the tree and moves your programs still in / into your
+    session (no new login).
+  * app-users.sh: the session line in /etc/pam.d/login too (PAM_LOGIN,
+    APP_USERS_PAM_LOGIN); --check looks at both.  The suite exports
+    APP_USERS_PAM_LOGIN and APPCTL_DESKTOP_USER into $T/sys.
+  * job: as root /sys/fs/cgroup/jobs/<name> (/run/job), as a user
+    /sys/fs/cgroup/user/<you>/jobs/<name> (/run/user/<uid>/job) -- refused
+    with what to do when the tree is missing or this shell runs outside
+    it (JOB_SELF_CGROUP for tests).  --no-net: unshare --user
+    --map-current-user --net; --own-tmp: --map-root-user for the mount,
+    then a nested user namespace maps back to your uid (the command runs
+    as you).  --as root's.  The list: root's and every user's (<user>/
+    <name>); stop/pause/resume <user>/<name> root's or that user's.  The
+    record write: 2>/dev/null around the redirect.
+  * isolation: a set started in /user/<u>/jobs/<n> is "job <u>/<n>".
+  * README: job as yourself.
+  * Suite: one block; the 1.14.637 and 1.14.640 blocks follow (the hook
+    rule); app-users, isolation and listing blocks ran alone.
+
+## 1.14.640 -- job: a command in a cgroup of its own
+
+  * stacks/systemtools/job (new, /usr/bin, SOURCES 'file'): `job [<name>]
+    [--memory 2G] [--cpu 200%] [--weight N] [--no-net] [--own-tmp] [--as
+    <user>] -- <command>` runs it in /sys/fs/cgroup/jobs/<name> (the
+    command's name if left out; -2, -3 when taken; cpu memory pids enabled
+    below / and jobs/).  The job's subshell enters the group and execs
+    [unshare --net / --mount + tmpfs /tmp] [su -s /bin/bash <user> -c] the
+    command; job waits outside (INT trapped there, default in the job), so
+    the group is removed when it ends -- unless something it started still
+    runs (said).  /run/job/<name>: started=, command=.  `job`: the list;
+    stop (cgroup.kill) / pause / resume.  Root's (cgroupfs);
+    JOB_CGROUP/JOB_RUN for tests.
+  * NOT in /sys/fs/cgroup/builds, though swbr's builds cell would show it
+    there: packagemanager's "building now" and `lfs-helper builds
+    --pause` take every directory there for a package build.
+  * appctl's su hook moves only from / or /apps/* (was: not from
+    /builds/*): a `job --as u_<app>` stays in its job.
+  * isolation: a namespace set started in /jobs/<name> is "job <name>".
+  * README: a paragraph with examples.
+  * Suite: one block; the 1.14.637 block follows (the hook's rule); the
+    listing and isolation blocks ran alone.
+
+## 1.14.639 -- the tools listing names what a step installs
+
+  * stacks/systemtools/systemtools step_tools: a script shipped directly in
+    /etc/pkgusr/stacks/ (not .stack/.sh/.conf/.new/.bak/.prev) with its
+    "# <name> --" line is listed among the tools (described from the
+    shipped copy, [not installed] when /usr/bin lacks it); the step that
+    installs it is the stacks/*.sh naming "/<name>}" or "/<name>"" --
+    app-users for appctl and app-sandbox.  A changed copy names its step
+    under "changed since installed"; `<prefix>_tools appctl` shows the
+    usage, and the step when it is not installed yet.  appctl stays the
+    app-users step's, root's (root runs it on every su).
+  * Suite: one block; the 1.14.595 and 1.14.636 listing blocks ran alone.
+
+## 1.14.638 -- a README section on the tools' own man pages
+
+  * Makefile MANSECT: a line `<!-- man: <tool> ... -->` above a README
+    heading puts that section (to the next heading of its level) on those
+    tools' pages, between DESCRIPTION and SEE ALSO, as a .SH of its own;
+    MD2MAN skips the marker line, so lfs-pkgusr(7) does not show it.
+    `info <tool>` shows the man page, so it is there too.
+  * README: "Add a package or an account" marked for packagemanager and
+    usermanager; its app row says where Application users is.
+  * Suite: one block (make man); the 1.14.562/563/564 man blocks ran alone.
+
+## 1.14.637 -- each application account in a cgroup of its own (appctl); the stack list's updates
+
+  * stacks/appctl (new; the app-users step installs it to /usr/bin):
+    - the su session hook: /etc/pam.d/su gets `session optional pam_exec.so
+      quiet seteuid /usr/bin/appctl` (backup, before "# End"); with
+      PAM_TYPE=open_session and an account in /etc/pkgusr/app-cgroups (root's,
+      644) it moves $PPID (su) into /sys/fs/cgroup/apps/<account> -- never a
+      su inside /builds/*, never an account not listed; always exit 0.
+    - --apply (the step): cpu memory pids enabled below / and apps/, the
+      groups made, memory.max / cpu.max set ("max" without a limit), an
+      empty group of a gone account removed.
+    - typed: the list (programs, memory, CPU, limits, running/paused);
+      stop (cgroup.kill), pause / resume (cgroup.freeze); as the desktop
+      user through user-service ("apps" in user-service.conf).
+  * app lines: memory=<size> (memory.max) and cpu=<N>% (cpu.max), checked
+    in _app_entry_check and app-users.sh; _app_line's tail carries them
+    (fields 13, 14); per account the first line that names one counts.
+  * app-users.sh 2c: installs appctl, writes /etc/pkgusr/app-cgroups
+    ("prefix u_", one line per account; APP_USERS_ONLY keeps the others'),
+    the su session line, appctl --apply.  --check: appctl the one beside,
+    the list there, the session line in /etc/pam.d/su.
+  * THE SUITE NEVER REACHES THE MACHINE'S APP-USERS FILES: it exports
+    APP_USERS_SANDBOX_DST, APP_USERS_APPCTL_DST, APP_USERS_CGROUP_LIST,
+    APP_USERS_PAM_SU, APPCTL_CGROUP, APPCTL_LIST into $T/sys (blocks ran
+    app-users.sh whole with the real /usr/bin, /etc/pkgusr and, where they
+    set no APP_USERS_PAM_SU, the real /etc/pam.d/su).
+  * packagemanager _list_stacks: UPDATES by _own_book_nv + _pkg_state
+    ("update available" only), as --status -- it counted every difference
+    against the default book, newer ones too (linux-pam 1.7.4 vs 1.7.2,
+    media's svn builds).
+  * _pkg_file_list: pkg.lst, else lfs-helper's manifests/<name>.files (as
+    is_installed reads) -- _pkg_programs, --status --full's WHAT IT
+    INSTALLED and info's file count read only pkg.lst ("-" for mpv ...).
+  * _pkg_state: a package a git entry built (its script's is_git=1) is
+    "from git" with its git_ref -- not judged against the book's page.
+  * README (memory=, cpu=, appctl), apps.stack's app-line notes,
+    usermanager --help.
+  * _book_view uses _own_book_nv (the duplicate-code check); lfs-helper's
+    1.14.631 meson repair braces ${kre}/${val} (shellcheck SC1087 -- that
+    release ran its blocks only, so the cleanup block never saw it).
+  * Suite: one block; the 1.14.501 --check block follows (appctl, list,
+    session line); the app-users, info, stack update/status and
+    user-service blocks ran alone.
+
+## 1.14.636 -- one judgement for stack update and --status; the tools as they read; Ctrl+C
+
+  * packagemanager _own_book_nv (out of _book_view): a dependency's own
+    book.  --status judged every dependency against the walk's version --
+    the svn page, because the walk reads the entries' from-book -- while
+    the stack's rule (media.stack) is "Dependencies OUTSIDE this file stay
+    on the default book", and update judged them so: "behind: 84" beside
+    "1 update".  Now both: an entry against the walk, a dependency against
+    _own_book_nv, through _pkg_state (the LFS book for LFS-built ones).
+  * stack update: "not built yet" = _stack_pkg_counts' todo (what a run
+    builds), named; the 30 were recommended by packages there before the
+    stack.  --status --full: those are "skipped", with a footnote.  The
+    walk's "<entry>: read from <book>" notes are quiet (_QUIET_BOOK_NOTES).
+  * The stack listing: "add your own: /etc/pkgusr/stacks/<name>.stack".
+    README: "Add a package or an account" (a stack of your own: book, git,
+    tar, app lines, the options, the commands).
+  * late-deps: the unmatched names in one line; the why with --verbose.
+  * Ctrl+C: _interrupted/_excepthook in packagemanager, lfs, usermanager,
+    blfs, lfs-sysvbook (1.0.4): a KeyboardInterrupt not caught by main
+    (while loading, or a second one during the cleanup or the threads'
+    join at exit) is one line and exit 130 (os._exit).  The 0.2 s while
+    Python compiles packagemanager is before any of its code runs.
+  * systemtools: syswatch typed shows /run/syswatch (service_pid, show);
+    --foreground runs the watcher, refused beside the service (two would
+    both act on the battery).  microphone and webcam are /usr/bin's (they
+    ask user-service; /usr/sbin is root's PATH only); user-service.conf
+    follows; the old copies go (installed.lst).  Descriptions of lid,
+    microphone, webcam, wifi, zzz, syswatch; the tools command listed
+    last.
+  * isolation: the cgroup from /proc/<pid>/cgroup (ps leaves 0::/ out --
+    the root group showed 0); whole names (comm is cut at 15; by name too);
+    accounts once (root,+1); a set started in /builds/<acct> is "build
+    <acct>"; security modules from dmesg without securityfs; the usual
+    sysctl values beside weak ones, and in --help.
+  * Removed bubblewrap-1.2.0.zip from the source tree (a PyPI download of
+    Dec 16 that shipped since).
+  * Suite: blocks for the stack judgement, the tools, Ctrl+C; the 1.14.514,
+    1.14.595, 1.14.629 and late-deps blocks follow (all run alone).
+
+## 1.14.635 -- isolation: the cgroups and namespaces in use
+
+  * stacks/systemtools/isolation (new, /usr/bin, SOURCES 'file'):
+    `cgroups` (populated groups: processes, memory.current, cpu.stat
+    usage, limits that are not the defaults, FROZEN, programs);
+    `namespaces` (one ps -eo ...ns...,cgroup,comm; the reference is pid
+    1's, else the most common per kind; sets by the namespaces that differ,
+    the starter = oldest member whose parent is outside, "in #k" for the
+    set its parent is in; bwrap with --ro-bind / / and --tmpfs /dev/shm is
+    named app-sandbox; unreadable programs counted); `<pid|name>` (NSpid,
+    cgroup, own/shared kinds and who made them, seccomp, no_new_privs,
+    capabilities -- "all but ..." when most); `kernel` (cgroup v2/v1,
+    user namespaces, app-sandbox, seccomp, LSMs, yama, /proc hidepid,
+    kptr/dmesg_restrict, BPF, protected_*).  ISOLATION_CGROUP and
+    ISOLATION_PS for tests.
+  * README: a paragraph under Application users.
+  * Suite: one block (fake cgroup tree, fake ps; run alone with the
+    systemtools listing block).
+
+## 1.14.634 -- info's built row; the sandbox brings in the player's directory
+
+  * packagemanager print_package_info: the built row applied .lstrip to
+    the format's tuple (a crash on every installed package with a build
+    time).  The 1.14.497 info test now gives libreoffice and bash a
+    pkg.lst (and libreoffice a .stack-entry), so built/programs are run.
+  * app-sandbox player_dir: mpv-extended's push socket is
+    /tmp/mpv-extended-<user>/queue.sock, the directory 0711 in its user's
+    own group -- not one of the account's groups, so shared_tmp left it
+    out and every push from browser-mini said "<user> has no player
+    running".  Bound read-only when it is a real directory owned by
+    $MPVX_USER (checked outside: inside, other users are "nobody").  The
+    header no longer says the player is in the runtime dir.
+  * app-users.sh --check: the installed app-sandbox must equal the one
+    beside the script -- a new one was never installed (check passed,
+    step skipped).
+  * NOT fixed here: mpv-extended's client checks the socket's owner by
+    SO_PEERCRED; in bwrap's user namespace (bwrap is not setuid; upstream
+    dropped setuid in 0.13.0 after CVE-2026-41163) the player's uid shows
+    as the overflow uid 65534, so it refuses ("... is not owned by
+    n76310, refusing").  Proposed for mpv-extended: accept the overflow
+    uid only when the socket's directory is a mount root
+    (STATX_ATTR_MOUNT_ROOT) -- bound by whoever built the namespace.
+  * Suite: one new block; the 1.14.501 --check and 1.14.497 info blocks
+    follow (all run alone).
+
+## 1.14.633 -- info: what a package is, built when and by what, its dependencies' state
+
+  * packagemanager _about_for: the page's own "The <X> package/library/
+    module contains|provides|is ..." sentence; else _lfs_description (the
+    LFS book the system was built from: "The Shadow package contains
+    programs for handling passwords in a secure way."); else the first
+    paragraph.  import html.
+  * print_package_info: account as one statement ("p_shadow (uid 10049):
+    129 files in /usr/src/pkgusr/p_shadow"); `built` (date, and the stack
+    entry from .stack-entry, or "the LFS build"); `programs` (pkg.lst's
+    bin/sbin); required/recommended/optional each "(installed)" or
+    "(not installed)".
+  * Suite: the 1.14.497 expectations follow; a 1.14.633 block (both run
+    alone).
+
+## 1.14.632 -- the optional-features note only when a run made something late
+
+  * packagemanager _late_since(t0): the packages first installed since
+    the run began (_first_installed >= t0) -- none: nothing read, nothing
+    said; else the packages built before them that list one as
+    recommended/optional (docs and build tools not counted).  The stack
+    run names them (10 at most) and `late-deps --rebuild --run`; the
+    fixed two-line note is gone.
+  * Suite: a 1.14.632 block (run alone).
+
+## 1.14.631 -- pulsemixer; a meson option the build names is set where it is
+
+  * sway.stack: git pulsemixer (GeorgeFilipkin/pulsemixer, ref=latest,
+    the script installed as /usr/bin/pulsemixer) instead of book
+    pavucontrol (gtkmm-4's C++ chain).  README.
+  * lfs-helper _meson_opt_from_log: a key the script sets already
+    (-D key=..., -Dkey=..., quoted) gets the build's value there; only a
+    key it does not set is inserted after `meson setup` (machine.conf's
+    rule).  Not again when the value is there already.
+  * Suite: the 1.14.625 check follows; a 1.14.631 block (related blocks
+    run, not the whole suite: "dont run the full suite if not required").
+
+## 1.14.630 -- wifi: numbered network files, the name inside
+
+  * wifi: networks are WIFI_DIR/wifi_NNNN; the name is the ssid= line
+    ("quoted", hex for a " or \ or a control character).  is_net_file (one
+    network block, not wpa_supplicant*), ssid_of, ssid_line, net_files,
+    net_next, net_find (name, number, wifi_NNNN -- never a path),
+    wifi_renumber (files named after their network get a number, chmod
+    600; a copy of a numbered file goes; a differing one is kept and said).
+    list/connect/new/remove ask for root and renumber; remove needs no
+    card.  new: the name asked when not given (any name), the key from
+    wpa_passphrase's psk= only.  list: number, name, kind.  net_file gone
+    (`wifi remove ../../etc/passwd` had been a path, as root).
+  * user-service.conf: wifi takes list too.  README: wifi.
+  * Suite: the wifi fixtures numbered; the wpa_passphrase stub gives 64
+    hex; a 1.14.630 block.  (A fixture edit duplicated half the suite
+    file -- it searched for the runner's own "#@@ SUMMARY @@"; repaired,
+    checked against the 1.14.629 copy.)  973 PASS.
+
+## 1.14.629 -- user-service: root for the desktop user's tools; audio
+
+  * stacks/systemtools/user-service.c: setuid root (4750 root:<user>).
+    `user-service` lists; `user-service <action> <args>` runs the listed
+    script as root.  The caller must be /etc/pkgusr/desktop-user (or root);
+    the lists (/etc/pkgusr/user-service.conf, .local) and every directory
+    above them root's alone, else not read; the action listed, its first
+    argument allowed; arguments of [A-Za-z0-9 ._%:+=@,-] and UTF-8 (no /,
+    no shell characters, not "." or ".." -- wifi names a file after the
+    network, cursor writes a sourced file), at most 32 of 512; the script
+    a regular file only its owner can change, owned by root or an `owner`
+    of the list, never the caller, in root-only (or sticky) directories;
+    setgroups/setgid/setuid 0, clearenv (PATH, HOME, USER_SERVICE_CALLER,
+    TERM/LANG/LC_ALL/COLORTERM/NO_COLOR if strict), umask 022, cwd /,
+    fds >2 closed, syslog authpriv (caller, action, first argument), execv.
+  * install_systemtools: kind `cc` (a C file beside it); the entry.
+    systemtools.sh: SUID_FILES (seatd-<user>, user-service) moved aside,
+    put back, 4750 root:<user>; writes /etc/pkgusr/user-service.conf from
+    the shipped list plus `owner p_<user>`; desktop-user root:root 644.
+    base.stack expects both setuid and the list.
+  * microphone (enable/disable/reroute), webcam (enable/disable/start/
+    stop), wifi (need_root): as_root execs user-service.  cursor: the root
+    part through user-service, no password; --system validates theme and
+    size and hands the setting to USER_SERVICE_CALLER.
+  * audio-service is `audio` (`audio [start]`, stop, status); sway-session
+    removes its old audio-start/audio-service and moves `exec` lines.
+  * systemtools listing reads cc entries.  README: user-service, audio.
+  * Suite: the 1.14.102/620/627 checks follow; a C source says what it is
+    in " * name.c -- "; a 1.14.629 block builds user-service with its own
+    paths and tries it setuid as nobody.  972 PASS.
+
+## 1.14.628 -- microphone test draws its level bar with a sound server
+
+  * microphone test: PIPEWIRE_NODE=<source> arecord -D pipewire ... -vv
+    (the "###" bar), aplay -D pipewire; the file in the runtime dir (a
+    root-owned /tmp/test-mic.wav was not the user's to overwrite), removed.
+  * Suite: a 1.14.628 block.  971 PASS.
 
 ## 1.14.627 -- audio-service; a linked mic card without UCM
 

@@ -1,0 +1,233 @@
+#!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.641)
+# job -- run a command in a cgroup of its own (and namespaces, if asked): see it, limit it, stop or pause it.
+#
+#   job [<name>] [options] -- <command> ...   run it in a cgroup of its own
+#                                             (<name>: the command's, if left out)
+#       --memory 2G    the most it may use; past it the kernel ends one of ITS programs
+#       --cpu 200%     at most two cores' worth (50%: half of one)
+#       --weight 20    its share when the machine is busy (100 is everyone's; builds run at 20)
+#       --no-net       no network: a network namespace of its own (loopback only)
+#       --own-tmp      a /tmp of its own, gone when it ends (a mount namespace)
+#       --as <user>    run it as that account (su), in the group all the same -- root's
+#   job                       what runs: every job, its programs, memory, CPU, since, command
+#   job stop <name>           end every program of it at once
+#   job pause <name>          freeze it: nothing of it runs until resume
+#   job resume <name>         let it run again
+#
+# Root's jobs are /sys/fs/cgroup/jobs/<name>; yours, run as yourself,
+# /sys/fs/cgroup/user/<you>/jobs/<name> -- the tree the app-users step hands
+# you, where no root is needed (1.14.641).  Root names yours <you>/<name>.
+#
+# "can we somehow add a command so i can easily do a command within a
+# cgroup or a namespace? actually i want to do a rsyonc command ..."
+# (1.14.640); "no chance for a user to create its own cgroups?" (1.14.641).
+# The job stays in your terminal -- Ctrl+C reaches it -- and its group goes
+# when it ends; a program it left running keeps the group, and job says so.
+set -u
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+
+CG="${JOB_CGROUP:-/sys/fs/cgroup}"
+ME="$(id -un)"
+if [ "$(id -u)" = 0 ]; then ROOT=1; else ROOT=""; fi
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'job: %s\n' "$*" >&2; exit 2; }
+first() { head -n1 "$1" 2>/dev/null; }
+valid() { case "$1" in ""|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac; [ ${#1} -le 64 ]; }
+
+# where a job of this caller goes, and where what it was started with is kept
+jobs_dir() { if [ -n "$ROOT" ]; then printf '%s\n' "$CG/jobs"; else printf '%s\n' "$CG/user/$ME/jobs"; fi; }
+records()  {   # <user, or empty for root>
+    if [ -z "${1:-}" ]; then printf '%s\n' "${JOB_RUN:-/run/job}"
+    elif [ -z "$ROOT" ] && [ "$1" = "$ME" ] && [ -n "${JOB_RUN:-}" ]; then printf '%s\n' "$JOB_RUN"
+    else printf '%s\n' "/run/user/$(id -u "$1" 2>/dev/null)/job"; fi
+}
+self_cgroup() { printf '%s\n' "${JOB_SELF_CGROUP:-$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)}"; }
+
+human() { awk -v b="$1" 'BEGIN { split("B KiB MiB GiB TiB", u, " "); i = 1
+    while (b >= 1024 && i < 5) { b /= 1024; i++ }; printf (i == 1 ? "%d %s" : "%.1f %s"), b, u[i] }'; }
+cputime() { local s=$(( $1 / 1000000 ))
+    if [ "$s" -ge 3600 ]; then printf '%dh%02dm' $((s / 3600)) $((s % 3600 / 60))
+    elif [ "$s" -ge 60 ]; then printf '%dm%02ds' $((s / 60)) $((s % 60)); else printf '%ds' "$s"; fi; }
+
+# cpu memory pids for the groups below <dir>, as far as <dir> has them
+enable_controllers() {   # <dir>
+    local c have on
+    have=" $(first "$1/cgroup.controllers") "; on=" $(first "$1/cgroup.subtree_control") "
+    for c in cpu memory pids; do
+        case "$have" in *" $c "*) ;; *) continue ;; esac
+        case "$on" in *" $c "*) continue ;; esac
+        echo "+$c" > "$1/cgroup.subtree_control" 2>/dev/null || true
+    done
+}
+
+# a job named on the command line: <name> (the caller's) or <user>/<name>
+job_dir() {   # <name> -> its directory
+    local u="${1%%/*}" n="${1#*/}"
+    if [ "$1" = "$n" ]; then
+        valid "$1" || die "'$1' is not a job name"
+        printf '%s/%s\n' "$(jobs_dir)" "$1"
+    else
+        valid "$n" && valid "$u" || die "'$1' is not a job name"
+        [ -n "$ROOT" ] || [ "$u" = "$ME" ] || die "$1 is $u's job -- root's or $u's to touch"
+        printf '%s\n' "$CG/user/$u/jobs/$n"
+    fi
+}
+
+# ---- what runs ----------------------------------------------------------------
+show() {
+    local d n u p mem cpu st since cmd rec any=0
+    [ -r "$CG/cgroup.controllers" ] || die "no cgroup v2 at $CG"
+    for d in "$CG"/jobs/*/ "$CG"/user/*/jobs/*/; do
+        [ -d "$d" ] || continue
+        d="${d%/}"; n="${d##*/}"
+        case "$d" in
+            "$CG"/user/*) u="${d#"$CG"/user/}"; u="${u%%/*}"; rec="$(records "$u")"; n="$u/$n" ;;
+            *)            rec="$(records "")" ;;
+        esac
+        [ "$any" = 1 ] || printf '  %-20s %5s  %-10s %-8s %-6s %-7s %s\n' JOB PROCS MEMORY CPU SINCE STATE COMMAND
+        any=1
+        p="$(grep -c . "$d/cgroup.procs" 2>/dev/null)"; p="${p:-0}"
+        mem="$(first "$d/memory.current")"; mem="${mem:+$(human "$mem")}"
+        cpu="$(awk '$1 == "usage_usec" { print $2 }' "$d/cpu.stat" 2>/dev/null)"; cpu="${cpu:+$(cputime "$cpu")}"
+        if grep -qx 'frozen 1' "$d/cgroup.events" 2>/dev/null; then st=paused
+        elif [ "$p" -gt 0 ]; then st=running; else st=ended; fi
+        since="$(sed -n 's/^started=//p' "$rec/${d##*/}" 2>/dev/null)"; since="${since:+$(date -d "@$since" +%H:%M 2>/dev/null)}"
+        cmd="$(sed -n 's/^command=//p' "$rec/${d##*/}" 2>/dev/null)"
+        printf '  %-20s %5s  %-10s %-8s %-6s %-7s %s\n' "$n" "$p" "${mem:--}" "${cpu:--}" "${since:--}" "$st" "${cmd:--}"
+    done
+    [ "$any" = 1 ] || say "no job runs  (job <name> -- <command>: start one)"
+}
+
+# ---- stop / pause / resume -------------------------------------------------------
+act() {   # <stop|pause|resume> <name>
+    local d
+    [ -n "${2:-}" ] || die "$1 which job?  (job: the list)"
+    d="$(job_dir "$2")" || exit 2
+    [ -d "$d" ] || die "no job '$2'  (job: the list)"
+    case "$1" in
+        stop)
+            if [ -e "$d/cgroup.kill" ]; then echo 1 > "$d/cgroup.kill" || die "could not end $2"
+            else xargs -r kill -TERM < "$d/cgroup.procs" 2>/dev/null; fi
+            echo 0 > "$d/cgroup.freeze" 2>/dev/null
+            say "job: ended every program of $2" ;;
+        pause)  echo 1 > "$d/cgroup.freeze" || die "could not pause $2"; say "job: $2 paused -- job resume $2" ;;
+        resume) echo 0 > "$d/cgroup.freeze" || die "could not resume $2"; say "job: $2 runs again" ;;
+    esac
+}
+
+# ---- run one ----------------------------------------------------------------------
+run() {
+    local name="" mem="" cpu="" weight="" nonet="" owntmp="" as="" base d i rc rec now
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --)         shift; break ;;
+            --memory)   mem="${2:-}"; shift 2 || die "--memory needs a size" ;;
+            --memory=*) mem="${1#*=}"; shift ;;
+            --cpu)      cpu="${2:-}"; shift 2 || die "--cpu needs a share" ;;
+            --cpu=*)    cpu="${1#*=}"; shift ;;
+            --weight)   weight="${2:-}"; shift 2 || die "--weight needs a number" ;;
+            --weight=*) weight="${1#*=}"; shift ;;
+            --no-net)   nonet=1; shift ;;
+            --own-tmp)  owntmp=1; shift ;;
+            --as)       as="${2:-}"; shift 2 || die "--as needs an account" ;;
+            --as=*)     as="${1#*=}"; shift ;;
+            -*)         die "unknown option $1  (job --help)" ;;
+            *)          [ -z "$name" ] || die "one name, then -- and the command  (job --help)"; name="$1"; shift ;;
+        esac
+    done
+    [ $# -gt 0 ] || die "no command: job [<name>] [options] -- <command> ..."
+    [ -n "$name" ] || name="${1##*/}"
+    valid "$name" || die "'$name' is not a job name (letters, digits, . _ -)"
+    [ -z "$mem" ] || [[ "$mem" =~ ^[1-9][0-9]*[KMGT]?$ ]] || die "--memory $mem is not a size (2G, 512M)"
+    [ -z "$cpu" ] || [[ "$cpu" =~ ^[1-9][0-9]*%$ ]] || die "--cpu $cpu is not a share of a core (50%, 200%)"
+    [ -z "$weight" ] || { [[ "$weight" =~ ^[0-9]+$ ]] && [ "$weight" -ge 1 ] && [ "$weight" -le 10000 ]; } \
+        || die "--weight $weight is 1 to 10000 (100 is everyone's)"
+    if [ -n "$as" ]; then
+        [ -n "$ROOT" ] || die "--as is root's (su asks for a password otherwise)"
+        id "$as" >/dev/null 2>&1 || die "--as: no account '$as'"
+    fi
+    command -v "$1" >/dev/null 2>&1 || die "no command '$1'"
+    [ -r "$CG/cgroup.controllers" ] || die "no cgroup v2 at $CG"
+
+    base="$(jobs_dir)"
+    if [ -n "$ROOT" ]; then
+        mkdir -p "$base" || die "could not make $base"
+        enable_controllers "$CG"
+    else
+        # yours: the tree the app-users step handed you, with you in it
+        [ -d "$base" ] && [ -w "$base" ] \
+            || die "no cgroup tree of yours ($CG/user/$ME) -- as root: packagemanager stack base --only app-users --run"
+        now="$(self_cgroup)"
+        case "$now" in
+            /user/"$ME"/*) ;;
+            *) die "this shell runs outside your tree (in ${now:-?}) -- log in again, or as root: packagemanager stack base --only app-users --run" ;;
+        esac
+    fi
+    enable_controllers "$base"
+
+    # its group: a name in use gets -2, -3 ...
+    d="$base/$name"; i=1
+    while ! mkdir "$d" 2>/dev/null; do
+        i=$((i + 1)); [ "$i" -le 99 ] || die "no free name for $name (or $base is not yours to write)"
+        d="$base/$name-$i"
+    done
+    name="${d##*/}"
+    [ -z "$mem" ]    || echo "$mem" > "$d/memory.max" 2>/dev/null || say "job: no memory limit here (no memory controller)"
+    [ -z "$cpu" ]    || echo "$(( ${cpu%\%} * 1000 )) 100000" > "$d/cpu.max" 2>/dev/null || say "job: no cpu limit here (no cpu controller)"
+    [ -z "$weight" ] || echo "$weight" > "$d/cpu.weight" 2>/dev/null || true
+    if [ -n "$ROOT" ]; then rec="$(records "")"; else rec="$(records "$ME")"; fi
+    mkdir -p "$rec" 2>/dev/null && chmod "$([ -n "$ROOT" ] && echo 755 || echo 700)" "$rec" 2>/dev/null
+    { printf 'started=%s\ncommand=%s\n' "$(date +%s)" "$*" > "$rec/$name"; } 2>/dev/null
+
+    # namespaces, the account, the command.  As yourself they are made in a
+    # user namespace of your own; mounting the new /tmp takes being root in
+    # it, so that one maps you to root just for the mount, and a namespace
+    # inside maps you back to your own uid before the command runs
+    local -a pre=()
+    if [ -n "$nonet$owntmp" ]; then
+        command -v unshare >/dev/null 2>&1 || die "--no-net / --own-tmp need unshare (util-linux)"
+        pre=(unshare)
+        if [ -z "$ROOT" ]; then
+            if [ -n "$owntmp" ]; then pre+=(--user --map-root-user); else pre+=(--user --map-current-user); fi
+        fi
+        [ -z "$nonet" ] || pre+=(--net)
+        if [ -n "$owntmp" ] && [ -n "$ROOT" ]; then
+            pre+=(--mount --propagation private -- /bin/sh -c 'mount -t tmpfs -o mode=1777,nosuid,nodev job-tmp /tmp && exec "$@"' job)
+        elif [ -n "$owntmp" ]; then
+            pre+=(--mount --propagation private -- /bin/sh -c 'mount -t tmpfs -o mode=1777,nosuid,nodev job-tmp /tmp || exit 125
+                u="$1"; g="$2"; shift 2
+                exec unshare --user --map-user="$u" --map-group="$g" -- "$@"' job "$(id -u)" "$(id -g)")
+        else
+            pre+=(--)
+        fi
+    fi
+    [ -z "$as" ] || pre+=(su -s /bin/bash "$as" -c 'exec "$0" "$@"')
+
+    local shown="$d"; shown="/sys/fs/cgroup${shown#"$CG"}"
+    say "job: $name -- $shown${mem:+, memory $mem}${cpu:+, cpu $cpu}${weight:+, weight $weight}${nonet:+, no network}${owntmp:+, own /tmp}${as:+, as $as}"
+    # the job's own process enters the group; this one waits outside, so
+    # the group can go when it ends.  A trapped INT is the default again
+    # in the job, so Ctrl+C reaches the command, not this.
+    trap ':' INT
+    ( echo "$BASHPID" > "$d/cgroup.procs" || exit 125; exec "${pre[@]}" "$@" )
+    rc=$?
+    trap - INT
+    # what it left running keeps the group (and the record)
+    if [ -s "$d/cgroup.procs" ]; then
+        say "job: $name ended ($rc), but $(grep -c . "$d/cgroup.procs") program(s) it started still run in it -- job stop $name"
+    else
+        rmdir "$d" 2>/dev/null
+        rm -f "$rec/$name"
+        [ "$rc" = 0 ] || say "job: $name ended with $rc"
+    fi
+    return "$rc"
+}
+
+case "${1:-}" in
+    "")                show ;;
+    -h|--help)         sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//' ;;
+    stop|pause|resume) act "$1" "${2:-}" ;;
+    *)                 run "$@" ;;
+esac

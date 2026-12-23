@@ -2,7 +2,7 @@
 #
 # usermanager -- the application accounts of the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.627)
+# AI-modified: Claude Opus 5.5 (1.14.641)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -39,6 +39,27 @@ import stat
 import subprocess
 import sys
 import time
+
+# CTRL+C IS ONE LINE (1.14.636): "if i press ctrl+c while the packagemanager
+# script is running i get an ugly python error".  Interrupted while the
+# script still loads (before main's own handler), or a second time while it
+# cleans up or Python waits for its threads to end (stack update asks the
+# remotes in parallel): no traceback -- one line, exit 130.
+def _interrupted(*_a):
+    try:
+        sys.stderr.write("\n%s: interrupted\n" % os.path.basename(sys.argv[0]))
+        sys.stderr.flush()
+    finally:
+        os._exit(130)
+
+
+def _excepthook(t, v, tb, _hook=sys.excepthook):
+    if issubclass(t, KeyboardInterrupt):
+        _interrupted()
+    _hook(t, v, tb)
+
+
+sys.excepthook = _excepthook
 
 try:
     import readline  # enables arrow-key line editing in input() prompts
@@ -157,7 +178,7 @@ CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.627"
+TOOL_VERSION = "1.14.641"
 
 def _build_id():
     """A short fingerprint of this file's own contents.
@@ -2554,6 +2575,8 @@ def _app_entries_all():
 UM_HELP_EPILOG = """\
 Where they come from: the `app` lines of the stacks (apps.stack), set up by
 the app-users step -- packagemanager stack base --only app-users --run.
+What their programs use (each account has a cgroup), and stop, pause or
+resume one:  appctl
 """
 
 
@@ -2698,7 +2721,7 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        sys.exit(130)
+        _interrupted()
     except BrokenPipeError:
         try:
             devnull = os.open(os.devnull, os.O_WRONLY)

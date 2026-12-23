@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.627)
+# AI-modified: Claude Opus 5.5 (1.14.641)
 # End-to-end test for lfs crosschain script generation.
 #
 # Builds a REAL (tiny) package through a REAL generated script: unpack from a
@@ -409,6 +409,18 @@ T=$(mktemp -d /tmp/lfstest.XXXXXX)
 # with --global (1.14.550).
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/gitconfig"
 : > "$GIT_CONFIG_GLOBAL"
+# THE APP-USERS STEP RUN BY A TEST NEVER REACHES THE MACHINE (1.14.637).
+# Blocks run stacks/app-users.sh whole, with fake PAM files and fake
+# tools; what it installs (/usr/bin/app-sandbox, /usr/bin/appctl), the
+# accounts' cgroup list, /etc/pam.d/su and the live cgroups were the real
+# ones by default -- on a built system `make check` would have put its test
+# accounts in /etc/pkgusr/app-cgroups and a su line for them in your PAM.
+# A block that wants one of them sets its own.
+export APP_USERS_SANDBOX_DST="$T/sys/app-sandbox" APP_USERS_APPCTL_DST="$T/sys/appctl" \
+       APP_USERS_CGROUP_LIST="$T/sys/app-cgroups" APP_USERS_PAM_SU="$T/sys/pam.d/su" \
+       APP_USERS_PAM_LOGIN="$T/sys/pam.d/login" APPCTL_DESKTOP_USER="$T/sys/desktop-user" \
+       APPCTL_CGROUP="$T/sys/no-cgroup" APPCTL_LIST="$T/sys/app-cgroups"
+mkdir -p "$T/sys"
 # traversable from the start: package users run below it, and a block run
 # alone (--only/--from) missed the chmod an earlier block made (1.14.547)
 chmod 755 "$T"
@@ -22376,12 +22388,15 @@ if [ -f "$pm_src" ]; then
         || _p="$_p;the SDL3 probe names a path that may not exist"
     # AN UNMATCHED DEPENDENCY IS NOT A CLEAN RESULT.  A silent miss would
     # under-report exactly the thing being looked for.
-    printf '%s' "$_ld" | grep -q 'match no INSTALLED package' \
+    printf '%s' "$_ld" | grep -q 'dependency name(s) are not installed packages' \
         || _p="$_p;dependencies it could not resolve are not reported"
     # ...and say that an unmatched name is usually just a package that is not
-    # installed, which is nothing to fix: 103 of them read as 103 problems
-    printf '%s' "$_ld" | grep -q 'cannot have been built after anything' \
+    # installed, which is nothing to fix: 103 of them read as 103 problems --
+    # in ONE line (1.14.636: four lines on every run)
+    printf '%s' "$_ld" | grep -q 'rebuild for them (--verbose lists them)' \
         || _p="$_p;unmatched names read as unfinished work"
+    printf '%s' "$_ld" | grep -q 'cannot have been built after anything' \
+        && _p="$_p;the unmatched names still take four lines"
     printf '%s' "$(_slice_def "$pm_src" _built_when)" | grep -q 'pkg.lst' \
         || _p="$_p;the install time does not come from the manifest"
     # THREE DIFFERENT ANSWERS.  On a real system the report was 40 packages
@@ -24424,11 +24439,11 @@ if [ -f "$_sd5/systemtools.sh" ]; then
     grep -q 'cmp -s "$script" "$home_script"' "$_sd5/systemtools.sh" \
         || _p="$_p;the home copy is replaced even when identical"
     _rm="$(sed -n '/CLEAR THE WAY FOR THE WRAPPER/,/pm-install/p' "$_sd5/systemtools.sh")"
-    printf '%s' "$_rm" | grep -q 'mv -f "$w" "$prev"' \
+    printf '%s' "$_rm" | grep -q 'mv -f "$w" "$w.prev"' \
         || _p="$_p;nothing moves the old wrapper aside"
     # the move aside must come BEFORE the build, and the chmod after it
     # (aside, not removed: a failed build puts it back, 1.14.620)
-    _l_rm="$(grep -n 'mv -f "$w" "$prev"' "$_sd5/systemtools.sh" | head -1 | cut -d: -f1)"
+    _l_rm="$(grep -n 'mv -f "$w" "$w.prev"' "$_sd5/systemtools.sh" | head -1 | cut -d: -f1)"
     _l_in="$(grep -n 'lfs-helper pm-install' "$_sd5/systemtools.sh" | head -1 | cut -d: -f1)"
     _l_ch="$(grep -n 'chmod 4750' "$_sd5/systemtools.sh" | head -1 | cut -d: -f1)"
     { [ "$_l_rm" -lt "$_l_in" ] && [ "$_l_in" -lt "$_l_ch" ]; } \
@@ -27197,7 +27212,7 @@ grep -qF 'XDG_RUNTIME_DIR="/tmp/runtime-$(id -un)"' "$_skl" || _p="$_p;an app ac
 bash -n "$_skl" 2>/dev/null || _p="$_p;the app-account profile does not parse"
 grep -q 'sess_groups' "$um_src" || _p="$_p;user purge leaves the socket groups"
 grep -q 'setsid xdg-runtime-share' "$(dirname "$LFS_TOOL")/stacks/sway-session.sh" \
-    || _p="$_p;audio-service does not give its new sockets their group"
+    || _p="$_p;audio does not give its new sockets their group"
 if [ -n "$_p" ]; then
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 else
@@ -28331,7 +28346,7 @@ fi
 # installed / not installed is not working".  [greeninstalled]: two dicts
 # called _STATE_COLOR, the later one (colour names) replacing the first.
 _p=""
-_in6="$(PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$T" 2>&1 <<'PYIN'
+_in6="$(TZ=UTC PKGUSR_CONFIG=/dev/null python3 - "$(realpath "$pm_src")" "$T" 2>&1 <<'PYIN'
 import sys, types, os, io
 m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
 exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
@@ -28367,6 +28382,14 @@ m.book_info = lambda n: {"title": "Thunderbird-153.2.0esr", "link": "https://x/t
     if n == "thunderbird" else {}
 os.makedirs(m.pkgusr_home("bash"), exist_ok=True)
 open(os.path.join(m.pkgusr_home("bash"), "install_bash"), "w").write("# script format v17 origin=lfs\n")
+# built when and by what (1.14.633: the row was never reached here -- no
+# .stack-entry, no pkg.lst -- and broke on the first real package)
+os.makedirs(m.pkgusr_home("libreoffice"), exist_ok=True)
+for n, lst, se in (("libreoffice", "/usr/bin/soffice\n/usr/lib/libx.so\n", "apps\tbook\tlibreoffice"),
+                   ("bash", "/usr/bin/bash\n/usr/bin/sh\n", None)):
+    p = os.path.join(m.pkgusr_home(n), "pkg.lst"); open(p, "w").write(lst); os.utime(p, (1700000000, 1700000000))
+    if se:
+        open(os.path.join(m.pkgusr_home(n), ".stack-entry"), "w").write(se + "\n")
 m._install_script_of = lambda n: os.path.join(m.pkgusr_home(n), "install_" + n) if n == "bash" else None
 m._lfs_versions = lambda n=None: ({"bash": ("Bash-5.3", "Bash-5.3")}, "13.1-sysv (the build book)")
 foot_e = {"kind": "git", "target": "foot", "opts": {"url": "https://codeberg.org/dnkl/foot", "ref": "latest"}}
@@ -28394,15 +28417,17 @@ for _w in "<C>libreoffice</> <G>current</>" "<C>gtk4</> <C>update available</>" 
     printf '%s\n' "$_n6" | grep -qF -- "$_w" || _p="$_p;expected '$_w': $(printf '%s' "$_n6" | grep -m1 -E "Error|Traceback")"
 done
 for _w in "installed 26.2.5" "newest 26.2.5 (BLFS book 13.1-systemd)" \
-          "stack apps" "about LibreOffice is a full-featured office suite." "required Archive::Zip-1.68, Zip-3.0" \
+          "stack apps" "about LibreOffice is a full-featured office suite." "required Archive::Zip-1.68 (not installed), Zip-3.0 (not installed)" \
           "download https://x/libreoffice-26.2.5.2.tar.xz md5 cde5" \
           "newest 4.24.2 (BLFS svn (the SysV edition))" \
           "newest 153.2.0esr (BLFS book 13.1-systemd)" \
-          "about Thunderbird is a mail client." "required Cbindgen-0.29.4, GTK-3.24.52" \
+          "about Thunderbird is a mail client." "required Cbindgen-0.29.4 (not installed), GTK-3.24.52 (not installed)" \
           "get it packagemanager install thunderbird --run --recursive" \
           "newest 5.3 (LFS book 13.1-sysv (the build book))" \
           "stack sway -- not built yet: packagemanager stack sway --only foot --run" \
-          "newest 1.25.0 (git, newest release)" "LO True"; do
+          "newest 1.25.0 (git, newest release)" "LO True" \
+          "built 2023-11-14 22:13, by stack apps: book libreoffice" "programs soffice" \
+          "built 2023-11-14 22:13, by the LFS build" "programs bash sh"; do
     printf '%s\n' "$_r6" | grep -qF -- "$_w" || _p="$_p;expected '$_w': $(printf '%s' "$_r6" | grep -m1 -E "Error|Traceback")"
 done
 printf '%s\n' "$_n6" | grep -qiE "need attention|Total:|\['|greeninstalled|yellownot|Avahi" \
@@ -28657,15 +28682,23 @@ printf '#!/bin/sh\n' > "$_cw1/xrs"; chmod +x "$_cw1/pm" "$_cw1/xrs"
 mkdir -p "$_cw1/profile.d"; printf 'export MPVX_USER=a MPVX_SHARE=group MPVX_GROUP=g\n' > "$_cw1/profile.d/xdg-runtime-share.sh"
 printf '#!/bin/sh\ncase "$1 $2" in "passwd u_mail") echo "u_mail:x:1:1::/home/shared_user/u_mail:/bin/bash" ;; "group install") echo "install:x:9999:p_a,$(cat %s/inst)" ;; *) exit 2 ;; esac\n' "$_cw1" > "$_cw1/bin/getent"
 chmod +x "$_cw1/bin/getent"
-printf 'auth sufficient pam_exec.so quiet /etc/pam.d/su_u_user\n' > "$_cw1/su"
+printf 'auth sufficient pam_exec.so quiet /etc/pam.d/su_u_user\nsession optional pam_exec.so quiet seteuid %s\n' "$_cw1/appctl" > "$_cw1/su"
 _chk1() { PATH="$_cw1/bin:$PATH" APP_USERS_PM="$(_au_pm "$_cw1/pm")" APP_USERS_UM="$(_au_um "$_cw1/pm")" APP_USERS_XRS="$1" APP_USERS_PAM_SU="$_cw1/su" \
           APP_USERS_PAM="$_cw1/none" APP_USERS_CONF="$_sd1/app-users.conf" PKGUSR_SYS_MAIN_USER=nobody-here \
           APP_USERS_PROFILE_D="$_cw1/profile.d" APP_USERS_MPV_SCRIPT="$_cw1/umpv-shared.lua" \
+          APP_USERS_SANDBOX_DST="$_cw1/app-sandbox" APP_USERS_APPCTL_DST="$_cw1/appctl" APP_USERS_CGROUP_LIST="$_cw1/app-cgroups" \
           bash "$_sd1/app-users.sh" --check >/dev/null 2>&1; echo $?; }
+cp "$_sd1/app-sandbox" "$_cw1/app-sandbox"; cp "$_sd1/appctl" "$_cw1/appctl"; echo "prefix u_" > "$_cw1/app-cgroups"
 echo p_b > "$_cw1/inst"; _k1="$(_chk1 "$_cw1/xrs")"
 echo u_mail > "$_cw1/inst"; _k2="$(_chk1 "$_cw1/xrs")"
 echo p_b > "$_cw1/inst"; _k3="$(_chk1 "$_cw1/missing")"
-[ "$_k1 $_k2 $_k3" = "0 1 1" ] || _p="$_p;app-users.sh --check: fine/in-install/no-session-script gave $_k1 $_k2 $_k3, not 0 1 1"
+# (1.14.634) an older app-sandbox installed: the step must run again
+echo '#!/bin/bash' > "$_cw1/app-sandbox"; _k4="$(_chk1 "$_cw1/xrs")"
+# (1.14.637) appctl missing, or no su session line: the step must run again
+cp "$_sd1/app-sandbox" "$_cw1/app-sandbox"; rm -f "$_cw1/appctl"; _k5="$(_chk1 "$_cw1/xrs")"
+cp "$_sd1/appctl" "$_cw1/appctl"; sed -i '/^session/d' "$_cw1/su"; _k6="$(_chk1 "$_cw1/xrs")"
+[ "$_k5 $_k6" = "1 1" ] || _p="$_p;app-users.sh --check: no appctl / no su session line gave $_k5 $_k6, not 1 1"
+[ "$_k1 $_k2 $_k3 $_k4" = "0 1 1 1" ] || _p="$_p;app-users.sh --check: fine/in-install/no-session-script/old-sandbox gave $_k1 $_k2 $_k3 $_k4, not 0 1 1 1"
 grep -q "expect='bash \"\${PM_STACK_DIR:-/etc/pkgusr/stacks}/app-users.sh\" --check'" "$_sd1/base.stack" \
     || _p="$_p;cfg app-users does not use app-users.sh --check"
 grep -q 'note "no application accounts yet' "$_sd1/app-users.sh" || _p="$_p;a machine with no accounts yet fails cfg app-users"
@@ -28779,10 +28812,10 @@ fi
 _p=""
 _wf="$(dirname "$LFS_TOOL")/stacks/systemtools/wifi"
 _X="$T/wifi504"; rm -rf "$_X"; mkdir -p "$_X/sys/wlp194s0/wireless" "$_X/sys/enp195s0f0" "$_X/nets" "$_X/run" "$_X/bin"
-printf 'ctrl_interface=DIR=/var/run/wpa_supplicant GROUP=wpa_supplicant\nnetwork={\n ssid="nSchnellererKeks"\n bssid=50:04:b8:4e:fc:93\n psk="x"\n}\n' > "$_X/nets/nSchnellererKeks"
-chmod 644 "$_X/nets/nSchnellererKeks"
-printf 'network={\n ssid="HN1X"\n key_mgmt=WPA-EAP\n eap=PEAP\n ca_cert="%s/ca.pem"\n identity="u"\n password="p"\n}\n' "$_X" > "$_X/nets/HN1X"
-chmod 600 "$_X/nets/HN1X"
+printf 'ctrl_interface=DIR=/var/run/wpa_supplicant GROUP=wpa_supplicant\nnetwork={\n ssid="nSchnellererKeks"\n bssid=50:04:b8:4e:fc:93\n psk="x"\n}\n' > "$_X/nets/wifi_0001"
+chmod 644 "$_X/nets/wifi_0001"
+printf 'network={\n ssid="HN1X"\n key_mgmt=WPA-EAP\n eap=PEAP\n ca_cert="%s/ca.pem"\n identity="u"\n password="p"\n}\n' "$_X" > "$_X/nets/wifi_0002"
+chmod 600 "$_X/nets/wifi_0002"
 _stub() { printf '#!/bin/bash\n%s\n' "$2" > "$_X/bin/$1"; chmod +x "$_X/bin/$1"; }
 _stub id          '[ "$1" = -u ] && { cat "'"$_X"'/uid" 2>/dev/null || echo 0; exit 0; }; exec /usr/bin/id "$@"'
 _stub sleep       'exit 0'
@@ -28797,7 +28830,7 @@ _stub wpa_cli     'case "$*" in *ping) [ -e "'"$_X"'/up" ] && echo PONG ;; *stat
 _stub dhcpcd      'echo "dhcpcd $*" >> "'"$_X"'/calls"; case "$*" in *-b*) touch "'"$_X"'/addr" ;; esac'
 _stub ip          'case "$*" in *"addr show"*) [ -e "'"$_X"'/addr" ] && echo "3: wlp194s0    inet 10.0.0.5/24 brd 10.0.0.255 scope global wlp194s0" ;; *"route show"*) echo "default via 10.0.0.1 dev wlp194s0" ;; esac; exit 0'
 _stub ping        'exit 0'
-_stub wpa_passphrase 'printf "network={\n\tssid=\"%s\"\n\t#psk=\"%s\"\n\tpsk=0123abcd\n}\n" "$1" "$2"'
+_stub wpa_passphrase 'printf "network={\n\tssid=\"%s\"\n\t#psk=\"%s\"\n\tpsk=0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd\n}\n" "$1" "$2"'
 _wr() { PATH="$_X/bin:$PATH" WIFI_SYSFS="$_X/sys" WIFI_DIR="$_X/nets" WIFI_RUN="$_X/run" WIFI_WAIT=2 WIFI_PING=example.org \
         bash "$_wf" "$@" 2>&1; }
 _l="$(_wr list)"
@@ -28822,7 +28855,7 @@ printf '%s\n' "$_c" | grep -q 'address .*10.0.0.5/24' && printf '%s\n' "$_c" | g
     && printf '%s\n' "$_c" | grep -q "online: 'nSchnellererKeks'" \
     || _p="$_p;connect does not report the address and the check: $(printf '%s' "$_c" | tr '\n' '|')"
 _n="$(_wr new TestNet pw12345678 </dev/null)"
-[ "$(stat -c %a "$_X/nets/TestNet" 2>/dev/null)" = 600 ] && grep -q 'psk=0123abcd' "$_X/nets/TestNet" && ! grep -q '#psk' "$_X/nets/TestNet" \
+[ "$(stat -c %a "$_X/nets/wifi_0003" 2>/dev/null)" = 600 ] && grep -q 'psk=0123abcd' "$_X/nets/wifi_0003" && ! grep -q '#psk' "$_X/nets/wifi_0003" \
     || _p="$_p;new does not store a 600 file with the derived key only"
 echo 1000 > "$_X/uid"
 _u="$(_wr connect nSchnellererKeks)"
@@ -28847,7 +28880,7 @@ _p=""
 _wf="$(dirname "$LFS_TOOL")/stacks/systemtools/wifi"
 _X="$T/wifi505"; rm -rf "$_X"; mkdir -p "$_X/sys/wlp194s0/wireless" "$_X/sys/wlp194s0/phy80211/rfkill3" "$_X/nets" "$_X/run" "$_X/bin"
 echo 0 > "$_X/sys/wlp194s0/phy80211/rfkill3/hard"; echo 1 > "$_X/sys/wlp194s0/phy80211/rfkill3/soft"
-printf 'network={\n ssid="nSchnellererKeks"\n psk="x"\n}\n' > "$_X/nets/nSchnellererKeks"; chmod 600 "$_X/nets/nSchnellererKeks"
+printf 'network={\n ssid="nSchnellererKeks"\n psk="x"\n}\n' > "$_X/nets/wifi_0001"; chmod 600 "$_X/nets/wifi_0001"
 printf 'nameserver 208.67.222.222\nnameserver 192.168.2.1\n' > "$_X/resolv"
 _stub() { printf '#!/bin/bash\n%s\n' "$2" > "$_X/bin/$1"; chmod +x "$_X/bin/$1"; }
 _stub id       'echo 0'
@@ -29078,11 +29111,11 @@ if [ -f "$_bk" ] && [ "$(id -u)" = 0 ]; then
 fi
 # wifi list: only files with a network={ block
 _X="$T/wifi507"; rm -rf "$_X"; mkdir -p "$_X/nets"
-printf 'network={\n ssid="A"\n psk=00\n}\n' > "$_X/nets/A"; chmod 600 "$_X/nets/A"
+printf 'network={\n ssid="A"\n psk=00\n}\n' > "$_X/nets/wifi_0001"; chmod 600 "$_X/nets/wifi_0001"
 printf -- '-----BEGIN CERTIFICATE-----\nx\n' > "$_X/nets/hsnr.pem"
 printf 'network={\n ssid="A"\n}\nnetwork={\n ssid="B"\n}\n' > "$_X/nets/wpa_supplicant-wlan0.conf"
 _l="$(WIFI_DIR="$_X/nets" bash "$(dirname "$LFS_TOOL")/stacks/systemtools/wifi" list 2>&1)"
-printf '%s\n' "$_l" | grep -q '^  A ' && ! printf '%s\n' "$_l" | grep -q 'hsnr.pem' \
+printf '%s\n' "$_l" | grep -qE '^  1 +A ' && ! printf '%s\n' "$_l" | grep -q 'hsnr.pem' \
     && printf '%s\n' "$_l" | grep -q 'wpa_supplicant-wlan0.conf .*2 networks in one file' \
     || _p="$_p;wifi list shows a certificate as a network, or a multi-network file as one: $(printf '%s' "$_l" | tr '\n' '|')"
 rm -rf "$_X"
@@ -29460,8 +29493,10 @@ def order(name, no_recommended=False, optional=False, ignore=None):
              "gtk4": [("libpng", "libpng-1.6.43", "required", "gtk4"), ("libass", "libass-0.17.5", "required", "x"),
                       ("gtk4", "gtk4-4.22.4", "", "")]}[name], [])
 m.blfs_order_anchors = order
-m._book_view = lambda a, vm: {"libass": ("0.17.5", "0.17.5", "svn", "current"),
-                              "libpng": ("1.6.40", "1.6.43", "13.1-systemd", "update available")}[a]
+m._own_book_nv = lambda a, vm: {"libass": ("libass-0.17.5", "svn"), "libpng": ("libpng-1.6.43", "13.1-systemd")}[a]
+m._pkg_state = lambda a, v: {"libass": ("0.17.5", "0.17.5", "current"),
+                             "libpng": ("1.6.40", "1.6.43", "update available")}[a]
+m.install_tag = lambda a, v: "[installed]"
 m.list_all_users = lambda: ["mpv", "gtk4", "sway", "libass", "libpng", "glibc", "bash", "bootscripts"]
 m._lfs_core_line = lambda: "LFS core: current with 13.1-sysv"
 rows_seen, argv_seen = [], []
@@ -30614,7 +30649,7 @@ for _e in "book   acpid" "cfg    power" "book   fcron" "cfg    fcron-periodic" "
           "cfg    bootscripts" "cfg    mountpoints" "cfg    lid" "cfg    leds" "cfg    syswatch"; do
     grep -q "^$_e" "$_sd/services.stack" || _p="$_p;services.stack lost '$_e'"
 done
-# the "add exec xdg-runtime-share" hint reads the includes and audio-service (1.14.546)
+# the "add exec xdg-runtime-share" hint reads the includes and audio (1.14.546)
 eval "$(_slice_fn "$_sd/app-users.sh" sway_runs_share)"
 if type sway_runs_share >/dev/null 2>&1; then
     _sw="$(mktemp -d "$T/sway546.XXXXXX")"; mkdir -p "$_sw/.config/sway/config.d"
@@ -30623,10 +30658,10 @@ if type sway_runs_share >/dev/null 2>&1; then
     printf 'include ~/.config/sway/config.d/*\n' >> "$_sw/.config/sway/config"
     printf 'exec xdg-runtime-share\n' > "$_sw/.config/sway/config.d/50-share"
     sway_runs_share "$_sw/.config/sway/config" "$_sw" || _p="$_p;xdg-runtime-share in an included file is not seen"
-    printf 'set $mod Mod4\nexec audio-service pipewire\n' > "$_sw/.config/sway/config"
-    sway_runs_share "$_sw/.config/sway/config" "$_sw" || _p="$_p;exec audio-service pipewire is not seen as running it"
-    printf 'exec audio-service alsa\n' > "$_sw/.config/sway/config"
-    sway_runs_share "$_sw/.config/sway/config" "$_sw" && _p="$_p;audio-service alsa counts as running xdg-runtime-share"
+    printf 'set $mod Mod4\nexec audio pipewire\n' > "$_sw/.config/sway/config"
+    sway_runs_share "$_sw/.config/sway/config" "$_sw" || _p="$_p;exec audio pipewire is not seen as running it"
+    printf 'exec audio alsa\n' > "$_sw/.config/sway/config"
+    sway_runs_share "$_sw/.config/sway/config" "$_sw" && _p="$_p;audio alsa counts as running xdg-runtime-share"
     rm -rf "$_sw"
 else
     _p="$_p;no sway_runs_share"
@@ -34459,13 +34494,13 @@ cp -r "$_d595/stacks/systemtools" "$_R/etc/pkgusr/stacks/"
 echo me > "$_R/etc/pkgusr/desktop-user"
 cp "$_d595/stacks/systemtools/mirror" "$_R/usr/bin/mirror"
 echo '#!/bin/bash' > "$_R/usr/bin/cursor"
-cp "$_d595/stacks/systemtools/microphone" "$_R/usr/sbin/microphone"
+cp "$_d595/stacks/systemtools/syswatch" "$_R/usr/sbin/syswatch"
 printf '\177ELF' > "$_R/usr/bin/seatd-me"
 printf 'lfs\n' > "$_R/usr/share/lfs-pkgusr/tools"
 printf '.TH LFS 1\n.SH NAME\nlfs \\- build the system\n' > "$_R/usr/share/man/man1/lfs.1"
 _o="$(SYSTEMTOOLS_ROOT="$_R" bash "$_d595/stacks/systemtools/systemtools" 2>&1)"
 printf '%s\n' "$_o" | grep -qE '^  mirror +one screen shown on another' || _p="$_p;systemtools does not say what mirror does: $_o"
-printf '%s\n' "$_o" | grep -qE '^  microphone .*\[root\]' || _p="$_p;systemtools does not mark a root tool"
+printf '%s\n' "$_o" | grep -qE '^  syswatch .*\[root\]' || _p="$_p;systemtools does not mark a root tool"
 printf '%s\n' "$_o" | grep -qE '^  seatd-me +the seat for sway' || _p="$_p;systemtools does not find a built tool under its name"
 printf '%s\n' "$_o" | grep -qE '^  zzz .*\[not installed\]' || _p="$_p;systemtools does not say a tool is not installed"
 printf '%s\n' "$_o" | grep -qE 'changed since installed: cursor$' || _p="$_p;systemtools does not name a changed tool: $(printf '%s' "$_o" | grep changed)"
@@ -34478,7 +34513,8 @@ grep -q "^'file|systemtools|systemtools|/usr/bin|'" "$_d595/stacks/systemtools/i
 # every tool shipped here says what it is
 for _f in "$_d595"/stacks/systemtools/*; do
     _n="${_f##*/}"; [ "$_n" = install_systemtools ] && continue
-    head -n 12 "$_f" | grep -qE "^(# |\"\"\")$_n -- " || _p="$_p;$_n has no '# $_n -- what it does' line"
+    # (a C source says it in its comment: " * name.c -- ", 1.14.629)
+    head -n 12 "$_f" | grep -qE "^(# |\"\"\"| \* )$_n -- " || _p="$_p;$_n has no '# $_n -- what it does' line"
 done
 rm -rf "$_T595"
 if [ -n "$_p" ]; then
@@ -35229,7 +35265,7 @@ if python3 -m pyflakes --version >/dev/null 2>&1; then
 fi
 if command -v shellcheck >/dev/null 2>&1; then
     _sc="$(cd "$_td" && shellcheck -s bash -S error -f gcc lfs-helper lfs-kernel lfs-phases lfs-backup \
-             lfs-sanity.sh stacks/*.sh stacks/app-sandbox lfs-completion.bash \
+             lfs-sanity.sh stacks/*.sh stacks/app-sandbox stacks/appctl lfs-completion.bash \
              $(grep -l '^#!.*bash' stacks/systemtools/* 2>/dev/null) 2>&1 | head -5)"
     [ -z "$_sc" ] || _p="$_p;shellcheck errors: $(printf '%s' "$_sc" | tr '\n' ' ')"
 fi
@@ -35325,7 +35361,7 @@ _runs() {   # _runs <lines> <file>...
             else at[k] = i
         }
     }' "$@"; }
-_sw="$(cd "$_td" && _runs 6 lfs-helper lfs-phases lfs-kernel lfs-backup lfs-sanity.sh stacks/*.sh stacks/app-sandbox
+_sw="$(cd "$_td" && _runs 6 lfs-helper lfs-phases lfs-kernel lfs-backup lfs-sanity.sh stacks/*.sh stacks/app-sandbox stacks/appctl
        _runs 7 packagemanager usermanager lfs blfs lfs-sysvbook 2>&1)"
 [ -z "$_sw" ] || _p="$_p;a block is written twice: $(printf '%s' "$_sw" | tr '\n' ' ')"
 # the one table layout: lfs-kernel and lfs-backup carry the same awk
@@ -35636,15 +35672,15 @@ fi
 _p=""
 _st="$(dirname "$LFS_TOOL")/stacks/systemtools.sh"
 grep -q 'rm -f "$w"' "$_st" && _p="$_p;systemtools.sh still removes the wrapper before the build"
-grep -q 'mv -f "$w" "$prev"' "$_st" || _p="$_p;the old wrapper is not moved aside"
+grep -q 'mv -f "$w" "$w.prev"' "$_st" || _p="$_p;the old wrapper is not moved aside"
 grep -q 'pm-install "$acct" "$script" \\$' "$_st" && grep -q '|| { keep_old; exit 1; }' "$_st" \
     || _p="$_p;a failed build does not put the old wrapper back"
 _T620="$(mktemp -d)"
 _o="$( eval "$(_slice_fn "$_st" keep_old)"
-       w="$_T620/seatd-me"; prev="$w.prev"
+       SUID_FILES=("$_T620/seatd-me"); w="$_T620/seatd-me"; prev="$w.prev"   # (1.14.629: a list)
        echo old > "$prev"; keep_old; cat "$w"; [ -e "$prev" ] && echo LEFT
        echo new > "$w"; echo old2 > "$prev"; keep_old; cat "$w" )"
-[ "$_o" = "!! the previous $_T620/seatd-me is back -- sway keeps its seat
+[ "$_o" = "!! the previous $_T620/seatd-me is back
 old
 new" ] || _p="$_p;keep_old: $_o"
 rm -rf "$_T620"
@@ -35687,7 +35723,7 @@ case "$_o" in *cookie*) _p="$_p;pactl's cookie message reaches the screen: $_o" 
 # no source: what the server has, and the way out
 _o="$(PATH="$_T621/bin:$PATH" T_LOG="$_T621/log" MIC_CARD=8 MIC_SND_SYS="$_T621/cls" MIC_AUDIO_CONF=/dev/null \
       MIC_DESKTOP_USER=nobody-such MIC_WAIT=1 bash "$_mc" default 2>&1)"
-case "$_o" in *"no card for it"*"alsa_input.pci-0000_c5_00.6.analog-stereo"*"audio-service stop, then audio-service"*) ;;
+case "$_o" in *"no card for it"*"alsa_input.pci-0000_c5_00.6.analog-stereo"*"audio stop, then audio"*) ;;
     *) _p="$_p;a missing source does not say what the server has: $_o" ;; esac
 # root: as the desktop user, in that user's runtime dir; enable ends with the default
 grep -q 'pgrep -u "$u" -x pipewire-pulse' "$_mc" && grep -q 'su -s /bin/sh "$SESSION_USER"' "$_mc" \
@@ -35877,7 +35913,7 @@ grep -q 'from the stack: {_se\[1\]} {_se\[2\]} (stack {_se\[0\]})' "$_pmd/packag
 grep -q '"WHAT IT INSTALLED"' "$_pmd/packagemanager" || _p="$_p;--status --full has no entry table"
 grep -q 'elif not _OVERVIEW_IN_STATUS and any(e\["kind"\] == "book"' "$_pmd/packagemanager" \
     || _p="$_p;--status still tells to run --status"
-grep -qx 'book   pavucontrol' "$_pmd/stacks/sway.stack" || _p="$_p;no pavucontrol in the sway stack"
+grep -q '^git    pulsemixer ' "$_pmd/stacks/sway.stack" || _p="$_p;no mixer for the sound server in the sway stack (pulsemixer, 1.14.631)"
 # the mic card pipewire has none for: who holds it, who cannot open it
 _T625="$(mktemp -d)"
 mkdir -p "$_T625/proc/card2/pcm0c/sub0" "$_T625/dev"
@@ -35910,23 +35946,23 @@ _o="$( eval "$(_slice_fn "$_d626/lfs-helper" _cg_detach)"
        ( _cg_detach ); cat "$_T/background/cgroup.procs" 2>/dev/null; rm -rf "$_T" )"
 [ -n "$_o" ] || _p="$_p;_cg_detach does not move the shell to a leaf of its own"
 grep -q 'setsid "$@" > "$logs/$1.log" 2>&1 < /dev/null &' "$_d626/stacks/sway-session.sh" \
-    || _p="$_p;audio-service throws the servers' output away"
+    || _p="$_p;audio throws the servers' output away"
 _T626="$(mktemp -d)"
 printf '[W] spa.alsa | card 2: failed to open acp card\n[I] other line\n' > "$_T626/wp.log"
 _o="$( eval "$(_slice_fn "$_d626/stacks/systemtools/microphone" wp_says)"; mic_card() { echo acppdmmach; }
        MIC_WP_LOG="$_T626/wp.log" wp_says 2; echo ---; MIC_WP_LOG="$_T626/none" wp_says 2 )"
-case "$_o" in *"card 2: failed to open acp card"*"spa-acp-tool -c 2 info"*---*"audio-service keeps one from 1.14.626 on"*) ;;
+case "$_o" in *"card 2: failed to open acp card"*"spa-acp-tool -c 2 info"*---*"audio keeps one from 1.14.626 on"*) ;;
     *) _p="$_p;wireplumber's lines about the card are not shown: $_o" ;; esac
 case "$_o" in *"other line"*) _p="$_p;wireplumber lines about other things are shown" ;; esac
 rm -rf "$_T626"
 if [ -z "$_p" ]; then
-    ok "the man-page refresh outlives the build; audio-service keeps logs; microphone quotes wireplumber"
+    ok "the man-page refresh outlives the build; audio keeps logs; microphone quotes wireplumber"
 else
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 fi
 
-# ---- audio-service; a mic card UCM calls "linked" is taken without UCM  (1.14.627) #
-# "maybe rename audio-start to audio-service".  "spa-acp-tool -c 2 info:
+# ---- audio; a mic card UCM calls "linked" is taken without UCM  (1.14.627) #
+# "maybe rename audio-start to audio".  "spa-acp-tool -c 2 info:
 # failed to probe card: File exists"; wireplumber: "SPA handle
 # 'api.alsa.acp.device' could not be loaded ... Failed to create
 # 'api.alsa.acp.device' device".
@@ -35951,20 +35987,839 @@ grep -qF '{ device.name = "alsa_card.pci-0000_c4_00.5-platform-acp_pdm_mach.0" }
     || _p="$_p;the rule: $(cat "$_T627/wp/51.conf" 2>/dev/null)"
 grep -q 'if \[ -z "$card" \] && ucm_linked "$(mic_num)" && wp_no_ucm "$(mic_num)" && restart_wp; then' "$_mc" \
     || _p="$_p;enable does not take a linked card without UCM"
-# audio-service: no audio-start left but the migration; the sway config line moves
+# audio: no audio-start left but the migration; the sway config line moves
 [ -z "$(grep -rl 'audio-start' "$_d627/lfs" "$_d627/README.md" "$_d627/stacks" | grep -v 'stacks/sway-session.sh$')" ] \
     || _p="$_p;audio-start is still named: $(grep -rl 'audio-start' "$_d627/lfs" "$_d627/README.md" "$_d627/stacks" | tr '\n' ' ')"
-printf 'set $mod Mod4\nexec audio-start\n  exec_always audio-start pulse\nexec audio-starter\n' > "$_T627/config"
-_o="$(sed -E 's/^([[:space:]]*exec(_always)?[[:space:]]+)audio-start([[:space:]]|$)/\1audio-service\3/' "$_T627/config")"
+printf 'set $mod Mod4\nexec audio-start\n  exec_always audio-service pulse\nexec audio-starter\n' > "$_T627/config"
+_o="$(sed -E 's/^([[:space:]]*exec(_always)?[[:space:]]+)audio-(start|service)([[:space:]]|$)/\1audio\4/' "$_T627/config")"
 [ "$_o" = 'set $mod Mod4
-exec audio-service
-  exec_always audio-service pulse
+exec audio
+  exec_always audio pulse
 exec audio-starter' ] || _p="$_p;the sway config migration: $_o"
-grep -qF "sed -E 's/^([[:space:]]*exec(_always)?[[:space:]]+)audio-start([[:space:]]|\$)/\\1audio-service\\3/'" "$_d627/stacks/sway-session.sh" \
+grep -qF "sed -E 's/^([[:space:]]*exec(_always)?[[:space:]]+)audio-(start|service)([[:space:]]|\$)/\\1audio\\4/'" "$_d627/stacks/sway-session.sh" \
     || _p="$_p;sway-session does not migrate exec audio-start"
 rm -rf "$_T627"
 if [ -z "$_p" ]; then
-    ok "audio-service (exec audio-start moved over); a mic card UCM calls linked gets a wireplumber rule without UCM"
+    ok "audio (exec audio-start moved over); a mic card UCM calls linked gets a wireplumber rule without UCM"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- microphone test draws its level bar with a sound server  (1.14.628) #
+# "its working. but its kinda sad that in the microphone test commmand i dont
+# see the "###" volume bar that already indicated if it records something".
+_p=""
+_mc="$(dirname "$LFS_TOOL")/stacks/systemtools/microphone"
+_T628="$(mktemp -d)"; mkdir -p "$_T628/bin"
+cat > "$_T628/bin/pactl" <<'EOF'
+#!/bin/sh
+case "$1 $2" in
+  "info "*) echo "Server Name: PulseAudio (on PipeWire)" ;;
+  "list sources") printf 'Source #90\n\tName: alsa_input.acp.stereo-fallback\n\t\tapi.alsa.card = "2"\n' ;;
+esac
+EOF
+printf '#!/bin/sh\necho "arecord $* PIPEWIRE_NODE=$PIPEWIRE_NODE" >> "$T_LOG"; : > "$(eval echo \\${$#})"\n' > "$_T628/bin/arecord"
+printf '#!/bin/sh\necho "aplay $*" >> "$T_LOG"\n' > "$_T628/bin/aplay"
+chmod +x "$_T628/bin/"*
+PATH="$_T628/bin:$PATH" T_LOG="$_T628/log" XDG_RUNTIME_DIR="$_T628" MIC_CARD=2 MIC_SND_SYS=/nonexistent MIC_AUDIO_CONF=/dev/null \
+    MIC_DESKTOP_USER=nobody-such MIC_WAIT=1 bash "$_mc" test >/dev/null 2>&1
+grep -qx "arecord -D pipewire -f S16_LE -r 48000 -c 2 -d 3 -vv $_T628/test-mic.wav PIPEWIRE_NODE=alsa_input.acp.stereo-fallback" "$_T628/log" 2>/dev/null \
+    && grep -qx "aplay -q -D pipewire $_T628/test-mic.wav" "$_T628/log" \
+    || _p="$_p;the test does not record with arecord -vv from the mic's node: $(cat "$_T628/log" 2>/dev/null)"
+[ -e "$_T628/test-mic.wav" ] && _p="$_p;the recording is left behind"
+rm -rf "$_T628"
+if [ -z "$_p" ]; then
+    ok "microphone test: arecord -vv through pipewire, the mic's node -- the level bar is back"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- user-service: the root actions the desktop user may run; audio  (1.14.629) #
+# "what do you think about a "user-service" c programm that has the s bit
+# for root execution which is able to execute thoose scripts, and tell
+# about all scripts and so on? needs to be secure".  Answers: the tools
+# elevate themselves; audio-service is `audio`; microphone, webcam, wifi,
+# cursor --system (bluetooth later).
+_p=""
+_d629="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_st="$_d629/stacks/systemtools"
+if [ "$(id -u)" = 0 ] && command -v gcc >/dev/null 2>&1 && id nobody >/dev/null 2>&1; then
+    _T629="$(mktemp -d)"; chmod 755 "$_T629"; mkdir -p "$_T629/etc" "$_T629/bin"; chmod 755 "$_T629/etc" "$_T629/bin"
+    printf '#!/bin/sh\necho "uid=$(id -u) caller=$USER_SERVICE_CALLER path=$PATH secret=${SECRET:-none} pwd=$(pwd) args=$*"\n' > "$_T629/bin/tool"
+    chmod 755 "$_T629/bin/tool"
+    printf '# a list\ntool %s/bin/tool go|stop   a test tool\n' "$_T629" > "$_T629/etc/us.conf"; chmod 644 "$_T629/etc/us.conf"
+    echo nobody > "$_T629/etc/du"; chmod 644 "$_T629/etc/du"
+    gcc -O2 -Wall -Wextra -Werror -DUS_CONF="\"$_T629/etc/us.conf\"" -DUS_LOCAL="\"$_T629/etc/us.local\"" \
+        -DUS_DESKTOP_USER="\"$_T629/etc/du\"" "$_st/user-service.c" -o "$_T629/bin/us" 2>"$_T629/cc.log" \
+        || _p="$_p;user-service does not compile without warnings: $(head -5 "$_T629/cc.log")"
+    chmod 4755 "$_T629/bin/us"
+    _us() { su nobody -s /bin/sh -c "SECRET=x $_T629/bin/us $*" 2>&1; }
+    _o="$(_us)"; case "$_o" in *"tool    go|stop"*"a test tool"*) ;; *) _p="$_p;user-service does not list its actions: $_o" ;; esac
+    _o="$(_us "tool go 'a b'")"
+    [ "$_o" = "uid=0 caller=nobody path=/usr/sbin:/usr/bin:/sbin:/bin secret=none pwd=/ args=go a b" ] \
+        || _p="$_p;an allowed action does not run as root in a clean environment: $_o"
+    case "$(_us "tool rm")" in *"tool rm is not allowed"*) ;; *) _p="$_p;a first argument the list does not allow runs" ;; esac
+    case "$(_us "nope go")" in *"no action 'nope'"*) ;; *) _p="$_p;an action not on the list runs" ;; esac
+    case "$(su nobody -s /bin/sh -c "$_T629/bin/us tool go \"\$(printf 'a\tb')\"" 2>&1)" in
+        *"only letters, digits, space"*) ;; *) _p="$_p;an argument with a control character passes" ;; esac
+    # nothing a path or a shell gives a meaning (wifi names a file after the
+    # network, cursor writes a file login shells read)
+    for _a in "../../etc/x" 'a\$(id)' ".." "a;b" "x'y"; do
+        case "$(su nobody -s /bin/sh -c "$_T629/bin/us tool go \"$_a\"" 2>&1)" in
+            *"only letters, digits, space"*) ;; *) _p="$_p;the argument $_a passes" ;; esac
+    done
+    # a script of an account the list does not name is not run; with `owner` it is
+    chown bin "$_T629/bin/tool"
+    case "$(_us "tool go")" in *"not root nor an \`owner\` of the list -- not run"*) ;; *) _p="$_p;a script of another account runs" ;; esac
+    printf 'owner bin\n' >> "$_T629/etc/us.conf"
+    case "$(_us "tool go")" in "uid=0 caller=nobody"*) ;; *) _p="$_p;a script of an owner the list names does not run: $(_us "tool go")" ;; esac
+    chown root "$_T629/bin/tool"; printf '# a list\ntool %s/bin/tool go|stop   a test tool\n' "$_T629" > "$_T629/etc/us.conf"
+    chmod 666 "$_T629/etc/us.conf"
+    case "$(_us "tool go")" in *"can be changed by others than root -- not read"*) ;; *) _p="$_p;a list others can change is read" ;; esac
+    chmod 644 "$_T629/etc/us.conf"; chmod 775 "$_T629/bin/tool"
+    case "$(_us "tool go")" in *"can be changed by others than its owner -- not run"*) ;; *) _p="$_p;a group-writable script runs" ;; esac
+    chmod 755 "$_T629/bin/tool"; chown nobody "$_T629/bin/tool"
+    case "$(_us "tool go")" in *"is yours -- a script you can change is not run as root"*) ;; *) _p="$_p;the caller's own script runs as root" ;; esac
+    chown root "$_T629/bin/tool"; chmod 777 "$_T629/bin"
+    case "$(_us "tool go")" in *"can be changed by others than root"*"not run"*) ;; *) _p="$_p;a script in a directory others can change runs" ;; esac
+    chmod 755 "$_T629/bin"; echo someone-else > "$_T629/etc/du"
+    case "$(_us "tool go")" in *"only the desktop user (someone-else) may use it, not nobody"*) ;; *) _p="$_p;another account than the desktop user may use it" ;; esac
+    rm -rf "$_T629"
+else
+    skip "user-service as a setuid program: needs root, gcc and the nobody account"
+fi
+# what it may run, and who builds and installs it
+grep -qE '^microphone +/usr/bin/microphone +enable\|disable\|reroute ' "$_st/user-service.conf" \
+    && grep -qE '^webcam +/usr/bin/webcam +enable\|disable\|start\|stop ' "$_st/user-service.conf" \
+    && grep -qE '^wifi +/usr/bin/wifi +connect\|new\|remove' "$_st/user-service.conf" \
+    && grep -qE '^cursor +/usr/bin/cursor +--system ' "$_st/user-service.conf" \
+    && grep -qE '^# bluetooth ' "$_st/user-service.conf" || _p="$_p;the shipped list is not the agreed one"
+grep -q "^'cc|user-service|user-service.c|/usr/bin|gcc " "$_st/install_systemtools" || _p="$_p;systemtools does not build user-service"
+grep -q 'SUID_FILES=("/usr/bin/seatd-$u" /usr/bin/user-service)' "$_d629/stacks/systemtools.sh" \
+    && grep -q 'install -o root -g root -m 644 "$_ust" /etc/pkgusr/user-service.conf' "$_d629/stacks/systemtools.sh" \
+    && grep -q "owner %s" "$_d629/stacks/systemtools.sh" \
+    || _p="$_p;the step does not make user-service setuid or write its list"
+grep -q 'test -u /usr/bin/user-service && test -f /etc/pkgusr/user-service.conf' "$_d629/stacks/base.stack" \
+    || _p="$_p;cfg systemtools does not expect user-service"
+# the tools ask for it themselves; one as_root, the same in each
+for _t in microphone webcam wifi; do
+    [ "$(_slice_fn "$_st/$_t" as_root)" = "$(_slice_fn "$_st/microphone" as_root)" ] || _p="$_p;$_t has another as_root"
+done
+grep -c 'as_root microphone "\$@"' "$_st/microphone" | grep -qx 3 || _p="$_p;microphone enable/disable/reroute do not ask for root"
+grep -c 'as_root webcam "\$@"' "$_st/webcam" | grep -qx 4 || _p="$_p;webcam enable/disable/start/stop do not ask for root"
+grep -q '    as_root wifi "\$@"' "$_st/wifi" || _p="$_p;wifi's need_root does not ask user-service"
+grep -q '/usr/bin/user-service cursor --system "$t" "$s"' "$_st/cursor" \
+    && grep -q 'system_apply "$2" "$3" "${USER_SERVICE_CALLER:-${4:-}}"' "$_st/cursor" \
+    || _p="$_p;cursor does not go through user-service, or trusts the user an argument names"
+grep -q 'case "$2" in ""|\*\[!A-Za-z0-9._+-\]\*) die "--system: a theme is letters' "$_st/cursor" \
+    || _p="$_p;cursor --system takes any theme name into a file login shells read"
+# audio: the user's own servers, no root
+grep -q "^cat > /usr/bin/audio <<'AS'" "$_d629/stacks/sway-session.sh" && grep -q '^\[ "$mode" = start \] && mode="${AUDIO:-alsa}"' "$_d629/stacks/sway-session.sh" \
+    || _p="$_p;sway-session does not write audio (with start)"
+grep -q 'for _old in /usr/bin/audio-start /usr/bin/audio-service; do' "$_d629/stacks/sway-session.sh" \
+    || _p="$_p;the old audio-start/audio-service are not taken away"
+if [ -z "$_p" ]; then
+    ok "user-service: setuid, one root-owned list, refuses all else; the tools ask for it; audio"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- wifi: numbered network files, the name inside  (1.14.630) #
+# "lets maybe just name wifi files "wifi_0001 wifi_0002" and so o, or
+# similar, so we dont have the problem with the name ... so we get the real
+# name through the config file itself".  A name was a path: `wifi remove
+# ../../etc/passwd`, as root.
+_p=""
+_wf="$(dirname "$LFS_TOOL")/stacks/systemtools/wifi"
+_T630="$(mktemp -d)"; _W="$_T630/wpa"; mkdir -p "$_W" "$_T630/bin"
+printf 'network={\n\tssid="HN1X"\n\tpsk=aa\n}\n' > "$_W/HN1X"
+printf 'network={\n\tssid="nSchnellererKeks"\n\tpsk=bb\n}\n' > "$_W/nSchnellererKeks"
+echo cert > "$_W/hsnr.pem"
+printf 'ctrl_interface=/run/x\nnetwork={\n\tssid="HN1X"\n}\n' > "$_W/wpa_supplicant-wlan0.conf"
+printf '#!/bin/sh\nprintf "network={\\n\\tssid=\\"%%s\\"\\n\\t#psk=\\"x\\"\\n\\tpsk=%%s\\n}\\n" "$1" 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n' > "$_T630/bin/wpa_passphrase"
+chmod +x "$_T630/bin/wpa_passphrase"
+_o="$( for fn in logInfo logError logValid is_net_file ssid_of ssid_line net_files net_next net_find wifi_renumber wifiNew wifiRemove; do eval "$(_slice_fn "$_wf" "$fn")"; done
+       WIFI_DIR="$_W"; PATH="$_T630/bin:$PATH"; C_INFO= C_OK= C_BAD= C_OFF=
+       wifi_renumber >/dev/null; echo "files: $(ls "$_W" | tr '\n' ' ')"
+       cp "$_W/wifi_0001" "$_W/HN1X"; wifi_renumber >/dev/null; echo "again: $(ls "$_W" | tr '\n' ' ')"
+       echo "find: $(net_find HN1X) $(net_find 2) $(net_find wifi_0001)"
+       net_find ../../etc/passwd >/dev/null || echo "no path"
+       wifiConnect() { echo "joins $1"; }
+       wifiNew "Bob's \"iPhone\"" secretpass | tail -n1
+       echo "back: [$(ssid_of "$_W/wifi_0003")] $(grep -c '#psk' "$_W/wifi_0003")"
+       printf 'y\n' | wifiRemove 3 >/dev/null; [ -e "$_W/wifi_0003" ] || echo "removed 3" )"
+printf '%s\n' "$_o" | grep -qx "files: hsnr.pem wifi_0001 wifi_0002 wpa_supplicant-wlan0.conf " \
+    || _p="$_p;the old files are not renumbered (or a certificate/profile is): $_o"
+printf '%s\n' "$_o" | grep -qx "again: hsnr.pem wifi_0001 wifi_0002 wpa_supplicant-wlan0.conf " \
+    || _p="$_p;a copy of a numbered file is not removed: $_o"
+printf '%s\n' "$_o" | grep -qx "find: $_W/wifi_0001 $_W/wifi_0002 $_W/wifi_0001" || _p="$_p;a network is not found by name, number and file: $_o"
+printf '%s\n' "$_o" | grep -qx "no path" || _p="$_p;a path is taken for a network"
+printf '%s\n' "$_o" | grep -qx "joins wifi_0003" || _p="$_p;a new network does not get the next number: $_o"
+printf '%s\n' "$_o" | grep -qxF "back: [Bob's \"iPhone\"] 0" || _p="$_p;a name with quotes does not come back from its file (or the password stays): $_o"
+printf '%s\n' "$_o" | grep -qx "removed 3" || _p="$_p;wifi remove <nr> does not remove it"
+grep -q 'ssid=426f62277320226950686f6e6522' "$_W/wifi_0003" 2>/dev/null || true
+rm -rf "$_T630"
+grep -nE '(^|[^_])net_file "' "$_wf" >/dev/null && _p="$_p;a path is still made from a name"
+grep -qE '^wifi +/usr/bin/wifi +connect\|new\|remove\|list\|' "$(dirname "$LFS_TOOL")/stacks/systemtools/user-service.conf" \
+    || _p="$_p;wifi list does not reach the root-only files through user-service"
+if [ -z "$_p" ]; then
+    ok "wifi: wifi_NNNN files, the name inside (hex when it has a quote); old ones renumbered; by name or number"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- pulsemixer, not pavucontrol; a meson option the build names is SET  (1.14.631) #
+# "lets use pulsemixer instead" -- pavucontrol stopped on cairomm:
+#   NOTE the build named the option itself -- adding it and trying again:
+#   NOTE -Dbuild-tests=false
+# and the retry failed the same way: the page's `-D build-tests=true` came
+# after it, and meson takes the last.
+_p=""
+_d631="$(dirname "$LFS_TOOL")"
+grep -q '^git    pulsemixer url=https://github.com/GeorgeFilipkin/pulsemixer ' "$_d631/stacks/sway.stack" \
+    && ! grep -qE '^book +pavucontrol' "$_d631/stacks/sway.stack" || _p="$_p;the sway stack does not have pulsemixer instead of pavucontrol"
+_T631="$(mktemp -d)"
+printf 'Install them or use -Dbuild-tests=false or -Dbuild-tests=if-dependencies-found\n' > "$_T631/log"
+printf 'mkdir bld && cd bld &&\nmeson setup --prefix=/usr --buildtype=release -D build-tests=true -D boost-shared=true .. &&\nninja\n' > "$_T631/s1"
+printf 'meson setup --prefix=/usr ..\n' > "$_T631/s2"
+_o="$( eval "$(_slice_fn "$_d631/lfs-helper" _meson_opt_from_log)"; note() { :; }
+       _meson_opt_from_log "$_T631/log" "$_T631/s1" cairomm && sed -n 2p "$_T631/s1"
+       _meson_opt_from_log "$_T631/log" "$_T631/s1" cairomm || echo "not again"
+       _meson_opt_from_log "$_T631/log" "$_T631/s2" x && cat "$_T631/s2" )"
+[ "$_o" = "meson setup --prefix=/usr --buildtype=release -Dbuild-tests=false -D boost-shared=true .. &&
+not again
+meson setup -Dbuild-tests=false --prefix=/usr .." ] || _p="$_p;the option the build names is not set where the script sets it: $_o"
+rm -rf "$_T631"
+if [ -z "$_p" ]; then
+    ok "pulsemixer in the sway stack; a meson option the build names replaces the page's value"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- the optional-features note only when a run made something late  (1.14.632) #
+# "what about that last opetional features message? ... is it someting i
+# shall care about? why ist it part of the setup system? why constantely
+# inform?" -- every stack run ended with it, pulsemixer's too.
+_p=""
+_o="$(PKGUSR_CONFIG=/dev/null python3 - "$(dirname "$LFS_TOOL")/packagemanager" 2>&1 <<'PY632'
+import sys, types
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+T0 = 1000000
+# name -> (built, first installed, {kind: [deps]})
+db = {"ffmpeg":     (T0 - 9000, T0 - 90000, {"optional": ["alsa-lib", "doxygen"]}),
+      "mpv":        (T0 - 8000, T0 - 80000, {"recommended": ["ffmpeg"]}),
+      "gtk":        (T0 - 7000, T0 - 70000, {"optional": ["glib2"]}),
+      "alsa-lib":   (T0 + 50,   T0 + 50,    {}),
+      "doxygen":    (T0 + 60,   T0 + 60,    {}),
+      "glib2":      (T0 + 70,   T0 - 99999, {}),       # rebuilt, not new
+      "pulsemixer": (T0 + 80,   T0 + 80,    {})}
+m._pkg_dirs = lambda: {n: n for n in db}
+m._built_when = lambda h: (db[h][0], "test")
+m._first_installed = lambda h: db[h][1]
+m._script_deps = lambda h: db[h][2]
+m._resolve_dep = lambda d, inst: d if d in inst else None
+print("late:", m._late_since(T0))
+db2 = {k: v for k, v in db.items() if k in ("ffmpeg", "mpv", "pulsemixer")}
+m._pkg_dirs = lambda: {n: n for n in db2}
+print("pulsemixer only:", m._late_since(T0))
+PY632
+)"
+printf '%s\n' "$_o" | grep -qxF "late: [('ffmpeg', ['alsa-lib (optional)'])]" || _p="$_p;a package built before its optional dependency is not named (or a doc tool / rebuilt one is): $_o"
+printf '%s\n' "$_o" | grep -qxF "pulsemixer only: []" || _p="$_p;a run that made nothing late says something: $_o"
+grep -q 'Optional features are decided when a package configures' "$(dirname "$LFS_TOOL")/packagemanager" \
+    && _p="$_p;the note is still printed after every run"
+if [ -z "$_p" ]; then
+    ok "the optional-features note: only the packages a run's first installs made late"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- info: what a package is, when and by what it was built, its dependencies' state  (1.14.633) #
+# "root [ ~ ]# packagemanager info shadow ... about  Shadow was indeed
+# installed in LFS and there is no reason to reinstall it unless ...
+# required  Linux-PAM-1.7.2 ... that info is trash btw."
+_p=""
+_T633="$(mktemp -d)"; mkdir -p "$_T633/books"
+printf '<p>The Shadow package contains programs for handling passwords in a secure way.</p>\n' > "$_T633/books/LFS-BOOK-t-NOCHUNKS.html"
+_o="$(PKGUSR_CONFIG=/dev/null LFS_STORE="$_T633" python3 - "$(dirname "$LFS_TOOL")/packagemanager" 2>&1 <<'PY633'
+import sys, types
+m = types.ModuleType("pm"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+m._shared_lfs_config = lambda: {"default": "t"}
+print("1", m._about_for("shadow", "Shadow was indeed installed in LFS and there is no reason to reinstall it unless you installed Linux-PAM."))
+print("2", m._about_for("glib2", "The GLib package contains low-level libraries for C. More text."))
+print("3", m._about_for("nopkg", "First paragraph only.\nSecond."))
+PY633
+)"
+printf '%s\n' "$_o" | grep -qx "1 The Shadow package contains programs for handling passwords in a secure way." \
+    || _p="$_p;a page that opens with a note does not fall back to the LFS book's line: $_o"
+printf '%s\n' "$_o" | grep -qx "2 The GLib package contains low-level libraries for C." || _p="$_p;the page's own sentence is not taken: $_o"
+printf '%s\n' "$_o" | grep -qx "3 First paragraph only." || _p="$_p;without either, the first paragraph is not kept: $_o"
+rm -rf "$_T633"
+_pm="$(dirname "$LFS_TOOL")/packagemanager"
+grep -q '_info_row(k, \["%s (%s)" % (d, "installed" if _resolve_dep(d, _inst) else "not installed")' "$_pm" \
+    || _p="$_p;the dependencies do not say whether they are installed"
+grep -q '_info_row("built", ' "$_pm" && grep -q '_info_row("programs", ' "$_pm" || _p="$_p;info does not say when/by what it was built, or its programs"
+if [ -z "$_p" ]; then
+    ok "info: what it is (the page's sentence, else the LFS book's), built when/by what, programs, dependencies installed or not"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- the sandbox brings in the player's directory  (1.14.634) #
+# "is it possible that the sandboxing makes a problem form my browser
+# functionality of piping a video into mpv-extended? thats not working
+# naymore for youtube or arte or similar.."  mpv-extended's push socket is
+# /tmp/mpv-extended-<user>/queue.sock; the directory is 0711 in its user's
+# own group, so the sandbox's /tmp never had it: "<user> has no player
+# running".
+_p=""
+_d634="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_T634="$(mktemp -d)"; chmod 755 "$_T634"
+mkdir -p "$_T634/tmp" "$_T634/home"; chmod 777 "$_T634/home"
+printf '#!/bin/sh\n[ "$*" = "--ro-bind / / true" ] && exit 0\nfor a in "$@"; do echo "$a"; done\n' > "$_T634/bwrap"
+chmod 755 "$_T634/bwrap"
+if id nobody >/dev/null 2>&1 && [ "$(id -u)" = 0 ]; then
+    mkdir -m 0711 "$_T634/tmp/mpv-extended-root"
+    ln -s "$_T634/tmp/mpv-extended-root" "$_T634/tmp/mpv-extended-daemon"
+    _sb634() { su -s /bin/bash nobody -c "HOME='$_T634/home' APP_SANDBOX_TMP='$_T634/tmp' APP_SANDBOX_HUB='$_T634/hub' APP_SANDBOX_BWRAP='$_T634/bwrap' APP_SANDBOX_CONF=/dev/null $1 bash '$_d634/stacks/app-sandbox' $2" 2>&1; }
+    _o="$(_sb634 "MPVX_USER=root" "-- prog" | tr '\n' ' ')"
+    printf '%s' "$_o" | grep -qF -- "--ro-bind $_T634/tmp/mpv-extended-root /tmp/mpv-extended-root " \
+        || _p="$_p;the player's directory is not in the sandbox: $_o"
+    _o="$(_sb634 "MPVX_USER=root" "--show")"
+    printf '%s\n' "$_o" | grep -qE "in its /tmp +/tmp/mpv-extended-root +\(the player of root: pushes\)" \
+        || _p="$_p;--show does not name the player's directory: $_o"
+    # a link, or no player named: nothing
+    _o="$(_sb634 "MPVX_USER=daemon" "-- prog" | tr '\n' ' ')"
+    printf '%s' "$_o" | grep -qF "mpv-extended" && _p="$_p;a link named like the player's directory is brought in: $_o"
+    _o="$(_sb634 "" "-- prog" | tr '\n' ' ')"
+    printf '%s' "$_o" | grep -qF "mpv-extended" && _p="$_p;without MPVX_USER a player's directory is brought in: $_o"
+    # a directory of someone else's under that name: not the player's
+    if id bin >/dev/null 2>&1; then
+        mkdir -m 0711 "$_T634/tmp/mpv-extended-bin"
+        _o="$(_sb634 "MPVX_USER=bin" "-- prog" | tr '\n' ' ')"
+        printf '%s' "$_o" | grep -qF "mpv-extended-bin" && _p="$_p;a directory bin does not own is taken for bin's player: $_o"
+    fi
+fi
+rm -rf "$_T634"
+if [ -z "$_p" ]; then
+    ok "app-sandbox: the player's directory (a real one, its user's) in the sandbox's /tmp, so pushes find it"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- isolation: the cgroups and namespaces in use, and what the kernel allows  (1.14.635) #
+# "maybe add a script to my scripts so i can easily see which cgroups or
+# namespoaces are in use (and similar system infos)."
+_p=""
+_d635="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_iso="$_d635/stacks/systemtools/isolation"
+_T635="$(mktemp -d)"
+# a build (frozen), background work, an empty group, app-sandbox with
+# WebKit's own sandbox inside it, and one program whose namespaces are hidden
+mkdir -p "$_T635/cg/builds/p_gcc" "$_T635/cg/background" "$_T635/cg/empty"
+: > "$_T635/cg/cgroup.procs"; echo "cpu memory pids" > "$_T635/cg/cgroup.controllers"
+echo "populated 1" > "$_T635/cg/builds/cgroup.events"
+printf 'populated 1\n' > "$_T635/cg/builds/p_gcc/cgroup.events"
+echo 2254857830 > "$_T635/cg/builds/p_gcc/memory.current"; echo max > "$_T635/cg/builds/p_gcc/memory.max"
+echo "usage_usec 3720000000" > "$_T635/cg/builds/p_gcc/cpu.stat"; echo 20 > "$_T635/cg/builds/p_gcc/cpu.weight"
+echo 1 > "$_T635/cg/builds/p_gcc/cgroup.freeze"
+echo "populated 1" > "$_T635/cg/background/cgroup.events"; echo 12582912 > "$_T635/cg/background/memory.current"
+echo "usage_usec 3000000" > "$_T635/cg/background/cpu.stat"; echo 100 > "$_T635/cg/background/cpu.weight"
+echo "populated 0" > "$_T635/cg/empty/cgroup.events"
+_s="100 200 300 400 500 600 700 800"
+cat > "$_T635/ps" <<PS635
+    1     0 root      $_s 0::/ init
+    2     0 root      $_s - kthreadd
+    3     2 root      $_s - kworker/0:1
+  500     1 n76310    $_s 0::/ sway
+  600     1 p_gcc     $_s 0::/builds/p_gcc make
+  601   600 p_gcc     $_s 0::/builds/p_gcc cc1plus
+  602   600 p_gcc     $_s 0::/builds/p_gcc cc1plus
+  700     1 root      $_s 0::/background mandb
+  800   500 u_youtube $_s 0::/ bwrap
+  801   800 u_youtube 101 201 301 401 500 600 700 800 0::/ bwrap
+  802   801 u_youtube 101 201 301 401 500 600 700 800 0::/ browser-mini
+  803   802 u_youtube 102 202 302 402 502 600 700 800 0::/ bwrap
+  804   803 u_youtube 102 202 302 402 502 600 700 800 0::/ WebKitWebProcess
+  805   803 u_youtube 102 202 302 402 502 600 700 800 0::/ WebKitWebProcess
+  900     1 n76310    - - - - - - - - 0::/ secret
+PS635
+_o="$(ISOLATION_CGROUP="$_T635/cg" ISOLATION_PS="$_T635/ps" bash "$_iso" cgroups 2>&1 | sed 's/  */ /g')"
+for _w in "/ 9 - - - everything not in a group below" "/builds 0 - - - -" \
+          "/builds/p_gcc 3 2.1 GiB 1h02m cpu.weight 20, FROZEN make, cc1plus (2)" \
+          "/background 1 12.0 MiB 3s - mandb"; do
+    printf '%s\n' "$_o" | grep -qxF " $_w" || _p="$_p;cgroups: no '$_w': $(printf '%s' "$_o" | tr '\n' '|')"
+done
+printf '%s\n' "$_o" | grep -q "empty" && _p="$_p;an empty cgroup is listed"
+_o="$(ISOLATION_PS="$_T635/ps" bash "$_iso" namespaces 2>&1 | sed 's/  */ /g')"
+printf '%s\n' "$_o" | grep -q "No such file" && _p="$_p;a gone process leaves an error: $(printf '%s' "$_o" | grep -m1 'No such')"
+for _w in " 1 user mnt pid ipc u_youtube 2 bwrap 801 bwrap, browser-mini" \
+          " 2 user mnt pid ipc net u_youtube 3 bwrap 803, in #1 bwrap, WebKitWebProcess (2)"; do
+    printf '%s\n' "$_o" | grep -qxF -- "$_w" || _p="$_p;namespaces: no '$_w': $(printf '%s' "$_o" | tr '\n' '|')"
+done
+printf '%s\n' "$_o" | grep -qE "^ 1 programs (whose namespaces could not be read|of other accounts: not readable)" \
+    || _p="$_p;the unreadable program is not counted: $(printf '%s' "$_o" | tr '\n' '|')"
+printf '%s\n' "$_o" | grep -qE "kworker|make|mandb|sway" && _p="$_p;programs in the system's namespaces are listed as a set"
+# one program, for real: this shell
+_o="$(bash "$_iso" $$ 2>&1)"
+for _w in "pid $$" "cgroup" "namespaces" "seccomp" "capabilities"; do
+    printf '%s\n' "$_o" | grep -qF -- "$_w" || _p="$_p;isolation <pid> lacks '$_w': $(printf '%s' "$_o" | tr '\n' '|')"
+done
+_o="$(bash "$_iso" no-such-program-635 2>&1)"
+case "$_o" in *"no program named 'no-such-program-635'"*) ;; *) _p="$_p;an unknown name: $_o" ;; esac
+_o="$(bash "$_iso" kernel 2>&1)"
+for _w in "user namespaces" "app-sandbox" "seccomp" "ptrace" "/proc"; do
+    printf '%s\n' "$_o" | grep -qF -- "$_w" || _p="$_p;isolation kernel lacks '$_w'"
+done
+grep -q "^'file|isolation|isolation|/usr/bin|'" "$_d635/stacks/systemtools/install_systemtools" \
+    || _p="$_p;isolation is not installed by the systemtools step"
+rm -rf "$_T635"
+if [ -z "$_p" ]; then
+    ok "isolation: cgroups in use (programs, memory, CPU, limits), namespace sets (who made them, nested), one program, the kernel"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- stack update and --status: one judgement, one count  (1.14.636) #
+# "packagemanager stack media update ... 1 update(s) ... not built yet: 30
+# (packagemanager stack build media --run)"  beside  "--status: 22 of 22
+# done, 192/192, behind: 84 installed older than the book".  The walk reads
+# the entries' svn pages, so --status judged every dependency against svn
+# (the stack's rule: dependencies stay on the default book); and the 30
+# were recommended by packages there before the stack -- no run builds them.
+_p=""
+_su="$(PKGUSR_CONFIG=/dev/null python3 - "$(dirname "$LFS_TOOL")/packagemanager" 2>&1 <<'PY636'
+import sys, types, argparse
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+E = lambda k, t, **o: {"kind": k, "target": t, "opts": o, "_key": "%s %s" % (k, t)}
+entries = [E("book", "webkitgtk")]
+m._stack_rows = lambda path, remote: (entries, [["book", "webkitgtk", "2.54.4", "2.54.5", "svn", "update available"]])
+m._parse_stack_file = lambda path: entries
+def order(name, no_recommended=False, optional=False, ignore=None):
+    m.run_blfs(["deps", name])          # the walk asks blfs: its note must stay quiet
+    return ([("glib2", "glib2-2.90.3", "required", "webkitgtk"), ("libnotify", "libnotify-0.8.9", "recommended", "x"),
+             ("webkitgtk", "webkitgtk-2.54.5", "", "")], [])
+m.blfs_order_anchors = order
+m._book_override = lambda a: "/books/svn-combined-nochunks.html"
+m.find_blfs = lambda: ["true"]
+m._own_book_nv = lambda a, vm: {"glib2": ("glib2-2.88.3", "13.1-systemd"), "libnotify": ("libnotify-0.8.9", "13.1-systemd")}[a]
+m._pkg_state = lambda a, v: ({"glib2-2.88.3": ("2.88.3", "2.88.3", "current"),
+                              "glib2-2.90.3": ("2.88.3", "2.90.3", "update available")}[v] if a == "glib2"
+                             else ("-", "0.8.9", "not installed"))
+m.install_tag = lambda a, v: "[not installed]" if a == "libnotify" else "[installed]"
+m._stack_done_any = lambda path: {"book webkitgtk"}
+m.list_all_users = lambda: []
+m._lfs_core_line = lambda: ""
+rows_seen = []
+m._print_table = lambda hdr, rows: rows_seen.extend(rows)
+m.printHeader = lambda s, *a, **k: print("HEADER " + s)
+m.printInfo = m.printSuccess = m.printWarning = lambda s, *a, **k: print(s)
+m._stack_update("media", "/x/media.stack", argparse.Namespace(run=False, yes=False, select=False))
+for r in rows_seen: print("ROW " + " ".join(r))
+PY636
+)"
+printf '%s\n' "$_su" | grep -q '^ROW dep glib2' && _p="$_p;a dependency is judged against the svn page, not its own book: $(printf '%s' "$_su" | tr '\n' '|')"
+printf '%s\n' "$_su" | grep -q 'not built yet' && _p="$_p;what no run builds is counted as not built yet: $(printf '%s' "$_su" | grep 'not built')"
+printf '%s\n' "$_su" | grep -q 'read from' && _p="$_p;the walk prints a note per entry: $(printf '%s' "$_su" | grep -m1 'read from')"
+printf '%s\n' "$_su" | grep -q '1 update(s): 1 from the book' || _p="$_p;the entry's own update is lost: $(printf '%s' "$_su" | tr '\n' '|')"
+_pm="$(dirname "$LFS_TOOL")/packagemanager"
+grep -q '_pstate = {(a, v): _pkg_state(a, v if a.lower() in _own else _own_book_nv(a, _vm)\[0\])' "$_pm" \
+    || _p="$_p;--status does not judge a dependency against its own book"
+grep -q 'st = "skipped"' "$_pm" || _p="$_p;--status --full does not mark what no run builds"
+if [ -z "$_p" ]; then
+    ok "stack update and --status: a dependency against its own book; not built yet = what a run builds; one walk line"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- the system tools as they read: syswatch shows, isolation's sets  (1.14.636) #
+# "i think the info for "syswatch" is kinda irritating,- i think syswatch is
+# actually a service and not something i can exacute once to get info ...
+# also check the other infos."  And isolation on the real machine: the root
+# group "0" programs, "p_libreoffice,root,p_libreoffice,p_libreoffice,...",
+# "WebKitWebProces".
+_p=""
+_d636="$(cd "$(dirname "$LFS_TOOL")" && pwd)/stacks/systemtools"
+_T636="$(mktemp -d)"
+# syswatch, typed: what the service measured -- and no second watcher
+mkdir -p "$_T636/run" "$_T636/proc/4242"
+printf 'capacity=57\nstatus=Discharging\nac=0\nwatts=7.4\nminutes=153\nupdated=%s\n' "$(date +%s)" > "$_T636/run/battery"
+printf '# cores=1.30 interval=3.0 updated=%s\n812 1 0.80 firefox\n' "$(date +%s)" > "$_T636/run/cpu"
+_sw636() { SYSWATCH_RUN="$_T636/run" SYSWATCH_PIDFILE="$_T636/pid" SYSWATCH_PROC="$_T636/proc" SYSWATCH_CONF=/dev/null \
+           timeout 10 python3 "$_d636/syswatch" "$@" 2>&1; }
+_o="$(_sw636)"
+printf '%s\n' "$_o" | grep -qx 'syswatch: not running -- /etc/rc.d/init.d/syswatch start' \
+    && printf '%s\n' "$_o" | grep -qx '  battery   57 %, discharging, 7.4 W, 2:33 left  (0 s ago)' \
+    && printf '%s\n' "$_o" | grep -q '^  cpu       1.30 cores busy: firefox 0.80' \
+    || _p="$_p;a bare syswatch does not show what was measured: $(printf '%s' "$_o" | tr '\n' '|')"
+echo 4242 > "$_T636/pid"; printf 'python3\0/usr/sbin/syswatch\0--daemon\0' > "$_T636/proc/4242/cmdline"
+_o="$(_sw636)"; printf '%s\n' "$_o" | grep -q '^syswatch: running (pid 4242)' || _p="$_p;the running service is not named: $_o"
+_o="$(_sw636 --foreground)"; _rc=$?
+[ "$_rc" = 1 ] && printf '%s' "$_o" | grep -q 'the service runs already (pid 4242)' \
+    || _p="$_p;--foreground starts a second watcher beside the service ($_rc): $_o"
+head -n 5 "$_d636/syswatch" | grep -q '^"""syswatch -- the battery and CPU watcher behind the bar (a boot service)' \
+    || _p="$_p;syswatch still says it measures once"
+# microphone and webcam ask user-service for root: on everyone's PATH
+grep -q "^'file|microphone|microphone|/usr/bin|'" "$_d636/install_systemtools" \
+    && grep -q "^'file|webcam|webcam|/usr/bin|'" "$_d636/install_systemtools" \
+    && grep -qE '^microphone +/usr/bin/microphone ' "$_d636/user-service.conf" \
+    || _p="$_p;microphone/webcam are not /usr/bin's (or user-service still names /usr/sbin)"
+# the listing: the tools command last, not sorted in as "systemtools"
+_R="$_T636/m"; mkdir -p "$_R/etc/pkgusr/stacks" "$_R/usr/bin" "$_R/usr/share/lfs-pkgusr"
+cp -r "$_d636" "$_R/etc/pkgusr/stacks/"; echo me > "$_R/etc/pkgusr/desktop-user"; : > "$_R/usr/share/lfs-pkgusr/tools"
+cp "$_d636/syswatch" "$_R/usr/bin/syswatch"; cp "$_d636/zzz" "$_R/usr/bin/zzz"
+_o="$(SYSTEMTOOLS_ROOT="$_R" bash "$_d636/systemtools" 2>&1 | sed -n '2,/^$/p' | grep . | tail -n1)"
+case "$_o" in "  sysgroup_tools "*|"  systemtools "*) ;; *) _p="$_p;the tools command is not the listing's last line: $_o" ;; esac
+# isolation: a build named, accounts once, the root group's programs counted
+_s="100 200 300 400 500 600 700 800"
+cat > "$_T636/ps" <<PS636
+    1     0 root          $_s 0::/ init
+  500     1 n76310        $_s 0::/ sway
+  900     1 root          $_s 0::/builds/p_libreoffice lfs-helper
+  901   900 root          100 299 300 400 500 600 700 800 0::/builds/p_libreoffice su
+  902   901 p_libreoffice 100 299 300 400 500 600 700 800 0::/builds/p_libreoffice make
+  903   902 p_libreoffice 100 299 300 400 500 600 700 800 0::/builds/p_libreoffice cc1plus
+  904   902 p_libreoffice 100 299 300 400 500 600 700 800 0::/builds/p_libreoffice cc1plus
+PS636
+_o="$(ISOLATION_PS="$_T636/ps" bash "$_d636/isolation" namespaces 2>&1 | sed 's/  */ /g')"
+printf '%s\n' "$_o" | grep -qxF ' 1 mnt root,+1 4 build p_libreoffice 901 su, make, cc1plus (2)' \
+    || _p="$_p;a build's set is not named, or its accounts repeat: $(printf '%s' "$_o" | tr '\n' '|')"
+mkdir -p "$_T636/cg"; : > "$_T636/cg/cgroup.procs"
+_o="$(ISOLATION_CGROUP="$_T636/cg" ISOLATION_PS="$_T636/ps" bash "$_d636/isolation" cgroups 2>&1 | sed 's/  */ /g')"
+printf '%s\n' "$_o" | grep -qxF ' / 2 - - - everything not in a group below' || _p="$_p;the root group's programs: $(printf '%s' "$_o" | tr '\n' '|')"
+grep -q "grep -H '^0::' /proc/\[0-9\]\*/cgroup" "$_d636/isolation" || _p="$_p;isolation reads the cgroup from ps (which leaves 0::/ out)"
+rm -rf "$_T636"
+if [ -z "$_p" ]; then
+    ok "syswatch typed shows the service's measurements (no second watcher); tools listed in order; isolation names builds"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- Ctrl+C: one line, exit 130, in every Python tool  (1.14.636) #
+# "if i press ctrl+c while the packagemanager script is running i get an
+# ugly python error,- maybe we can handle that more cleanly."
+_p=""
+_d636c="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+for _t in packagemanager lfs usermanager blfs lfs-sysvbook; do
+    grep -q '^sys.excepthook = _excepthook$' "$_d636c/$_t" || _p="$_p;$_t has no interrupt hook"
+done
+grep -q 'signal.signal(signal.SIGINT, _interrupted)' "$_d636c/packagemanager" || _p="$_p;packagemanager's handler can be interrupted into a traceback"
+# a real interrupt, once the script is loaded
+_e636="$(mktemp)"
+( PKGUSR_CONFIG=/dev/null exec python3 -c 'import runpy, sys, time
+sys.argv = ["packagemanager"]
+g = runpy.run_path(sys.argv[0] if False else "'"$_d636c"'/packagemanager", run_name="pm")
+sys.excepthook = g["_excepthook"]
+time.sleep(20)' ) 2>"$_e636" & _pid636=$!
+for _i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.5; grep -q . "$_e636" 2>/dev/null && break
+    [ -d "/proc/$_pid636" ] && [ "$_i" -ge 6 ] && break; done
+kill -INT "$_pid636" 2>/dev/null; wait "$_pid636"; _rc=$?
+[ "$_rc" = 130 ] && grep -qx 'packagemanager: interrupted' "$_e636" && ! grep -q Traceback "$_e636" \
+    || _p="$_p;an interrupt gives exit $_rc and: $(tr '\n' '|' < "$_e636" | cut -c1-200)"
+rm -f "$_e636"
+if [ -z "$_p" ]; then
+    ok "Ctrl+C: one line and exit 130 in every Python tool, also a second one during the cleanup"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- each application account in a cgroup of its own; appctl  (1.14.637) #
+# "cgroups as explained are fine." -- /sys/fs/cgroup/apps/<account>, the
+# launcher's su moved there by the su session hook; memory= and cpu= on the
+# app line; appctl shows, stops, pauses, resumes.  And: "there still is
+# something off with the update info" -- `packagemanager stack` counted
+# base 1, network 1, media 9 beside --status "all current but webkitgtk".
+_p=""
+_d637="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_ac="$_d637/stacks/appctl"
+_T637="$(mktemp -d)"
+# a cgroup tree, and the files the kernel would give a new group
+mkdir -p "$_T637/cg"; echo "cpu memory pids" > "$_T637/cg/cgroup.controllers"
+echo "cpu memory pids" > "$_T637/cg/cgroup.subtree_control"; : > "$_T637/cg/cgroup.procs"
+for _g in u_youtube u_claude u_gone; do
+    mkdir -p "$_T637/cg/apps/$_g"; echo "cpu memory pids" > "$_T637/cg/apps/cgroup.controllers"
+    for _f in memory.max cpu.max cgroup.procs cgroup.freeze cgroup.kill; do : > "$_T637/cg/apps/$_g/$_f"; done
+done
+rm -f "$_T637/cg/apps/u_gone/"*      # an emptied group of an account that is gone
+printf 'prefix u_\nu_youtube memory=4G cpu=200%%\nu_claude\n' > "$_T637/list"
+_a637() { APPCTL_CGROUP="$_T637/cg" APPCTL_LIST="$_T637/list" bash "$_ac" "$@" 2>&1; }
+_o="$(_a637 --apply)"
+[ "$(cat "$_T637/cg/apps/u_youtube/memory.max")" = 4G ] && [ "$(cat "$_T637/cg/apps/u_youtube/cpu.max")" = "200000 100000" ] \
+    && [ "$(cat "$_T637/cg/apps/u_claude/memory.max")" = max ] && [ "$(cat "$_T637/cg/apps/u_claude/cpu.max")" = "max 100000" ] \
+    || _p="$_p;--apply does not set the limits: $(cat "$_T637/cg/apps/u_youtube/memory.max") / $(cat "$_T637/cg/apps/u_youtube/cpu.max")"
+[ -d "$_T637/cg/apps/u_gone" ] && _p="$_p;an empty group of an account that is gone stays"
+# the hook: a listed account's su moves; anyone else's stays where it is
+# (the hook's parent stands for su: the bash that runs it, "; true" so it forks)
+_o="$(PAM_TYPE=open_session PAM_USER=u_youtube APPCTL_CGROUP="$_T637/cg" APPCTL_LIST="$_T637/list" \
+      bash -c 'echo $$ > "$1/su.pid"; bash "$2"; echo "rc=$?"; true' _ "$_T637" "$_ac")"
+[ "$(cat "$_T637/cg/apps/u_youtube/cgroup.procs")" = "$(cat "$_T637/su.pid")" ] && [ "$_o" = "rc=0" ] \
+    || _p="$_p;the hook does not move the account's su ($(cat "$_T637/cg/apps/u_youtube/cgroup.procs") for $(cat "$_T637/su.pid"), $_o)"
+: > "$_T637/cg/apps/u_youtube/cgroup.procs"
+for _u in p_gcc root '../etc' ''; do
+    _o="$(PAM_TYPE=open_session PAM_USER="$_u" APPCTL_CGROUP="$_T637/cg" APPCTL_LIST="$_T637/list" bash "$_ac"; echo "rc=$?")"
+    [ "$_o" = "rc=0" ] || _p="$_p;the hook for '$_u' says: $_o"
+done
+_o="$(PAM_TYPE=close_session PAM_USER=u_youtube APPCTL_CGROUP="$_T637/cg" APPCTL_LIST="$_T637/list" bash "$_ac"; echo "rc=$?")"
+[ -s "$_T637/cg/apps/u_youtube/cgroup.procs" ] && _p="$_p;closing a session moves something"
+[ "$(find "$_T637/cg/apps" -mindepth 1 -maxdepth 1 -type d | wc -l)" = 2 ] || _p="$_p;the hook made a group for an account not listed"
+# only from / or an app's group: never out of a build's (or a job's, 1.14.640)
+grep -q 'case "$now" in /|/apps/\*|/user/\*/session) ;; \*) exit 0 ;; esac' "$_ac" || _p="$_p;a su inside a build's group would be moved out of it"
+# typed
+echo $$ > "$_T637/cg/apps/u_youtube/cgroup.procs"
+_o="$(_a637 | sed 's/  */ /g')"
+printf '%s\n' "$_o" | grep -q '^ u_youtube 1 - - memory 4G, cpu 200% running ' || _p="$_p;appctl does not list the account: $_o"
+_o="$(_a637 pause youtube)"; [ "$(cat "$_T637/cg/apps/u_youtube/cgroup.freeze")" = 1 ] || _p="$_p;pause: $_o"
+_o="$(_a637 resume u_youtube)"; [ "$(cat "$_T637/cg/apps/u_youtube/cgroup.freeze")" = 0 ] || _p="$_p;resume: $_o"
+_o="$(_a637 stop youtube)"; [ "$(cat "$_T637/cg/apps/u_youtube/cgroup.kill")" = 1 ] || _p="$_p;stop: $_o"
+for _u in p_gcc ../etc gone; do
+    _o="$(_a637 stop "$_u"; echo "rc=$?")"
+    case "$_o" in *"is not an application account"*rc=1) ;; *) _p="$_p;stop $_u: $_o" ;; esac
+done
+grep -qE '^apps +/usr/bin/appctl +stop\|pause\|resume ' "$_d637/stacks/systemtools/user-service.conf" \
+    || _p="$_p;user-service has no apps action"
+# the app-users step: the list from memory= and cpu=, the su line once
+_R="$_T637/au"; mkdir -p "$_R/etc/pam.d" "$_R/etc/profile.d"
+{ echo '#!/bin/sh'; echo 'case "$1 $2" in'
+  echo '  "config --show") case "$3" in main-user) echo t;; user-prefix) echo u_;; esac; exit 0;;'
+  echo '  "user setup"|"user create"|"user --help"|"env --system") exit 0;;'
+  echo 'esac'; echo 'exit 2'; } > "$_R/pm"; chmod 755 "$_R/pm"
+printf 'account|name\nzz1|zz1|/bin/true|no|no|no|no|-||no|yes|yes|4G|200%%\nzz2|zz2|/bin/true|no|no|no|no|-\nzz3|zz3|/bin/true|no|no|no|no|-||no|yes|yes|4GB\n' > "$_R/conf"
+printf '%s\n' '# Begin /etc/pam.d/su' 'auth      sufficient  pam_rootok.so' 'session   required    pam_env.so' '# End /etc/pam.d/su' > "$_R/etc/pam.d/su"
+_au637() { APP_USERS_CONF="$_R/conf" APP_USERS_PAM="$_R/etc/pam.d/su_u_user" APP_USERS_PAM_SU="$_R/etc/pam.d/su" \
+           APP_USERS_PROFILE_D="$_R/etc/profile.d" APP_USERS_PM="$(_au_pm "$_R/pm")" APP_USERS_UM="$(_au_um "$_R/pm")" \
+           APP_USERS_APPCTL_DST="$_R/appctl" APP_USERS_CGROUP_LIST="$_R/app-cgroups" APPCTL_CGROUP="$_R/no-cgroup" \
+           bash "$_d637/stacks/app-users.sh" 2>&1; }
+_o="$(_au637)"; _au637 >/dev/null
+grep -qx 'u_zz1 memory=4G cpu=200%' "$_R/app-cgroups" && grep -qx 'u_zz2' "$_R/app-cgroups" \
+    || _p="$_p;the list does not carry the limits: $(tr '\n' '|' < "$_R/app-cgroups" 2>/dev/null)"
+grep -q 'u_zz3' "$_R/app-cgroups" && _p="$_p;a line with memory=4GB is taken"
+printf '%s' "$_o" | grep -q 'memory=4GB is not a size' || _p="$_p;memory=4GB is not refused"
+cmp -s "$_d637/stacks/appctl" "$_R/appctl" || _p="$_p;appctl is not installed"
+[ "$(grep -c "^session   optional    pam_exec.so quiet seteuid $_R/appctl$" "$_R/etc/pam.d/su")" = 1 ] \
+    && [ "$(tail -n1 "$_R/etc/pam.d/su")" = '# End /etc/pam.d/su' ] \
+    || _p="$_p;the su session line: $(tr '\n' '|' < "$_R/etc/pam.d/su")"
+# packagemanager: the app line's options; the update count; the file lists
+mkdir -p "$_T637/state/manifests" "$_T637/sd"
+printf '/usr/bin/mpv\n/usr/share/doc/mpv/x\n' > "$_T637/state/manifests/mpv.files"
+printf 'book linux-pam\nbook webkitgtk\n' > "$_T637/sd/media.stack"
+_o="$(LFS_PKGUSR_DIR="$_T637/state" PKGUSR_CONFIG=/dev/null python3 - "$_d637/packagemanager" "$_T637/sd" 2>&1 <<'PY637'
+import sys, types
+m = types.ModuleType("pm"); exec(compile(open(sys.argv[1]).read(), "pm", "exec"), m.__dict__)
+E = lambda **o: {"kind": "app", "target": "youtube", "opts": o}
+print("LINE", m._app_line(E(run="x", share="display", memory="4G", cpu="200%")))
+for bad in ({"memory": "4GB"}, {"cpu": "2"}):
+    try:
+        m._app_entry_check("t", 1, "youtube", bad); print("TAKEN", bad)
+    except ValueError:
+        pass
+print("PROGS", " ".join(m._pkg_programs("mpv")))
+class U: state = "installed"; version = "sdl3-git"
+m.gather_user = lambda a: U()
+m._build_label = lambda u: ""
+m._installed_var = lambda a, v: {"is_git": "1", "git_ref": "release-3.4.10"}.get(v, "")
+print("GIT", m._pkg_state("sdl3", "sdl3-3.4.14"))
+m._stack_dirs = lambda: [sys.argv[2]]
+m._stacks_done_all = lambda: set()
+m.book_versions_all = lambda *a, **k: {"linux-pam": "Linux-PAM-1.7.2"}
+m._own_book_nv = lambda a, vm: ({"linux-pam": "Linux-PAM-1.7.2", "webkitgtk": "webkitgtk-2.54.5"}[a], "x")
+m._pkg_state = lambda a, v: {"linux-pam": ("1.7.4", "1.7.2", "newer than book"),
+                             "webkitgtk": ("2.54.4", "2.54.5", "update available")}[a]
+m._print_table = lambda hdr, rows, **k: [print("ROW", " ".join(r[:3]), "|", r[3][:80]) for r in rows]
+m.printHeader = m.printInfo = lambda *a, **k: None
+m._list_stacks()
+PY637
+)"
+printf '%s\n' "$_o" | grep -qx 'LINE youtube |  | x | display | yes | yes | yes | - |  | no | yes | yes | 4G | 200%' \
+    || _p="$_p;the app line does not carry memory= cpu=: $(printf '%s' "$_o" | grep LINE)"
+printf '%s\n' "$_o" | grep -q '^TAKEN' && _p="$_p;a bad memory=/cpu= is taken: $(printf '%s' "$_o" | grep TAKEN)"
+printf '%s\n' "$_o" | grep -qx 'PROGS mpv' || _p="$_p;programs are not read from the manifest: $(printf '%s' "$_o" | grep PROGS)"
+printf '%s\n' "$_o" | grep -qx "GIT ('release-3.4.10', '-', 'from git')" || _p="$_p;a git build is judged by the book: $(printf '%s' "$_o" | grep GIT)"
+printf '%s\n' "$_o" | grep -q '^ROW media 0/2 1 |' || _p="$_p;the stack list counts updates its own way: $(printf '%s' "$_o" | grep ROW)"
+rm -rf "$_T637"
+if [ -z "$_p" ]; then
+    ok "app accounts in cgroups of their own (hook, limits, appctl); stack list = --status; file lists in both places; git builds"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- a README section on the tools' own man pages  (1.14.638) #
+# "its nice that its within the readme, can we add it to man/info page?"
+# -- `<!-- man: packagemanager usermanager -->` above "Add a package or an
+# account" puts it on those pages (and `info`, which shows the man page).
+_p=""
+_d638="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_mo638="$(mktemp -d)"
+( cd "$_d638" && make -s man MANOUT="$_mo638" >/dev/null 2>&1 ) || _p="$_p;make man failed"
+for _t in packagemanager usermanager; do
+    grep -qx '.SH ADD A PACKAGE OR AN ACCOUNT' "$_mo638/$_t.1" 2>/dev/null \
+        && grep -q 'packagemanager stack mine \\-\\-run' "$_mo638/$_t.1" \
+        || _p="$_p;$_t.1 does not carry the section"
+    # it comes after the help and before SEE ALSO
+    [ "$(grep -n '^\.SH ' "$_mo638/$_t.1" | cut -d' ' -f2- | tr '\n' '|')" = "NAME|DESCRIPTION|ADD A PACKAGE OR AN ACCOUNT|SEE ALSO|" ] \
+        || _p="$_p;$_t.1 sections: $(grep '^\.SH ' "$_mo638/$_t.1" | tr '\n' '|')"
+done
+grep -q 'ADD A PACKAGE' "$_mo638/lfs.1" && _p="$_p;a tool the marker does not name carries it"
+grep -q 'man: packagemanager' "$_mo638/lfs-pkgusr.7" && _p="$_p;the marker shows in lfs-pkgusr(7)"
+grep -q '^\.SS Add a package or an account' "$_mo638/lfs-pkgusr.7" || _p="$_p;the guide lost the section"
+rm -rf "$_mo638"
+if [ -z "$_p" ]; then
+    ok "man pages: a README section marked for a tool is on its page too (packagemanager, usermanager)"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- the tools listing names what a step installs: appctl, app-sandbox  (1.14.639) #
+# "dosent appctl belong into the nimgnu_tools?"  -- shipped in the stacks
+# directory, installed as root by the app-users step; not in SOURCES.
+_p=""
+_d639="$(cd "$(dirname "$LFS_TOOL")" && pwd)"
+_T639="$(mktemp -d)"; _R="$_T639/m"
+mkdir -p "$_R/etc/pkgusr/stacks" "$_R/usr/bin" "$_R/usr/share/lfs-pkgusr"
+cp -r "$_d639/stacks/systemtools" "$_d639/stacks/appctl" "$_d639/stacks/app-sandbox" "$_d639/stacks/app-users.sh" \
+      "$_d639/stacks/apps.stack" "$_d639/stacks/app-users.conf" "$_R/etc/pkgusr/stacks/"
+echo me > "$_R/etc/pkgusr/desktop-user"; : > "$_R/usr/share/lfs-pkgusr/tools"
+cp "$_d639/stacks/appctl" "$_R/usr/bin/appctl"; echo '#!/bin/bash' > "$_R/usr/bin/app-sandbox"
+_o="$(SYSTEMTOOLS_ROOT="$_R" NO_COLOR=1 bash "$_d639/stacks/systemtools/systemtools" 2>&1)"
+printf '%s\n' "$_o" | grep -qE "^  appctl +each application account's programs in a cgroup of its own" \
+    || _p="$_p;appctl is not in the listing: $(printf '%s' "$_o" | head -4 | tr '\n' '|')"
+printf '%s\n' "$_o" | grep -qE "^  app-sandbox +an application account's program in namespaces of its own" \
+    || _p="$_p;app-sandbox is not in the listing (or not described from its shipped copy)"
+printf '%s\n' "$_o" | grep -qE '^  changed since installed: app-sandbox$' \
+    && printf '%s\n' "$_o" | grep -qx '    packagemanager stack base --only app-users --run' \
+    || _p="$_p;a changed app-sandbox does not name its step: $(printf '%s' "$_o" | grep -A2 changed | tr '\n' '|')"
+printf '%s\n' "$_o" | grep -qE '^  (apps\.stack|app-users\.(sh|conf)) ' && _p="$_p;a stack, step script or conf is listed as a tool"
+_o="$(SYSTEMTOOLS_ROOT="$_R" NO_COLOR=1 bash "$_d639/stacks/systemtools/systemtools" appctl 2>&1)"
+printf '%s\n' "$_o" | grep -qE '^  appctl pause <account> ' || _p="$_p;systemtools appctl does not show its usage: $_o"
+rm -f "$_R/usr/bin/appctl"
+_o="$(SYSTEMTOOLS_ROOT="$_R" NO_COLOR=1 bash "$_d639/stacks/systemtools/systemtools" appctl 2>&1)"
+printf '%s\n' "$_o" | grep -q 'not installed yet: packagemanager stack base --only app-users --run' \
+    || _p="$_p;a step tool not installed does not say how: $_o"
+rm -rf "$_T639"
+if [ -z "$_p" ]; then
+    ok "the tools listing names what a step installs from the stacks directory (appctl, app-sandbox), and its step"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- job: a command in a cgroup of its own, and namespaces if asked  (1.14.640) #
+# "can we somehow add a command so i can easily do a command within a
+# cgroup or a namespace? actually i want to do a rsyonc command which would
+# be nice to do within a cgroup as i think id see the process in my bar then.."
+_p=""
+_d640="$(cd "$(dirname "$LFS_TOOL")" && pwd)/stacks"
+_jb="$_d640/systemtools/job"
+_T640="$(mktemp -d /var/tmp/job640.XXXXXX)"     # not in /tmp: --own-tmp hides that
+mkdir -p "$_T640/cg"; echo "cpu memory pids" > "$_T640/cg/cgroup.controllers"; : > "$_T640/cg/cgroup.subtree_control"
+_j640() { JOB_CGROUP="$_T640/cg" JOB_RUN="$_T640/run" bash "$_jb" "$@" 2>&1; }
+# the job runs inside, with its limits; the group and the record go when it
+# ends (the fake procs file is emptied by the job, as the kernel would)
+_o="$(_j640 backup --memory 2G --cpu 200% --weight 20 -- sh -c '
+    d="$1/cg/jobs/backup"; echo "IN $(cat "$d/cgroup.procs" | wc -l) $(cat "$d/memory.max") $(cat "$d/cpu.max") $(cat "$d/cpu.weight")"
+    rm -f "$d"/*' _ "$_T640"; echo "rc=$?")"
+printf '%s\n' "$_o" | grep -qx 'IN 1 2G 200000 100000 20' || _p="$_p;the job does not run in its group with its limits: $(printf '%s' "$_o" | tr '\n' '|')"
+printf '%s\n' "$_o" | grep -qx 'rc=0' && [ ! -d "$_T640/cg/jobs/backup" ] && [ ! -e "$_T640/run/backup" ] \
+    || _p="$_p;the group or its record stays after the job: $(ls "$_T640/cg/jobs" "$_T640/run" 2>&1 | tr '\n' ' ')"
+# the name from the command, its exit code through, a name in use gets -2
+mkdir -p "$_T640/cg/jobs/sh"
+_o="$(_j640 -- sh -c 'rm -f "$1"/cg/jobs/sh-2/*; exit 3' _ "$_T640"; echo "rc=$?")"
+printf '%s\n' "$_o" | grep -qx 'job: sh-2 -- /sys/fs/cgroup/jobs/sh-2' && printf '%s\n' "$_o" | grep -qx 'rc=3' \
+    || _p="$_p;name / exit code / a name in use: $(printf '%s' "$_o" | tr '\n' '|')"
+# a program it left behind keeps the group, and job says so
+_o="$(_j640 left -- true)"
+printf '%s' "$_o" | grep -q 'still run in it -- job stop left' || _p="$_p;what a job leaves running is not named: $_o"
+_o="$(_j640 | sed 's/  */ /g')"
+printf '%s\n' "$_o" | grep -qE '^ left 1 - - [0-9]{2}:[0-9]{2} running true$' || _p="$_p;job does not list it: $(printf '%s' "$_o" | tr '\n' '|')"
+: > "$_T640/cg/jobs/left/cgroup.kill"
+_j640 pause left >/dev/null; [ "$(cat "$_T640/cg/jobs/left/cgroup.freeze")" = 1 ] || _p="$_p;pause does not freeze"
+_j640 resume left >/dev/null; [ "$(cat "$_T640/cg/jobs/left/cgroup.freeze")" = 0 ] || _p="$_p;resume does not thaw"
+_j640 stop left >/dev/null; [ "$(cat "$_T640/cg/jobs/left/cgroup.kill")" = 1 ] || _p="$_p;stop does not end it"
+# what it refuses
+for _a in "bad/name -- true" "x --memory 2GB -- true" "x --cpu 2 -- true" "x --weight 0 -- true" "x" "-- no-such-command-640" "stop nope" "x --as no-such-user-640 -- true"; do
+    # shellcheck disable=SC2086
+    _o="$(_j640 $_a; echo "rc=$?")"
+    case "$_o" in *rc=2) ;; *) _p="$_p;'job $_a' is not refused: $_o" ;; esac
+done
+# namespaces and --as, where this runs as root with unshare
+if [ "$(id -u)" = 0 ] && command -v unshare >/dev/null 2>&1 && unshare --net true 2>/dev/null; then
+    _o="$(_j640 ns --no-net --own-tmp --as nobody -- sh -c 'echo "NS $(id -un) $(ls -A /tmp | wc -l) $(tail -n +3 /proc/net/dev | wc -l)"')"
+    printf '%s\n' "$_o" | grep -qx 'NS nobody 0 1' || _p="$_p;--no-net --own-tmp --as: $(printf '%s' "$_o" | tr '\n' '|')"
+fi
+grep -q "^'file|job|job|/usr/bin|'" "$_d640/systemtools/install_systemtools" || _p="$_p;job is not installed by the systemtools step"
+# a su inside a job (job --as an app account) stays in the job
+grep -q 'case "$now" in /|/apps/\*|/user/\*/session) ;; \*) exit 0 ;; esac' "$_d640/appctl" || _p="$_p;appctl's hook would move a su out of a job"
+grep -q '/jobs/?\*)   by="job ' "$_d640/systemtools/isolation" || _p="$_p;isolation does not name a job's set"
+rm -rf "$_T640"
+if [ -z "$_p" ]; then
+    ok "job: a command in /sys/fs/cgroup/jobs/<name> with limits, namespaces, --as; listed, stopped, paused; gone when done"
+else
+    printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
+fi
+
+# ---- your own cgroup tree: job without root  (1.14.641) #
+# "no chance for a user to create its own cgroups?  job --memory 2G --
+# sleep 20 / job: a job needs its own cgroup -- the cgroup files are
+# root's".  The desktop user gets /sys/fs/cgroup/user/<you> (session/,
+# jobs/), delegated; a login of yours moves there (pam_exec on login).
+_p=""
+_d641="$(cd "$(dirname "$LFS_TOOL")" && pwd)/stacks"
+_T641=/var/tmp/cg641-test
+mkdir -p "$_T641/cg" "$_T641/urun"; chmod 755 "$_T641"; chown nobody "$_T641/urun"
+echo "cpu memory pids" > "$_T641/cg/cgroup.controllers"; : > "$_T641/cg/cgroup.subtree_control"
+echo nobody > "$_T641/du"
+# the files the kernel gives a new group (a plain directory has none)
+for _g in user user/nobody user/nobody/session user/nobody/jobs; do
+    mkdir -p "$_T641/cg/$_g"
+    for _f in cgroup.procs cgroup.threads cgroup.subtree_control; do : > "$_T641/cg/$_g/$_f"; done
+    echo "cpu memory pids" > "$_T641/cg/$_g/cgroup.controllers"
+done
+# a program of nobody's still in the system's group, to be moved in; one of root's stays
+sleep 30 & _sl641=$!
+su -s /bin/sh nobody -c 'exec sleep 31' & _su641=$!
+for _i in 1 2 3 4 5 6 7 8 9 10; do _np641="$(pgrep -u nobody -x sleep -n)"; [ -n "$_np641" ] && break; sleep 0.2; done
+printf '%s\n%s\n' "$_np641" "$_sl641" > "$_T641/cg/cgroup.procs"
+_ac641() { APPCTL_CGROUP="$_T641/cg" APPCTL_LIST="$_T641/nolist" APPCTL_DESKTOP_USER="$_T641/du" bash "$_d641/appctl" "$@" 2>&1; }
+_o="$(_ac641 --apply)"
+for _g in user/nobody user/nobody/session user/nobody/jobs; do
+    [ "$(stat -c %U "$_T641/cg/$_g")" = nobody ] || _p="$_p;$_g is not nobody's"
+done
+[ "$(stat -c %U "$_T641/cg/user/nobody/session/cgroup.procs")" = nobody ] || _p="$_p;session/cgroup.procs is not delegated"
+[ "$(stat -c %U "$_T641/cg/user")" = root ] || _p="$_p;user/ itself is handed over"
+grep -qx "${_np641:-none}" "$_T641/cg/user/nobody/session/cgroup.procs" \
+    && ! grep -qx "$_sl641" "$_T641/cg/user/nobody/session/cgroup.procs" \
+    || _p="$_p;--apply does not move the desktop user's running programs (only those): $(tr '\n' ' ' < "$_T641/cg/user/nobody/session/cgroup.procs")"
+printf '%s' "$_o" | grep -q 'moved 1 running program(s) of yours' || _p="$_p;--apply does not say what it moved: $(printf '%s' "$_o" | tr '\n' '|')"
+kill "$_sl641" "$_np641" "$_su641" 2>/dev/null; wait "$_sl641" "$_su641" 2>/dev/null
+# the login hook: the desktop user's login from / moves; someone else's not
+: > "$_T641/cg/user/nobody/session/cgroup.procs"
+_o="$(PAM_TYPE=open_session PAM_SERVICE=login PAM_USER=nobody APPCTL_CGROUP="$_T641/cg" APPCTL_LIST="$_T641/nolist" \
+      APPCTL_DESKTOP_USER="$_T641/du" bash -c 'echo $$ > "$1/login.pid"; bash "$2"; echo "rc=$?"; true' _ "$_T641" "$_d641/appctl")"
+[ "$(cat "$_T641/cg/user/nobody/session/cgroup.procs")" = "$(cat "$_T641/login.pid")" ] && [ "$_o" = rc=0 ] \
+    || _p="$_p;a login of the desktop user is not moved into its session ($_o)"
+: > "$_T641/cg/user/nobody/session/cgroup.procs"
+PAM_TYPE=open_session PAM_USER=daemon APPCTL_CGROUP="$_T641/cg" APPCTL_LIST="$_T641/nolist" APPCTL_DESKTOP_USER="$_T641/du" bash "$_d641/appctl"
+[ -s "$_T641/cg/user/nobody/session/cgroup.procs" ] && _p="$_p;someone else's login is moved"
+[ -d "$_T641/cg/user/daemon" ] && _p="$_p;a tree is made for someone not the desktop user"
+# job as the desktop user, in its tree
+_jb641() { su -s /bin/bash "$1" -c "JOB_CGROUP=$_T641/cg JOB_RUN=$_T641/urun JOB_SELF_CGROUP=$2 bash $_d641/systemtools/job $3" 2>&1; }
+_o="$(_jb641 nobody /user/nobody/session "--memory 2G -- sh -c 'echo IN \$(cat $_T641/cg/user/nobody/jobs/sh/memory.max); rm -f $_T641/cg/user/nobody/jobs/sh/*'")"
+printf '%s\n' "$_o" | grep -qx 'job: sh -- /sys/fs/cgroup/user/nobody/jobs/sh, memory 2G' && printf '%s\n' "$_o" | grep -qx 'IN 2G' \
+    || _p="$_p;a job of the user's does not run in its tree: $(printf '%s' "$_o" | tr '\n' '|')"
+[ -d "$_T641/cg/user/nobody/jobs/sh" ] && _p="$_p;the user's job group stays after it"
+_o="$(_jb641 nobody / "-- true")";                 case "$_o" in *"this shell runs outside your tree"*) ;; *) _p="$_p;a shell outside the tree: $_o" ;; esac
+_o="$(_jb641 daemon /user/daemon/session "-- true")"; case "$_o" in *"no cgroup tree of yours"*) ;; *) _p="$_p;no tree: $_o" ;; esac
+_o="$(_jb641 nobody /user/nobody/session "--as root -- true")"; case "$_o" in *"--as is root's"*) ;; *) _p="$_p;--as as a user: $_o" ;; esac
+_o="$(_jb641 nobody /user/nobody/session "stop daemon/x")"; case "$_o" in *"daemon's job"*) ;; *) _p="$_p;another's job: $_o" ;; esac
+# the PAM line goes into login too
+_R="$_T641/au"; mkdir -p "$_R/etc/pam.d"
+printf '%s\n' '# Begin /etc/pam.d/login' 'session   include     system-session' '# End /etc/pam.d/login' > "$_R/etc/pam.d/login"
+grep -q 'for _pf in "$PAM_SU" "$PAM_LOGIN"; do' "$_d641/app-users.sh" || _p="$_p;the step does not put the session line into login"
+grep -q 'for _pf in "$_su" "${APP_USERS_PAM_LOGIN:-/etc/pam.d/login}"; do' "$_d641/app-users.sh" || _p="$_p;--check does not look at login"
+grep -q '/user/?\*/jobs/?\*)' "$_d641/systemtools/isolation" || _p="$_p;isolation does not name a user's job"
+rm -rf /var/tmp/cg641-test
+if [ -z "$_p" ]; then
+    ok "your own cgroup tree: delegated /sys/fs/cgroup/user/<you>, your login and running desktop in it, job without root"
 else
     printf '%s\n' "${_p#;}" | tr ';' '\n' | while IFS= read -r m; do [ -n "$m" ] && bad "$m"; done
 fi

@@ -1,15 +1,18 @@
-1.14.627: audio-service; a linked mic card without UCM
+1.14.641: your own cgroup tree -- job without root
 
-- audio-start is audio-service.  The sway-session step removes its old
-  /usr/bin/audio-start and moves `exec audio-start` in the desktop
-  user's sway config over; logs in $XDG_RUNTIME_DIR/audio-service/.
-- microphone: "spa-acp-tool -c 2 info: failed to probe card: File
-  exists" -- UCM makes the ACP mic a part of the HDA card's setup, and
-  the HDA card runs without UCM, so the mic was on neither.  Then (as
-  root) a wireplumber rule takes the mic card without UCM
-  (/etc/wireplumber/wireplumber.conf.d/51-mic-without-ucm.conf) and
-  wireplumber starts again in the session.
-- Suite: a new block.  970 PASS.
+"no chance for a user to create its own cgroups?"
+
+- appctl gives the desktop user /sys/fs/cgroup/user/<you> (session/,
+  jobs/), delegated: yours to make groups in, its limits root's.  A login
+  of yours is moved into session/ (pam_exec on login, as on su); the
+  app-users step moves the desktop already running there once.
+- job as yourself: /sys/fs/cgroup/user/<you>/jobs/<name>, no root;
+  --no-net and --own-tmp through a user namespace, the command as you.
+  It says what to do when the tree is missing or the shell is outside it.
+  The list shows root's and every user's jobs.
+- app-users: the session line in /etc/pam.d/login too; --check both.
+- isolation names a user's job.
+- Suite: one new block; two follow.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011fX6Wu4ytSyonAjwWr4mSA

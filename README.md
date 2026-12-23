@@ -312,6 +312,47 @@ packagemanager books                 # every cached book and who reads it
 packagemanager books --prune --run   # remove the ones nothing reads
 ```
 
+<!-- man: packagemanager usermanager -->
+### Add a package or an account
+
+One book package, now: `packagemanager install <name> --run` (with its
+missing dependencies). To keep something in a plan, write a stack of your
+own. `make install` never touches a stack file it did not ship.
+
+```
+# /etc/pkgusr/stacks/mine.stack
+include avoid
+book   htop
+git    foo  url=https://github.com/me/foo ref=latest prog=foo \
+            build="meson setup build --prefix=/usr; ninja -C build" \
+            install="ninja -C build install"
+tar    bar  url=https://example.org/bar-{version}.tar.gz pkg=bar-{version}.tar.gz prog=bar
+app    foo  share=display,audio dir=yes run=foo
+```
+
+```sh
+packagemanager stack mine                 # what a run would do
+packagemanager stack mine --run           # build it; a re-run skips what is done
+packagemanager stack mine --status --full # each entry and what it installed
+packagemanager remove foo --run           # take one away again
+```
+
+| Line or option | Means |
+|---|---|
+| `book <name>` | A BLFS page, with its dependencies. `deps=required`: no recommended ones |
+| `git <name> url= ref=` | A repository. `ref=`: a branch, a tag, `latest` (newest release tag), `latest:1.*` (within a series) |
+| `tar <name> url= pkg=` | A release archive. `{version}` in both: the newest release |
+| `build=`, `install=` | Its commands, `;` between them. Default `make all`, `make PREFIX=/usr install` |
+| `prog=`, `have=` | How it is seen as installed: a program, or a file |
+| `needs=` | Book packages built before it |
+| `expect=` | A command that must succeed afterwards |
+| `app <account> ...` | An application account for the program above it (see Application users, lfs-pkgusr(7)) |
+
+Each `book`, `git` and `tar` line becomes its own package user, `p_<name>`.
+An `app` line makes `u_<account>` with a launcher `~/bin/<name>`. The
+stacks that ship (`apps.stack`, `media.stack`, ...) are examples of every
+kind.
+
 ### Programs you develop yourself
 
 You work in your own checkout. A bare copy in `/srv/git` is what gets installed.
@@ -437,6 +478,8 @@ app    browser      name=google share=display,audio dir=yes run="browser-mini ht
 | `name=` | The launcher (`~/bin/<name>` and a menu entry); default the account |
 | `sandbox=no` | Run it without its own namespaces (default: with) |
 | `net=no` | No network in its sandbox (LibreOffice, tesseract) |
+| `memory=4G` | The most its programs may use together |
+| `cpu=200%` | At most two cores (`50%`: half of one) |
 | `desktop=`, `launcher=`, `groups=`, `icon=`, `setup=` | See the header of `apps.stack` |
 
 Each program runs in namespaces of its own (`app-sandbox`, bubblewrap):
@@ -448,9 +491,42 @@ Each program runs in namespaces of its own (`app-sandbox`, bubblewrap):
 - only its own processes, its own System V IPC;
 - no network with `net=no`.
 
+Each account's programs run in a cgroup of their own,
+`/sys/fs/cgroup/apps/<account>`: the launcher's `su` is moved there when it
+starts. `appctl` shows what each account uses, and ends, pauses or resumes
+one as a whole:
+
+```sh
+appctl                  # every account: programs, memory, CPU, limits
+appctl pause youtube    # nothing of it runs until resume
+appctl resume youtube
+appctl stop youtube     # end all its programs
+```
+
 `app-sandbox --show u_<account>` says what one gets. `app_sandbox=no` in
 `/etc/pkgusr/packagemanager.conf` turns it off for every account. Without
 bwrap the program runs as before and says so.
+
+`job` runs one command in a cgroup of its own, and in namespaces if asked:
+
+```sh
+job backup -- rsync -a /home/ /mnt/data/home/    # /sys/fs/cgroup/jobs/backup
+job backup --memory 2G --cpu 200% -- rsync ...    # with limits
+job sandboxed --no-net --own-tmp -- ./script      # no network, its own /tmp
+job                                               # what runs; job stop|pause|resume <name>
+```
+
+It stays in your terminal and its group goes when it ends. Root's jobs go
+to `/sys/fs/cgroup/jobs`. As yourself, a job goes to your own tree,
+`/sys/fs/cgroup/user/<you>/jobs`: the app-users step hands you that tree,
+and your login runs in it. No root needed; `--no-net` and `--own-tmp` work
+too.
+
+`isolation` (from `systemtools`) shows what is in use: the cgroups (builds,
+background work) with their programs, memory, CPU and limits; the programs
+in namespaces of their own, by set, with who made them; and the kernel's
+settings. `isolation <pid|name>` shows one program. As root it sees every
+account.
 
 The browser's accounts are in `sway.stack`, mpv's in `media.stack`,
 LibreOffice's and Claws Mail's in `apps.stack`. One line per launcher; an
@@ -550,18 +626,22 @@ copied to a new interface when `COPY_WPA=yes`. A profile of yours
 (`ifconfig.wlan0` with `IFACE="wlp194s0"` in it) counts for that card, and a
 group a config names for its control socket is created.
 
-`wifi` (from `systemtools`, run as root) joins one network by its name:
+`wifi` (from `systemtools`) joins one network by its name (root through
+`user-service`, below):
 
 ```sh
-wifi new <ssid>          # asks for the password, stores the derived key (0600)
-wifi connect <ssid>      # every step on its own line: card on, join, address, router, name, internet
-wifi list | scan | active | disconnect | down | remove <ssid>
+wifi new [name]          # asks for what is not given; stores the derived key (0600)
+wifi connect <name|nr>   # every step on its own line: card on, join, address, router, name, internet
+wifi list | scan | active | disconnect | down | remove <name|nr>
 ```
 
 A failed step asks: retry, wait until online, keep the router connection
 without internet (exit 2), or disconnect. Without a terminal nothing is asked.
 
-One file per network in `/etc/sysconfig/wpa_supplicant/`. Settings
+One file per network in `/etc/sysconfig/wpa_supplicant/`: `wifi_0001`,
+`wifi_0002`, ... (`wifi list` shows the numbers); the name is inside, so any
+name works. Files named after their network are renumbered by the first
+`wifi` run. Settings
 (`WIFI_IFACE`, `WIFI_MODULE`, `WIFI_PING`, ...) go in `/etc/sysconfig/wifi`.
 
 ### Screens and cursor
@@ -596,6 +676,25 @@ nimgnu. It lists every tool with what it does; `nimgnu_tools <name>` shows
 how to use one. `make install` does not install them; it names the ones that
 changed. Then: `packagemanager stack base --only systemtools --run`.
 
+### Root for your tools: `user-service`
+
+`microphone enable`, `webcam start`, `wifi connect`, `cursor 48`: run them
+as yourself. What needs root asks `user-service`, a small setuid program
+(`4750 root:<you>`: nobody else can run it). `user-service` alone lists what
+it may run.
+
+- The list is root's: `/etc/pkgusr/user-service.conf` (written by the
+  systemtools step), your own lines in `/etc/pkgusr/user-service.local`.
+  A list, or a directory above it, that others can change is not read.
+- Only listed actions with an allowed first argument run. Arguments are
+  letters, digits, space and `._%:+=@,-`: no `/`, no shell characters
+  (a Wi-Fi password: let `wifi new` ask for it).
+- The script must be root's or the package user's the list names
+  (`owner`), changeable by its owner only, in directories only root can
+  change; never yours.
+- It runs with a new environment (fixed `PATH`, `USER_SERVICE_CALLER` = you),
+  without a shell; each call goes to syslog (no passwords).
+
 ---
 
 ### LEDs that stay off
@@ -616,7 +715,9 @@ the bar should not have to:
 - writes `/run/syswatch/battery` and `/run/syswatch/cpu` for the bar.
 
 Warnings go to swbr's FIFO. Settings: `/etc/sysconfig/syswatch`, then
-`/etc/rc.d/init.d/syswatch reload`.
+`/etc/rc.d/init.d/syswatch reload`. Typed, `syswatch` shows what the service
+measured; `syswatch --foreground` runs the watcher in the terminal, and only
+while the service is stopped.
 
 ### Power
 
@@ -713,8 +814,8 @@ enable`.
 Sound: `/etc/sysconfig/audio` says `AUDIO=alsa` (no server, the default),
 `pipewire` or `pulse` — asked by `lfs build-system session` (`lfs config
 audio`) and written into the built system. pipewire and pulseaudio stay installed for the apps
-that link them; nothing starts at boot. `exec audio-service` in the sway
-config starts what `AUDIO` names; `audio-service pulse` once for an app that
+that link them; nothing starts at boot. `exec audio` in the sway
+config starts what `AUDIO` names; `audio pulse` once for an app that
 needs it.
 
 Sound from several programs or accounts at once needs a server: with plain
@@ -726,10 +827,13 @@ ALSA the first program holds the card. Switch:
 makes the server ALSA's default too: it links pipewire's ALSA config into
 `/etc/alsa/conf.d` and turns a `pcm.!default`/`ctl.!default` in
 `/etc/asound.conf` into comments (`AUDIO=alsa` brings them back). Accounts
-need `share=audio`. The internal mic: `microphone enable` loads it and makes
-it the server's default source (as root too); `microphone volume 80%`.
-`pavucontrol` (sway stack) is the mixer then: every program's stream, the
-cards' profiles, the default devices. `alsamixer` only reaches the hardware.
+need `share=audio`. `audio` starts your servers (`audio stop`, `audio
+status`; their logs: `$XDG_RUNTIME_DIR/audio/`). The internal mic:
+`microphone enable` loads it and makes it the server's default source;
+`microphone volume 80%`, `microphone test` (with its level bar).
+`pulsemixer` (sway stack) is the mixer then, in the terminal: every
+program's stream, the cards' profiles, the default devices (`wpctl status`
+too). `alsamixer -c <card>` only reaches the hardware.
 
 Lid, battery and sleeping: see Power, above.
 

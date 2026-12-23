@@ -1,7 +1,7 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.627)
+# AI-modified: Claude Opus 5.5 (1.14.636)
 #
-# microphone -- load the internal digital mic (AMD ACP) on demand.
+# microphone -- the internal mic (AMD ACP): its driver on or off, a test recording, the default source.
 #
 #   microphone enable        load the driver set for this machine's ACP
 #   microphone disable       unload every ACP mic module again
@@ -51,6 +51,15 @@ MODS_ALL="snd_acp3x_rn snd_soc_acp6x_mach snd_soc_ps_mach snd_acp_legacy_mach sn
           snd_sof_amd_rembrandt snd_sof_amd_acp63 snd_sof_amd_acp70 snd_rpl_pci_acp6x
           snd_rn_pci_acp3x snd_pci_acp6x snd_pci_ps snd_acp_pci
           snd_acp_legacy_common snd_acp_config snd_soc_dmic"
+
+# ROOT THROUGH user-service (1.14.629): run as yourself, what needs root
+# asks the setuid helper -- `user-service` lists what it may run.
+as_root() {   # <tool> <args...> -- root already, or this again through user-service
+    [ "$(id -u)" = 0 ] && return 0
+    [ -x /usr/bin/user-service ] && exec /usr/bin/user-service "$@"
+    echo "!! $1 ${2:-} needs root, and there is no user-service here:  su -c '$*'" >&2
+    exit 1
+}
 
 acp_dev() {   # -> the sysfs dir of the first 1022:15e2; empty without one
     local d
@@ -180,7 +189,7 @@ SESSION_USER="" SESSION_RT=""
 find_session() {
     [ "$(id -u)" = 0 ] || return 0
     local u pid rt
-    u="${MIC_DESKTOP_USER:-$(head -n1 /etc/pkgusr/desktop-user 2>/dev/null)}"
+    u="${MIC_DESKTOP_USER:-${USER_SERVICE_CALLER:-$(head -n1 /etc/pkgusr/desktop-user 2>/dev/null)}}"
     [ -n "$u" ] && id "$u" >/dev/null 2>&1 || return 0
     pid="$(pgrep -u "$u" -x pipewire-pulse 2>/dev/null | head -n1)"
     [ -n "$pid" ] || return 0
@@ -255,8 +264,8 @@ wait_source() {   # [seconds] -> the source once the server has it
     done
     return 1
 }
-# WHY THE SERVER HAS NO CARD FOR THE MIC (1.14.625).  "audio-service stop,
-# then audio-service" and still "no card for it".  pipewire's udev monitor
+# WHY THE SERVER HAS NO CARD FOR THE MIC (1.14.625).  "audio stop,
+# then audio" and still "no card for it".  pipewire's udev monitor
 # skips a card
 #   * any of whose PCMs a program holds open (ALSA itself: a dsnoop of
 #     /etc/asound.conf, an arecord, a program started before the switch) --
@@ -285,7 +294,7 @@ card_why_not() {   # <card number> -> one line per reason found
     done
     if ucm_linked "$n"; then
         if grep -qs . "$WP_RULE"; then
-            echo "   UCM makes card$n a part of another card; $WP_RULE takes it without UCM -- wireplumber started before it? audio-service stop, then audio-service"
+            echo "   UCM makes card$n a part of another card; $WP_RULE takes it without UCM -- wireplumber started before it? audio stop, then audio"
         else
             echo "   UCM makes card$n a part of another card (the HDA card, which runs without UCM here) -- microphone enable, as root, has wireplumber take it without UCM"
         fi
@@ -297,15 +306,15 @@ card_why_not() {   # <card number> -> one line per reason found
     return 0
 }
 # WHAT WIREPLUMBER SAID OF THE CARD (1.14.626): it scans the cards and
-# leaves out the ones it cannot use -- in its log, which audio-service keeps
+# leaves out the ones it cannot use -- in its log, which audio keeps
 # in the runtime dir.  Its lines about this card, and where the rest is.
 wp_says() {   # <card number>
     local n="$1" id log
     id="$(mic_card)"
-    log="${MIC_WP_LOG:-${SESSION_RT:-${XDG_RUNTIME_DIR:-/tmp}}/audio-service/wireplumber.log}"
+    log="${MIC_WP_LOG:-${SESSION_RT:-${XDG_RUNTIME_DIR:-/tmp}}/audio/wireplumber.log}"
     if [ ! -r "$log" ]; then
-        echo "   wireplumber's own reason is in its log -- audio-service keeps one from 1.14.626 on:"
-        echo "   audio-service stop, then audio-service (as yourself), then microphone enable again"
+        echo "   wireplumber's own reason is in its log -- audio keeps one from 1.14.626 on:"
+        echo "   audio stop, then audio (as yourself), then microphone enable again"
         return 0
     fi
     echo "   wireplumber ($log):"
@@ -360,7 +369,7 @@ restart_wp() {   # wireplumber again, in the session, with its own environment
     [ -n "$pid" ] || return 1
     mapfile -d '' env < "/proc/$pid/environ" || return 1
     rt="${SESSION_RT:-$(printf '%s\n' "${env[@]}" | sed -n 's/^XDG_RUNTIME_DIR=//p' | head -n1)}"
-    log="${rt:-/tmp}/audio-service/wireplumber.log"
+    log="${rt:-/tmp}/audio/wireplumber.log"
     kill "$pid" 2>/dev/null
     for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
     if [ -n "$SESSION_USER" ]; then
@@ -432,7 +441,7 @@ mic_make_default() {
 server_unreached() {
     local m; m="$(audio_mode)"
     [ -n "$m" ] && [ "$m" != alsa ] && ! server_up \
-        && echo "# AUDIO=$m, and no sound server is running (audio-service, as yourself): this goes to ALSA directly"
+        && echo "# AUDIO=$m, and no sound server is running (audio, as yourself): this goes to ALSA directly"
     return 0
 }
 
@@ -451,10 +460,12 @@ mic_card() {   # -> the ACP capture card's id; MIC_CARD wins
 find_session
 case "$1" in
     "enable")
+        as_root microphone "$@"
         mic_Enable || exit 1
         if server_up; then mic_make_default || exit 1; fi
         ;;
     "disable")
+        as_root microphone "$@"
         mic_Disable
         ;;
     "status")
@@ -478,9 +489,16 @@ case "$1" in
     "test")
         if server_up; then
             src="$(need_source)" || exit 1
+            # THE LEVEL BAR AGAIN (1.14.628): "kinda sad that in the microphone
+            # test command i dont see the ### volume bar".  arecord through
+            # pipewire's ALSA plugin, PIPEWIRE_NODE the mic's source: its -vv
+            # draws the bar, as on plain ALSA.  The file in the runtime dir --
+            # a root-owned /tmp/test-mic.wav was not the user's to overwrite.
+            wav="${SESSION_RT:-${XDG_RUNTIME_DIR:-/tmp}}/test-mic.wav"
             echo "# recording 3 s from $src (the sound server)"
-            as_session timeout 3 pw-record --target "$src" /tmp/test-mic.wav; as_session pw-play /tmp/test-mic.wav
-            exit $?
+            as_session env PIPEWIRE_NODE="$src" arecord -D pipewire -f S16_LE -r 48000 -c 2 -d 3 -vv "$wav" \
+                && as_session aplay -q -D pipewire "$wav"
+            rc=$?; rm -f "$wav"; exit "$rc"
         fi
         server_unreached
         card="$(mic_card)" || { echo "!! no ACP capture card -- microphone enable"; exit 1; }
@@ -502,7 +520,7 @@ case "$1" in
         mic_Volume "${2:-}" || exit 1
         ;;
     "default")
-        server_up || { echo "!! no sound server is running (AUDIO=$(audio_mode); audio-service, as yourself) -- without one, microphone config makes the ALSA default"; exit 1; }
+        server_up || { echo "!! no sound server is running (AUDIO=$(audio_mode); audio, as yourself) -- without one, microphone config makes the ALSA default"; exit 1; }
         mic_make_default || exit 1
         ;;
     "config")
@@ -512,6 +530,7 @@ case "$1" in
         arecord -f S16_LE -r 44100 -d 3 -vv /tmp/test-mic.wav && aplay /tmp/test-mic.wav
         ;;
     "reroute")
+        as_root microphone "$@"
         shift 1;
         case "$1" in
             "disable")

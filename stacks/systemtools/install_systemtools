@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.612)
+# AI-modified: Claude Opus 5.5 (1.14.640)
 ############################################
 ### systemtools -- the system tools, under one package user
 ### (the listing command is named after the system: <collector_prefix>_tools,
@@ -22,9 +22,9 @@ url=''
 link=''
 pkg=''
 md5_sum=''
-info='Personal scripts and programs: the seatd-user wrapper, sway_start, the wifi script, the webcam, microphone and lid switches, and the sway helper programs.'
+info='Personal scripts and programs: the seatd-user wrapper, user-service, sway_start, the wifi script, the webcam, microphone and lid switches, and the sway helper programs.'
 installed_content=('installed_programs')
-installed_programs='wifi, sway_start, webcam, microphone, lid, zzz, syswatch, image_to_text, cursor, mirror, make_beep, <collector_prefix>_tools'
+installed_programs='wifi, sway_start, webcam, microphone, lid, zzz, syswatch, image_to_text, cursor, mirror, make_beep, isolation, job, user-service, <collector_prefix>_tools'
 
 # ---------------------------------------------------------------------------
 # SOURCES -- one line per thing.  Fields, separated by '|':
@@ -33,6 +33,8 @@ installed_programs='wifi, sway_start, webcam, microphone, lid, zzz, syswatch, im
 #            git   = a repository; cloned, then BUILD runs in it
 #            file  = a file shipped NEXT TO THIS SCRIPT (stacks/systemtools/),
 #                    url is its name there; installed as-is
+#            cc    = a C file shipped next to this script, url its name;
+#                    BUILD runs in a copy of it and writes $OUT/<name>
 #     name   what it is called once installed
 #     url    where it comes from  (a file:// path works offline)
 #     dest   where it goes        (a directory, or empty for /usr/bin)
@@ -49,13 +51,16 @@ SOURCES=(
 # one wpa_supplicant, its own dhcpcd, `wifi remove`, passwords stored as
 # wpa_passphrase keys.  The old copy came from scripts/Administration/wifi.
 'file|wifi|wifi|/usr/bin|'
-# sway_start: starts sway through your seatd wrapper (the `sway` alias)
+# sway_start: starts sway through your seatd wrapper (the `sway` alias).
 'raw|sway_start|https://git.christianimmanuel.de/scripts/raw/Administration/sway_start|/usr/bin|'
 # Camera and microphone stay unloaded until switched on: `webcam enable`,
-# `microphone enable` load the modules, `disable` removes them again.  Root
-# runs them (modprobe), so they go to /usr/sbin, where they were by hand.
-'file|webcam|webcam|/usr/sbin|'
-'file|microphone|microphone|/usr/sbin|'
+# `microphone enable` load the modules, `disable` removes them again.  They
+# need root (modprobe) and ask user-service for it (1.14.629), so they are
+# /usr/bin's (1.14.636): /usr/sbin is on root's PATH only, and `microphone`
+# typed as you was "command not found".  The old /usr/sbin copies go with
+# the next run (they are no longer in SOURCES).
+'file|webcam|webcam|/usr/bin|'
+'file|microphone|microphone|/usr/bin|'
 # lid on/off: suspend on close, or keep working -- the desktop user runs it
 'file|lid|lid|/usr/bin|'
 # zzz: suspend or hibernate now, and `zzz status` -- the power group (1.14.572)
@@ -73,11 +78,21 @@ SOURCES=(
 'file|mirror|mirror|/usr/bin|'
 # make_beep: a warm warning sound -- `make; make_beep` (1.14.603)
 'file|make_beep|make_beep|/usr/bin|'
+# isolation: the cgroups and namespaces in use, one program's, the kernel's
+# settings -- read only (1.14.635)
+'file|isolation|isolation|/usr/bin|'
+# job: a command in a cgroup of its own (and namespaces): job backup -- rsync
+# ... shows in `job`, isolation and a bar reading /sys/fs/cgroup/jobs (1.14.640)
+'file|job|job|/usr/bin|'
 # systemtools: these tools and the system's, each with what it does
 # (1.14.595).  Installed as <collector_prefix>_tools -- nimgnu_tools on
 # nimgnu (1.14.603)
 'file|systemtools|systemtools|/usr/bin|'
-# seatd-user: the seat for sway, yours alone -- setuid, compiled for you
+# user-service: runs the root actions you may run (microphone, webcam, wifi ...): user-service lists them.
+# Setuid, one root-owned list of them (/etc/pkgusr/user-service.conf); the
+# tools ask for it themselves (1.14.629).
+'cc|user-service|user-service.c|/usr/bin|gcc -O2 -Wall -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -pie -Wl,-z,relro,-z,now user-service.c -o $OUT/user-service'
+# seatd-user: the seat for sway, yours alone -- setuid, compiled for you.
 'tar|seatd-user|https://git.christianimmanuel.de/sway/seatd-user/archive/seatd-user.tar.gz|/usr/bin|gcc seatd-user.c -DSEATD_USER=$DESKTOP_USER -o $OUT/seatd-$DESKTOP_USER'
 # The sway helpers.  They are separate package users today; move them here by
 # uncommenting, then `packagemanager remove swas swov swbr browser`.
@@ -141,6 +156,11 @@ build_pkg() {
                 local _here="${PKGUSR_ETC:-/etc/pkgusr}/stacks/systemtools"
                 cp -f "$_here/$url" "$OUT/$nm" || { echo "!! missing $_here/$url"; return 1; }
                 chmod 755 "$OUT/$nm" ;;
+            cc)
+                local _cdir="${PKGUSR_ETC:-/etc/pkgusr}/stacks/systemtools"
+                rm -rf "$d"; mkdir -p "$d"
+                cp -f "$_cdir/$url" "$d/" || { echo "!! missing $_cdir/$url"; return 1; }
+                ( cd "$d" && eval "$build" ) || return 1 ;;
             tar)
                 rm -rf "$d"; mkdir -p "$d"
                 _net "" wget -q -O "$d/pkg.tar.gz" "$url" || { echo "!! fetch failed: $url"; return 1; }
@@ -195,7 +215,7 @@ install_pkg() {
     done
     printf '%s\n' "${got[@]}" > "$list"
     echo
-    echo "## /usr/bin/seatd-$DESKTOP_USER must be setuid root, group $DESKTOP_USER."
+    echo "## /usr/bin/seatd-$DESKTOP_USER and /usr/bin/user-service must be setuid root, group $DESKTOP_USER."
     echo "## A package user cannot set that bit -- the wrapper records the"
     echo "## request and the build reports it; the systemtools step applies it."
 }

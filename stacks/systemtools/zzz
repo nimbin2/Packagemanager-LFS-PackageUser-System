@@ -1,7 +1,7 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.619)
+# AI-modified: Claude Opus 5.5 (1.14.636)
 #
-# zzz -- sleep now.
+# zzz -- suspend or hibernate now; zzz status: what this machine can do.
 #
 #   zzz                   suspend: the RAM stays powered, back in a second
 #   zzz hibernate         the RAM to swap, then off; back at the next power-on

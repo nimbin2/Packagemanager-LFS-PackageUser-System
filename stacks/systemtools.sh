@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.620)
+# AI-modified: Claude Opus 5.5 (1.14.629)
 # systemtools.sh -- install the system tools under ONE package user.
 #
 # The work is in stacks/systemtools/install_systemtools, an ordinary package-
@@ -48,14 +48,21 @@ fi
 # stacks/systemtools/ runs this step again, the old wrapper was REMOVED
 # here, the build after it failed -- and sway had no seat.  Now a failed
 # build puts the old one back.
-w="/usr/bin/seatd-$u"
-prev="$w.prev"
-if [ -e "$w" ] && [ "$(stat -c %U "$w")" != "$acct" ]; then
-    mv -f "$w" "$prev" && echo "# moved the old $w aside (root-owned; the build replaces it)"
-fi
-keep_old() {   # no new wrapper: the old one back, as it was
-    [ ! -e "$w" ] && [ -e "$prev" ] && mv -f "$prev" "$w" \
-        && echo "!! the previous $w is back -- sway keeps its seat"
+#
+# THE SETUID PROGRAMS, ONE LIST (1.14.629): the seat wrapper and
+# user-service, each moved aside, put back, and given its bit alike.
+SUID_FILES=("/usr/bin/seatd-$u" /usr/bin/user-service)
+for w in "${SUID_FILES[@]}"; do
+    if [ -e "$w" ] && [ "$(stat -c %U "$w")" != "$acct" ]; then
+        mv -f "$w" "$w.prev" && echo "# moved the old $w aside (root-owned; the build replaces it)"
+    fi
+done
+keep_old() {   # no new one: the old one back, as it was
+    local w
+    for w in "${SUID_FILES[@]}"; do
+        [ ! -e "$w" ] && [ -e "$w.prev" ] && mv -f "$w.prev" "$w" \
+            && echo "!! the previous $w is back"
+    done
     return 0
 }
 
@@ -93,15 +100,31 @@ fi
 DESKTOP_USER="$u" SYSTEMTOOLS_NAME="$pkg" lfs-helper pm-install "$acct" "$script" \
     || { keep_old; exit 1; }
 
-# 6. the setuid bit: root's job, refused to the package user on purpose
-if [ -f "$w" ]; then
-    chown root:"$u" "$w" && chmod 4750 "$w" \
-        && echo "# $w  -> $(stat -c '%a %U:%G' "$w")"
-    rm -f "$prev"
-else
-    echo "!! $w was not installed -- see the build output above"
-    keep_old
-    exit 1
+# 6. the setuid bit: root's job, refused to the package user on purpose.
+#    4750 root:<user>: the desktop user alone runs them.
+for w in "${SUID_FILES[@]}"; do
+    if [ -f "$w" ]; then
+        chown root:"$u" "$w" && chmod 4750 "$w" \
+            && echo "# $w  -> $(stat -c '%a %U:%G' "$w")"
+        rm -f "$w.prev"
+    else
+        echo "!! $w was not installed -- see the build output above"
+        keep_old
+        exit 1
+    fi
+done
+# 6a. what user-service may run: root's list, written from the shipped one
+#     on every run (yours: /etc/pkgusr/user-service.local, also root's)
+#     -- plus `owner <the package user>`: the scripts are its files, and
+#     user-service runs no other account's but root's.  The desktop-user
+#     file is what user-service checks the caller against: root's alone.
+_usc="$(dirname "$script")/user-service.conf"
+if [ -f "$_usc" ]; then
+    _ust="$(mktemp)" && { cat "$_usc"; printf '\n# the scripts are this package user'"'"'s (the systemtools step)\nowner %s\n' "$acct"; } > "$_ust" \
+        && install -o root -g root -m 644 "$_ust" /etc/pkgusr/user-service.conf \
+        && echo "# /etc/pkgusr/user-service.conf: $(grep -cE '^[a-z]' "$_usc") action(s), scripts of $acct -- user-service lists them"
+    rm -f "$_ust"
+    chown root:root /etc/pkgusr/desktop-user && chmod 644 /etc/pkgusr/desktop-user
 fi
 
 # 6b. cursor: a setting that exists is handed to the desktop user -- no

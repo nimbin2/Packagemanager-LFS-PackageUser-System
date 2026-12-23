@@ -2,7 +2,7 @@
 #
 # packagemanager -- manage packages under the LFS/BLFS "pkgusr" model.
 # Copyright (C) 2025  packagemanager contributors
-# AI-modified: Claude Opus 5.5 (1.14.627)
+# AI-modified: Claude Opus 5.5 (1.14.641)
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -49,6 +49,7 @@ Design decisions still open:
 
 import argparse
 import hashlib
+import html
 import glob
 import json
 import os
@@ -59,6 +60,27 @@ import stat
 import subprocess
 import sys
 import time
+
+# CTRL+C IS ONE LINE (1.14.636): "if i press ctrl+c while the packagemanager
+# script is running i get an ugly python error".  Interrupted while the
+# script still loads (before main's own handler), or a second time while it
+# cleans up or Python waits for its threads to end (stack update asks the
+# remotes in parallel): no traceback -- one line, exit 130.
+def _interrupted(*_a):
+    try:
+        sys.stderr.write("\n%s: interrupted\n" % os.path.basename(sys.argv[0]))
+        sys.stderr.flush()
+    finally:
+        os._exit(130)
+
+
+def _excepthook(t, v, tb, _hook=sys.excepthook):
+    if issubclass(t, KeyboardInterrupt):
+        _interrupted()
+    _hook(t, v, tb)
+
+
+sys.excepthook = _excepthook
 
 try:
     import readline  # enables arrow-key line editing in input() prompts
@@ -158,7 +180,7 @@ TMP_DIR = "/tmp/packagemanager"
 CONFIG_PATH = os.environ.get("PKGUSR_CONFIG", "/etc/pkgusr/packagemanager.conf")
 # Version stamps.  Bump PLAN_VERSION when the cached dry-run plan structure
 # changes (so stale plans are ignored); TOOL_VERSION is the program version.
-TOOL_VERSION = "1.14.627"
+TOOL_VERSION = "1.14.641"
 
 
 def _build_id():
@@ -1921,6 +1943,44 @@ def _about_text(info):
     return ""
 
 
+_LFS_BOOK_TEXT = {}
+
+
+def _lfs_description(name):
+    """The LFS book's own line for a package it builds: "The Shadow package
+    contains programs for handling passwords in a secure way."  From the book
+    the system was built from (build_book, else the default)."""
+    if "text" not in _LFS_BOOK_TEXT:
+        _LFS_BOOK_TEXT["text"] = ""
+        cfg = _shared_lfs_config()
+        ver = cfg.get("build_book") or cfg.get("default")
+        for cand in (os.environ.get("LFS_STORE"), "/usr/share/lfs"):
+            if cand and ver:
+                f = os.path.join(cand, "books", "LFS-BOOK-%s-NOCHUNKS.html" % ver)
+                try:
+                    _LFS_BOOK_TEXT["text"] = open(f, encoding="utf-8", errors="replace").read()
+                    break
+                except OSError:
+                    continue
+    m = re.search(r"The %s package (?:contains|provides|is)\b[^<]*?\.(?=\s|<|$)" % re.escape(name),
+                  _LFS_BOOK_TEXT["text"], re.I)
+    return html.unescape(re.sub(r"\s+", " ", m.group(0))).strip() if m else ""
+
+
+def _about_for(name, info):
+    """WHAT IT IS, not what its page says first (1.14.633).  "that info is
+    trash" -- `info shadow` said "Shadow was indeed installed in LFS and there
+    is no reason to reinstall it unless you installed Linux-PAM ...": BLFS's
+    page opens with that note, not with what shadow is.  The page's own
+    "The <X> package contains ..." sentence; else the LFS book's; else the
+    first paragraph, as before."""
+    t = str(info or "").replace("\\n", "\n")
+    m = re.search(r"\bThe [\w.+-]+ (?:package|library|module) (?:contains|provides|is)\b[^\n]*?\.(?=\s|$)", t)
+    if m:
+        return m.group(0).strip()
+    return _lfs_description(name) or _about_text(info)
+
+
 def _stacks_defining(name):
     """[(stack, in_use)] -- the stacks whose OWN file has an entry for this
     package (not the ones that only include it); in_use when that stack has
@@ -2068,10 +2128,22 @@ def print_package_info(u, entries, vmaps, remote=True, book=True):
             txt += "  -- not built yet:  packagemanager stack %s --only %s --run" % (used[0], n)
         _info_row("stack", txt)
     if installed:
-        files = count_pkg_files(u.pkg_list)
-        _info_row("account", "%s, %s, %s%s" % (
-            pkgusr_name(n), ("uid %s" % u.uid) if u.has_user else "no account",
-            u.home or "no home", (", %d file(s)" % files) if files else ""))
+        files = count_pkg_files(u.pkg_list or _pkg_file_list(n))
+        # one statement, not a comma list that wraps "129 / file(s)" (1.14.633)
+        _info_row("account", "%s%s: %s in %s" % (
+            pkgusr_name(n), (" (uid %s)" % u.uid) if u.has_user else " (no account)",
+            ("%d files" % files) if files else "no files recorded", u.home or "no home"))
+        # when, and by what: the stack entry that ran it (1.14.625's record)
+        when = _built_when(u.home)[0] if u.home else None
+        se = _stack_entry_of(pkgusr_name(n))
+        if when or se:
+            by = ((", by stack %s: %s %s" % se) if se else
+                  ", by the LFS build" if (how or "").startswith("LFS book") else "")
+            stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(when)) if when else ""
+            _info_row("built", (stamp + by).lstrip(", "))
+        progs = _pkg_programs(pkgusr_name(n))
+        if progs:
+            _info_row("programs", " ".join(progs[:14]) + (" ... (%d)" % len(progs) if len(progs) > 14 else ""))
         _routine = ("all installed_* targets present", "recorded files present",
                     "its script names no verifiable target")
         if vst != "installed":
@@ -2079,14 +2151,23 @@ def print_package_info(u, entries, vmaps, remote=True, book=True):
             _info_row("", "packagemanager verify %s" % n)
         elif why and not any(r in why for r in _routine):
             _info_row("check", "ok -- " + why)
-    about = _about_text(m.get("info")) or _about_text((bi or {}).get("info"))
+    about = _about_for(n, m.get("info") or (bi or {}).get("info"))
     _info_row("about", about)
     link = url or (bi or {}).get("link")
     md5 = m.get("md5_sum") or (bi or {}).get("md5")
     _info_row("download", (link + ("   md5 " + md5 if md5 else "")) if link else None)
+    # EACH DEPENDENCY WITH ITS STATE HERE (1.14.633): "required Linux-PAM"
+    # said nothing about whether it is.
+    _inst = None
     for k in ("required", "recommended", "optional"):
         v = m.get(k) if installed else (bi or {}).get(k)
-        _info_row(k, v if isinstance(v, list) else (v or None))
+        v = v if isinstance(v, list) else ([v] if v else [])
+        if not v:
+            continue
+        if _inst is None:
+            _inst = _pkg_dirs()
+        _info_row(k, ["%s (%s)" % (d, "installed" if _resolve_dep(d, _inst) else "not installed")
+                      for d in v])
     if installed and m.get("install_groups"):
         _info_row("groups", m.get("install_groups"))
     if not installed and not stk:
@@ -10726,6 +10807,40 @@ def _first_installed(home):
     return when
 
 
+def _late_since(t0):
+    """WHAT THIS RUN MADE LATE (1.14.632).  "what about that last optional
+    features message? ... is it something i shall care about? why constantly
+    inform?" -- every stack run ended with the same two lines, a single
+    script (pulsemixer) as much as a library half the desktop could use.
+    Now the question is asked, not printed: the packages first installed
+    since <t0>, and the ones built before them that list one of them as
+    recommended or optional -- built without it.  Documentation and build
+    tools do not count.  Nothing new: nothing is read.
+    -> [(package, ["dep (kind)", ...])]"""
+    installed = _pkg_dirs()
+    new = {n for n, h in installed.items() if (_first_installed(h) or 0) >= t0}
+    if not new:
+        return []
+    out = []
+    for name, home in sorted(installed.items()):
+        when, _src = _built_when(home)
+        if when is None:
+            continue
+        deps = []
+        for kind in ("recommended", "optional"):
+            for dep in _script_deps(home).get(kind, []):
+                got = _resolve_dep(dep, installed)
+                if got is None or got == name or got not in new \
+                        or got in _DOC_DEPS or got in _TOOL_DEPS:
+                    continue
+                fi = _first_installed(installed[got])
+                if fi and when < fi - 60:
+                    deps.append("%s (%s)" % (got, kind))
+        if deps:
+            out.append((name, deps))
+    return out
+
+
 def _script_deps(home):
     """required/recommended/optional, as the page declared them."""
     out = {}
@@ -11318,16 +11433,15 @@ def cmd_late_deps(args):
         print("")
         printInfo("could not match to an installed package (so not checked): %s"
                   % ", ".join(sorted(unresolved)))
+        printInfo("  mostly not installed -- nothing built before them.  A name you know"
+                  " IS installed is worth reporting: an edge this cannot see.")
     elif unresolved:
+        # ONE LINE (1.14.636): four lines on every run, after "so we are
+        # good now?" -- for names that are simply not installed.  The why
+        # comes with the list (--verbose).
         print("")
-        printInfo("%d dependency name(s) match no INSTALLED package"
-                  " (--verbose lists them)." % len(unresolved))
-        printInfo("  Mostly that means they are not installed, which is"
-                  " nothing to fix -- a package")
-        printInfo("  that is not there cannot have been built after anything."
-                  "  A name you know IS")
-        printInfo("  installed appearing there is worth reporting: it is an"
-                  " edge this cannot see.")
+        printInfo("%d dependency name(s) are not installed packages -- nothing to"
+                  " rebuild for them (--verbose lists them)" % len(unresolved))
     if nodate:
         printInfo("%d package(s) have no pkg.lst and no install_last date"
                   % len(nodate))
@@ -15937,7 +16051,10 @@ _APP_KEYS = {"name": None, "run": None, "share": "slim", "dir": "yes",
              "setup": None, "when": None, "private": "no",
              # its own namespaces (1.14.599, stacks/app-sandbox): sandbox=no
              # runs it as before; net=no gives it no network
-             "sandbox": "yes", "net": "yes"}
+             "sandbox": "yes", "net": "yes",
+             # its cgroup's limits (1.14.637, stacks/appctl): memory=4G is
+             # the most it may use, cpu=200% at most two cores
+             "memory": "", "cpu": ""}
 
 
 def _entry_key(e):
@@ -15974,6 +16091,12 @@ def _app_entry_check(path, n, target, opts):
         if opts.get(k, "yes") not in ("yes", "no"):
             raise ValueError("%s:%d: app %s: %s= is yes or no"
                              % (path, n, target, k))
+    if opts.get("memory") and not re.fullmatch(r"[1-9][0-9]*[KMGT]?", opts["memory"]):
+        raise ValueError("%s:%d: app %s: memory=%s is a size: 4G, 512M"
+                         % (path, n, target, opts["memory"]))
+    if opts.get("cpu") and not re.fullmatch(r"[1-9][0-9]*%", opts["cpu"]):
+        raise ValueError("%s:%d: app %s: cpu=%s is a share of one core: 50%%, 200%%"
+                         % (path, n, target, opts["cpu"]))
 
 
 def _app_sum(e):
@@ -16016,10 +16139,12 @@ def _app_line(e):
     o = e["opts"]
     f = lambda k: o.get(k) if o.get(k) not in (None, "") else (_APP_KEYS[k] or "")
     run = o.get("run") or "-"
-    # private | sandbox | net after icon, as far as one is not the default:
-    # a line that names none of them reads as it always did
-    tail = [str(o.get(k, _APP_KEYS[k])).lower() for k in ("private", "sandbox", "net")]
-    while tail and tail[-1] == _APP_KEYS[("private", "sandbox", "net")[len(tail) - 1]]:
+    # private | sandbox | net | memory | cpu after icon, as far as one is not
+    # the default: a line that names none of them reads as it always did
+    _tk = ("private", "sandbox", "net", "memory", "cpu")
+    tail = [str(o.get(k, _APP_KEYS[k])) for k in _tk]
+    tail = [t.lower() if k in ("private", "sandbox", "net") else t for k, t in zip(_tk, tail)]
+    while tail and tail[-1] == _APP_KEYS[_tk[len(tail) - 1]]:
         tail.pop()
     return " | ".join([e["target"], o.get("name") or "", run, f("share"),
                        f("dir"), f("desktop"), f("launcher"), f("groups"),
@@ -16296,11 +16421,38 @@ def _stack_entry_of(acct):
     return tuple(parts) if len(parts) == 3 else None
 
 
+def _pkg_file_list(name):
+    """THE FILE LIST OF A PACKAGE, wherever it is (1.14.637): its pkg.lst, or
+    -- for most -- lfs-helper's manifests/<name>.files (what is_installed
+    reads too).  "WHAT IT INSTALLED: -" for mpv, webkitgtk, btrfs-progs:
+    only pkg.lst was read.  None when neither has a line."""
+    home = pkgusr_home(name)
+    cands = [os.path.join(home, "pkg.lst")]
+    acct = os.path.basename(home.rstrip("/"))
+    bare = unprefix_pkgusr(acct)
+    states = [c for c in dict.fromkeys([
+        os.environ.get("LFS_PKGUSR_DIR") or "", os.path.join(BASE_DIR, "lfs-pkgusr"),
+        os.path.join(os.path.dirname(os.path.dirname(home.rstrip("/"))), "lfs-pkgusr"),
+        "/usr/src/lfs-pkgusr"]) if c and os.path.isdir(c)]
+    cands += [os.path.join(st, "manifests", n + ".files")
+              for st in states for n in dict.fromkeys((bare, acct))]
+    for c in cands:
+        try:
+            if os.path.getsize(c) > 0:
+                return c
+        except OSError:
+            pass
+    return None
+
+
 def _pkg_programs(acct):
-    """The programs in a package user's pkg.lst (files in a bin or sbin)."""
+    """The programs in a package's file list (files in a bin or sbin)."""
     out = set()
+    lst = _pkg_file_list(acct)
+    if not lst:
+        return []
     try:
-        with open(os.path.join(pkgusr_home(acct), "pkg.lst"), errors="replace") as f:
+        with open(lst, errors="replace") as f:
             for line in f:
                 m = re.search(r"/s?bin/([^/\s]+)$", line.strip())
                 if m:
@@ -16916,11 +17068,13 @@ def _stack_entry_installed(e):
     return True
 
 
-def _book_view(name, vmaps):
-    """(installed, available, source, state) of a book package."""
-    u = gather_user(name)
-    ok = u.state == "installed"
-    inst = (_nv_version(u.version) if u.version else "?") if ok else "-"
+def _own_book_nv(name, vmaps):
+    """(name-version, source label) of a package in ITS OWN book: machine.conf
+    `book =`, a stack's from-book for its entries, the book that built it --
+    else the default book, and svn for a page the default book lacks.  What
+    `stack update` and `stack --status` judge a dependency against
+    (1.14.636): "Dependencies OUTSIDE this file stay on the default book".
+    (None, label) where no book has it."""
     bf = _book_override(name) or _default_book_file()
     if bf not in vmaps:
         try:
@@ -16930,13 +17084,21 @@ def _book_view(name, vmaps):
     bnv = _map_lookup(vmaps[bf], [name]) if vmaps[bf] else None
     src = _book_label(bf) if bf else "book"
     if not bnv:
-        # the svn (SysV) book, where the build book has no page
         try:
             _sv = _svn_page_version(name)
         except Exception:
             _sv = None
         if _sv:
             bnv, src = _sv, "svn"
+    return bnv, src
+
+
+def _book_view(name, vmaps):
+    """(installed, available, source, state) of a book package."""
+    u = gather_user(name)
+    ok = u.state == "installed"
+    inst = (_nv_version(u.version) if u.version else "?") if ok else "-"
+    bnv, src = _own_book_nv(name, vmaps)
     if not bnv:
         return (inst, "-", src, "installed" if ok else "not in book")
     i, a, s = _book_state(u, bnv)
@@ -16954,9 +17116,14 @@ def _lfs_built(n):
 
 def _pkg_state(a, v):
     """(installed, available, state) of a package in a stack's list: one the
-    LFS book built against the LFS book (what `info` says), any other
+    LFS book built against the LFS book (what `info` says), one a git entry
+    built by its git entry -- not the book's page (1.14.637: "sdl3  sdl3-git
+    3.4.14  newer than book", sway.stack builds it from git) -- any other
     against the book version v."""
     u = gather_user(a)
+    if u.state == "installed" and not _build_label(u):
+        if _installed_var(a, "is_git") == "1":
+            return (_installed_var(a, "git_ref") or "git", "-", "from git")
     if u.state == "installed" and not _build_label(u) and _lfs_built(a):
         rows, _bk = _lfs_versions()
         row = rows.get(a.lower())
@@ -17332,10 +17499,20 @@ def _stack_update(name, path, args):
     if _nbook:
         printInfo("  walking what %d book entr%s pulled in ..."
                   % (_nbook, "y" if _nbook == 1 else "ies"))
-    _pk, _avoided = _stack_dep_packages(_real, _avoid)
+    # one line for the walk, not one "<entry>: read from <book>" per entry
+    _QUIET_BOOK_NOTES[0] = True
+    try:
+        _pk, _avoided = _stack_dep_packages(_real, _avoid)
+    finally:
+        _QUIET_BOOK_NOTES[0] = False
     _vm = {}
-    dep_rows = [["dep", a] + list(_book_view(a, _vm))
-                for a, _nv in _pk if a.lower() not in _named]
+    dep_rows = []
+    for a, _nv in _pk:
+        if a.lower() in _named:
+            continue
+        _bnv, _src = _own_book_nv(a, _vm)
+        _i, _av, _st = _pkg_state(a, _bnv)
+        dep_rows.append(["dep", a, _i, _av, _src, _st])
     rows = rows + dep_rows
     upd = [r for r in rows if r[-1] == "update available"]
     printHeader("update: stack %s" % name)
@@ -17362,9 +17539,15 @@ def _stack_update(name, path, args):
     _pin = [r[1] for r in rows if r[0] == "tar" and r[4] == "tarball"]
     if _pin:
         printInfo("  fixed version, no release list to ask: %s" % ", ".join(_pin))
-    _miss = [r[1] for r in rows if r[-1] in ("not installed", "not run")]
+    # WHAT A RUN WOULD BUILD, as `--status` counts it (1.14.636): "not
+    # built yet: 30" beside "22 of 22 done, 192/192" -- the 30 were
+    # recommended by packages that were there before the stack, so no plan
+    # built them, and no run will.
+    _walk = [(a, v, _DEP_OWNER.get(a, ""), sorted(_DEP_BY.get(a, ()))) for a, v in _pk]
+    _cnt, _miss = _stack_pkg_counts(name, [(e, "") for e in _real], _stack_done_any(path), _walk)
     if _miss:
-        printInfo("  not built yet: %d  (packagemanager stack build %s --run)" % (len(_miss), name))
+        printInfo("  not built yet: %d (%s%s)  -- packagemanager stack build %s --run"
+                  % (len(_miss), ", ".join(_miss[:5]), " ..." if len(_miss) > 5 else "", name))
     _ni = [r[1] for r in rows if r[-1] == "not in book"]
     if _ni:
         printInfo("  in no book: %s" % ", ".join(_ni))
@@ -17461,6 +17644,7 @@ def _list_stacks():
         _bv = book_versions_all() or {}
     except Exception:
         _bv = {}
+    _vm_list = {}
     try:
         cols = shutil.get_terminal_size((100, 24)).columns
     except Exception:
@@ -17490,13 +17674,19 @@ def _list_stacks():
                 done_s = "%d/%d" % (done, len(entries))
                 upd = "-"
                 if _bv:
+                    # THE JUDGEMENT --status MAKES (1.14.637): each entry
+                    # against its own book (media's from-book svn), and only
+                    # "update available" -- "there still is something off
+                    # with the update info": base 1, network 1, media 9 here,
+                    # beside --status saying every one current but webkitgtk.
+                    # Any difference counted, a linux-pam 1.7.4 NEWER than
+                    # the default book's 1.7.2 too, and media's svn builds.
                     old_n = 0
                     for e in entries:
                         if e["kind"] != "book":
                             continue
-                        want = _bv.get(e["target"]) or _bv.get(e["target"].lower())
-                        have = gather_user(e["target"]).version if want else None
-                        if want and have and not _same_version(want, have):
+                        _bnv = _own_book_nv(e["target"], _vm_list)[0]
+                        if _bnv and _pkg_state(e["target"], _bnv)[2] == "update available":
                             old_n += 1
                     upd = str(old_n)
             if name == "avoid":
@@ -17514,6 +17704,11 @@ def _list_stacks():
     printInfo("  how far:       packagemanager stack status <name>")
     printInfo("  build it:      packagemanager stack build <name> --run")
     printInfo("  update it:     packagemanager stack update <name> --run")
+    # WHERE TO ADD ONE'S OWN (1.14.636): "do we have a clear info on how i
+    # would install a new package? ... so that i easily can add something
+    # also i wasnt using it for a month or so.."
+    printInfo("  add your own:  %s/<name>.stack -- man lfs-pkgusr, \"Add a package or an account\""
+              % _installed_stacks_dir())
     printInfo("  (DONE: entries built; UPDATES: book entries the book has newer"
               " -- `stack show` also asks git and release sites)")
     if not _bv:
@@ -18369,7 +18564,15 @@ def cmd_stack(args):
         # "we say that shadow needs an update, but the info command says
         # that its fine" -- this list asked install_tag, the table the BLFS
         # book, `info` the LFS book shadow was built from.
-        _pstate = {(a, v): _pkg_state(a, v) for a, v in pkgs}
+        # A DEPENDENCY AGAINST ITS OWN BOOK (1.14.636).  "84 installed older
+        # than the book" while `stack media update` found 1: the walk reads
+        # the entries' svn pages, and their dependencies' versions came from
+        # svn too -- but the stack's rule is "Dependencies OUTSIDE this file
+        # stay on the default book", and `update` judged them so.
+        _own = {e["target"].lower() for e, _st in rows if e["kind"] == "book"}
+        _vm = {}
+        _pstate = {(a, v): _pkg_state(a, v if a.lower() in _own else _own_book_nv(a, _vm)[0])
+                   for a, v in pkgs}
         behind = [a for (a, v) in done_pkgs if _pstate[(a, v)][2] == "update available"]
         # ONE SUMMARY, THE TABLE'S NUMBERS (1.14.580).  "the --status output
         # does not look clean, the last part (to build) is not clear why its
@@ -18417,7 +18620,7 @@ def cmd_stack(args):
                 nm = _app_label(e) if k == "app" else e["target"]
                 dn = st == "done (stack cache)" or _entry_key(e) in _done_any
                 accts = list(_recs.get((k, nm), []))
-                if k in ("book", "git", "tar") and os.path.isfile(os.path.join(pkgusr_home(nm), "pkg.lst")):
+                if k in ("book", "git", "tar") and _pkg_file_list(nm):
                     accts = [pkgusr_name(nm)] + [a for a in accts if a != pkgusr_name(nm)]
                 what = []
                 for a in accts:
@@ -18434,8 +18637,20 @@ def cmd_stack(args):
             print("  a file's package and entry:  packagemanager which-package <path>")
             print()
             if pkgs:
-                _print_table(("NAME", "INSTALLED", "AVAILABLE", "STATE"),
-                             [[a] + list(_pstate[(a, v)]) for a, v in pkgs])
+                # NOT INSTALLED, AND NO RUN BUILDS IT (1.14.636): recommended
+                # by a package that was there before the stack -- a choice,
+                # not something left to do
+                _tset = set(_todo)
+                _prow = []
+                for a, v in pkgs:
+                    i, av, st = _pstate[(a, v)]
+                    if st == "not installed" and a not in _tset:
+                        st = "skipped"
+                    _prow.append([a, i, av, st])
+                _print_table(("NAME", "INSTALLED", "AVAILABLE", "STATE"), _prow)
+                if any(r[3] == "skipped" for r in _prow):
+                    print("  skipped: recommended by a package installed before it, so no plan"
+                          " built it; packagemanager install <name> --run adds one")
         return
 
     if not args.run:
@@ -18488,6 +18703,7 @@ def cmd_stack(args):
     # ONE STACK RUN AT A TIME (1.14.577).  Two at once build the same
     # packages in the same homes; the overview showed one run on
     # mpv-extended while another failed the app entries.
+    _run_t0 = time.time()        # what this run installs first: _late_since
     _alive = _stack_runs_alive()
     if _alive:
         for _sn, _pid, _k in _alive:
@@ -18918,14 +19134,17 @@ def cmd_stack(args):
     # things in one order -- so anything whose optional dependency came later
     # in the same run is installed without it.  Nothing fails, so this is the
     # only place the question gets asked.
-    if done and not getattr(args, "status", False):
+    # Said only when it happened (1.14.632): _late_since names them.
+    _late = _late_since(_run_t0) if done and not getattr(args, "status", False) else []
+    if _late:
         printInfo("")
-        printInfo("Optional features are decided when a package configures, so"
-                  " anything built")
-        printInfo("before a dependency it can use was built WITHOUT it. "
-                  " Check, and fix:")
-        printInfo("    packagemanager late-deps")
-        printInfo("    packagemanager late-deps --rebuild --run")
+        printInfo("Built before what this run installed, and able to use it --"
+                  " so built WITHOUT it:")
+        for _n, _d in _late[:10]:
+            printInfo("    %-24s %s" % (_n, ", ".join(_d)))
+        if len(_late) > 10:
+            printInfo("    ... and %d more:  packagemanager late-deps" % (len(_late) - 10))
+        printInfo("  rebuild them with it:  packagemanager late-deps --rebuild --run")
 
     # A RUN THAT LEFT SOMETHING OUT DID NOT FINISH.  "all N entries done" with
     # a skipped entry is exactly the sentence that makes a missing package
@@ -20876,6 +21095,9 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
+        import signal
+        signal.signal(signal.SIGINT, _interrupted)    # a second one: no traceback
+        sys.stderr.write("\npackagemanager: interrupted\n")
         try:
             _stop_build_leftovers("/", _build_account_uids(), say=printWarning)
         except Exception:

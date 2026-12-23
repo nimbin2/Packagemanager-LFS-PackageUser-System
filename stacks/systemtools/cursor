@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.603)
+# AI-modified: Claude Opus 5.5 (1.14.629)
 # cursor -- the mouse cursor's size, for every program, from the login on.
 #
 #   cursor                 the size and theme now, and the sizes the theme has
@@ -201,6 +201,10 @@ apply() {   # <theme> <size>
     elif user_can_write; then
         settings_write "$t" "$s" \
             && note "cursor: $s ($t) for every program and account, from the next start on"
+    elif [ -x /usr/bin/user-service ]; then
+        # no password at all (1.14.629): the root part through user-service
+        /usr/bin/user-service cursor --system "$t" "$s" \
+            || note "  not for every program (user-service said no): sway's own cursor only"
     elif [ -t 0 ]; then
         me="$(readlink -f "$0" 2>/dev/null || echo "$0")"
         note "cursor: for every program and account -- root's password, this once:"
@@ -258,7 +262,13 @@ case "${1:-}" in
         # the root part, as `cursor` runs it through su
         [ "$(id -u)" = 0 ] || die "--system needs root"
         [ -n "${2:-}" ] && [ -n "${3:-}" ] || die "--system <theme> <size> [who]"
-        system_apply "$2" "$3" "${4:-}" ;;
+        # what goes into a file every login shell reads: a theme's name and
+        # a number, nothing a shell would run (1.14.629)
+        case "$2" in ""|*[!A-Za-z0-9._+-]*) die "--system: a theme is letters, digits and ._+-" ;; esac
+        case "$3" in ""|*[!0-9]*) die "--system: a size is a number" ;; esac
+        # through user-service, the setting goes to the caller it names --
+        # never to an account an argument names (1.14.629)
+        system_apply "$2" "$3" "${USER_SERVICE_CALLER:-${4:-}}" ;;
     --setup)
         # (root, the systemtools step) a setting that exists: brought up to date
         # and handed to the desktop user; none yet: the first `cursor` does it

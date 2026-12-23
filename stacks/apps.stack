@@ -1,7 +1,7 @@
 # apps.stack -- desktop applications: a document viewer, an image viewer, a
 # partition editor, an office suite, a mail client and Signal.
-# stack-version: 1.14.627
-# AI-modified: Claude Opus 5.5 (1.14.609)
+# stack-version: 1.14.641
+# AI-modified: Claude Opus 5.5 (1.14.637)
 #
 # WHAT THIS MACHINE NEVER BUILDS is in avoid.stack, included by every stack
 # here: the exclusions are a property of the machine, not of one stack.
@@ -54,6 +54,12 @@ include avoid
 #              Off for every account: app_sandbox=no in
 #              /etc/pkgusr/packagemanager.conf
 #   net=       yes|no   no: no network in its sandbox (default yes)
+#   memory=    the most its programs may use together: 4G, 512M (none by
+#              default).  Past it the kernel ends one of ITS programs
+#   cpu=       at most this share of the cores: 50% half of one, 200% two
+#              (none by default).  Every account's programs run in
+#              /sys/fs/cgroup/apps/<account>; what they use, and stop /
+#              pause / resume:  appctl
 #
 # Removing one: take the line out, then
 #   usermanager remove-launcher <name> --run     one launcher

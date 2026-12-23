@@ -1,6 +1,6 @@
 # system.stack -- the whole machine in one run: desktop, network, the base
 # (your tools, shell, PAM, the accounts), services, applications and tools.
-# stack-version: 1.14.627
+# stack-version: 1.14.641
 # AI-modified: Claude Opus 5.5 (1.14.603)
 #
 #   packagemanager stack system --run --keep-going

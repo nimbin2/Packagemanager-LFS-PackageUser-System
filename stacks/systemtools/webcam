@@ -1,6 +1,7 @@
 #!/bin/bash
+# AI-modified: Claude Opus 5.5 (1.14.636)
 #
-# webcam -- load the camera modules on demand, and start vcam on them.
+# webcam -- the camera: its modules on or off, and vcam on them.
 #
 #   webcam enable    load v4l2loopback (video0 "vcam", video5 "vcam-mirror")
 #                    and uvcvideo, then start vcam if it is installed
@@ -18,8 +19,16 @@
 VCAM_ARGS="${VCAM_ARGS:-}"
 VCAM_IN="${VCAM_IN:-/dev/video1}"
 
-desktop_user() {
-    local u="${SUDO_USER:-}"
+# ROOT THROUGH user-service (1.14.629): run as yourself, what needs root
+# asks the setuid helper -- `user-service` lists what it may run.
+as_root() {   # <tool> <args...> -- root already, or this again through user-service
+    [ "$(id -u)" = 0 ] && return 0
+    [ -x /usr/bin/user-service ] && exec /usr/bin/user-service "$@"
+    echo "!! $1 ${2:-} needs root, and there is no user-service here:  su -c '$*'" >&2
+    exit 1
+}
+desktop_user() {   # the caller user-service names, or who called sudo, or the desktop user
+    local u="${USER_SERVICE_CALLER:-${SUDO_USER:-}}"
     [ -z "$u" ] && [ -r /etc/pkgusr/desktop-user ] && u="$(head -n1 /etc/pkgusr/desktop-user)"
     [ -z "$u" ] && [ "$(id -u)" != 0 ] && u="$(id -un)"
     printf '%s' "$u"
@@ -46,11 +55,11 @@ vcam_Start() {
     if pgrep -x vcam >/dev/null 2>&1; then
         echo "vcam is already running"; return 0
     fi
-    local u i
+    local u
     u="$(desktop_user)"
     [ -n "$u" ] || { echo "!! no desktop user to run vcam as (/etc/pkgusr/desktop-user)"; return 1; }
     # the camera appears a moment after uvcvideo loads
-    for i in 1 2 3 4 5 6 7 8 9 10; do
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
         [ -e "$VCAM_IN" ] && break
         sleep 0.5
     done
@@ -89,8 +98,7 @@ vcam_Start() {
 vcam_Stop() {
     pgrep -x vcam >/dev/null 2>&1 || return 0
     pkill -x vcam
-    local i
-    for i in 1 2 3 4 5 6 7 8 9 10; do
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
         pgrep -x vcam >/dev/null 2>&1 || return 0
         sleep 0.3
     done
@@ -119,12 +127,15 @@ cam_Disable() {
 
 case "$1" in
     "enable")
+        as_root webcam "$@"
         cam_Enable
         ;;
     "disable")
+        as_root webcam "$@"
         cam_Disable
         ;;
     "start")
+        as_root webcam "$@"
         # `start` alone used to expect the modules loaded already -- and
         # said only "no camera at /dev/video1".  Load them if they are not.
         if ! cam_Loaded; then
@@ -134,6 +145,7 @@ case "$1" in
         vcam_Start
         ;;
     "stop")
+        as_root webcam "$@"
         vcam_Stop
         ;;
     "status")

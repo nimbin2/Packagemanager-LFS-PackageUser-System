@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.604)
+# AI-modified: Claude Opus 5.5 (1.14.639)
 # systemtools -- every tool of this system, each with what it does.
 #
 #   systemtools            every tool: its name, what it does, where it is
@@ -13,6 +13,13 @@
 # says what it is in its first lines ("# <name> -- what it does").  The
 # system's tools are the lfs-pkgusr ones, each with a man page.  Nothing is
 # run to find out: the tools are read, not started.
+#
+# AND WHAT A STEP INSTALLS (1.14.639): "dosent appctl belong into the
+# nimgnu_tools?"  appctl and app-sandbox are scripts shipped in the stacks
+# directory itself, which the app-users step installs as root (root runs
+# appctl on every su: no package user may own it).  Any such script -- in
+# /etc/pkgusr/stacks/, not a .stack, .sh or .conf, with its "# <name> --"
+# line -- is listed with the others; a changed one names its step.
 set -u
 
 R="${SYSTEMTOOLS_ROOT:-}"        # tests: a tree instead of /
@@ -26,7 +33,20 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then B=$'\e[1m'; D=$'\e[2m'; N=$'\e[0m'; 
 
 # kind|name|url|dest|build, one per SOURCES line (read, not run)
 sources() {
-    sed -n "s/^'\(\(file\|raw\|tar\|git\)|[^']*\)'\$/\1/p" "$SRC/install_systemtools" 2>/dev/null
+    sed -n "s/^'\(\(file\|raw\|tar\|git\|cc\)|[^']*\)'\$/\1/p" "$SRC/install_systemtools" 2>/dev/null
+}
+# the scripts a step installs from the stacks directory: step|name|source|/usr/bin|step
+step_tools() {
+    local f n st
+    for f in "$R/etc/pkgusr/stacks"/*; do
+        [ -f "$f" ] || continue
+        n="${f##*/}"
+        case "$n" in *.stack|*.sh|*.conf|*.new|*.bak*|*.prev|*[!A-Za-z0-9_.-]*) continue ;; esac
+        head -n 12 "$f" 2>/dev/null | grep -q "^# $n -- " || continue
+        st="$(grep -lE -- "/${n}[}\"]" "$R/etc/pkgusr/stacks"/*.sh 2>/dev/null | head -n1)"
+        st="${st##*/}"
+        printf 'step|%s|%s|/usr/bin|%s\n' "$n" "$f" "${st%.sh}"
+    done
 }
 # this listing itself is <collector_prefix>_tools (install_systemtools)
 tools_cmd() {
@@ -72,24 +92,33 @@ usage_of() {   # <name> <file>
 }
 
 list() {
-    local kind n url dest build f d changed="" w=14
+    local kind n url dest build f d changed="" w=14 steps="" st
     echo "${B}the system tools${N}  ${D}($CMD <name>: how to use one)${N}"
     while IFS='|' read -r kind n url dest build; do
         [ -n "$n" ] || continue
-        f="$(installed "$n" "$dest" "$build")"
-        d="$(describe "$n" "${f:-$([ "$kind" = file ] && echo "$SRC/$url")}")"
+        if [ "$kind" = step ]; then
+            f=""; [ -e "$R$dest/$n" ] && f="$R$dest/$n"
+            d="$(describe "$n" "$url")"
+        else
+            f="$(installed "$n" "$dest" "$build")"
+            d="$(describe "$n" "${f:-$([ "$kind" = file ] && echo "$SRC/$url")}")"
+        fi
         local name="${f##*/}"; name="${name:-$n}"
         local tag=""
         [ -n "$f" ] || tag=" ${D}[not installed]${N}"
         case "$f" in */sbin/*) tag=" ${D}[root]${N}" ;; esac
         printf '  %-*s %s%s\n' "$w" "$name" "$d" "$tag"
-        if [ "$kind" = file ] && [ -n "$f" ] && ! cmp -s "$SRC/$url" "$f"; then
+        # a changed copy, and the step that brings the new one
+        if { [ "$kind" = file ] && [ -n "$f" ] && ! cmp -s "$SRC/$url" "$f"; } \
+           || { [ "$kind" = step ] && [ -n "$build" ] && [ -n "$f" ] && ! cmp -s "$url" "$f"; }; then
             changed="$changed $n"
+            st=systemtools; [ "$kind" = step ] && st="$build"
+            case " $steps " in *" $st "*) ;; *) steps="$steps $st" ;; esac
         fi
-    done < <(sources | sort -t'|' -k2,2)
+    done < <({ sources; step_tools; } | sort -t'|' -k2,2 | awk -F'|' '$2 == "systemtools" { me = $0; next } { print } END { if (me != "") print me }')
     if [ -n "$changed" ]; then
         echo "  ${B}changed since installed:${N}$changed"
-        echo "    packagemanager stack base --only systemtools --run"
+        for st in $steps; do echo "    packagemanager stack base --only $st --run"; done
     fi
     echo
     echo "${B}the lfs-pkgusr tools${N}  ${D}(man <name>)${N}"
@@ -115,6 +144,15 @@ one() {   # <name>
         fi
         return 0
     done < <(sources)
+    while IFS='|' read -r kind m url dest build; do
+        [ "$m" = "$n" ] || continue
+        f="$R$dest/$n"; [ -e "$f" ] || f="$url"
+        echo "${B}$n${N} -- $(describe "$n" "$f")"
+        echo
+        usage_of "$n" "$f" || echo "  (no usage lines in its header)"
+        [ -e "$R$dest/$n" ] || echo "  (not installed yet: packagemanager stack base --only ${build:-app-users} --run)"
+        return 0
+    done < <(step_tools)
     if grep -qx "$n" "$LIST" 2>/dev/null; then
         echo "$n is one of the lfs-pkgusr tools:  man $n   ($n --help)"
         return 0

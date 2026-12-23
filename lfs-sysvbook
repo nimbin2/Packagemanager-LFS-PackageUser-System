@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.455)
+# AI-modified: Claude Opus 5.5 (1.14.636)
 # lfs-sysvbook -- graft the SysV init flavour onto a systemd-only LFS book.
 #
 # LFS 13.0 dropped the SysV edition.  The difference between the two flavours
@@ -48,7 +48,28 @@ except ImportError:
         "      packagemanager pip install beautifulsoup4\n")
     sys.exit(2)
 
-VERSION = "1.0.3"
+# CTRL+C IS ONE LINE (1.14.636): "if i press ctrl+c while the packagemanager
+# script is running i get an ugly python error".  Interrupted while the
+# script still loads (before main's own handler), or a second time while it
+# cleans up or Python waits for its threads to end (stack update asks the
+# remotes in parallel): no traceback -- one line, exit 130.
+def _interrupted(*_a):
+    try:
+        sys.stderr.write("\n%s: interrupted\n" % os.path.basename(sys.argv[0]))
+        sys.stderr.flush()
+    finally:
+        os._exit(130)
+
+
+def _excepthook(t, v, tb, _hook=sys.excepthook):
+    if issubclass(t, KeyboardInterrupt):
+        _interrupted()
+    _hook(t, v, tb)
+
+
+sys.excepthook = _excepthook
+
+VERSION = "1.0.4"
 
 
 def _build_id():
@@ -710,4 +731,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        _interrupted()

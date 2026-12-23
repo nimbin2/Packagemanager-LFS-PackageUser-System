@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.619)
-"""syswatch -- the machine's state, measured once, for whoever shows it.
+# AI-modified: Claude Opus 5.5 (1.14.636)
+"""syswatch -- the battery and CPU watcher behind the bar (a boot service); shows what it measured.
 
 "maybe its better we create something like a management service/program, so
 my bar dose not have to do that" -- swbr read the battery, decided when to
@@ -51,9 +51,15 @@ again (ip link set dev X up) -- for a minute, while the driver resets;
 wpa_supplicant and dhcpcd carry on by themselves.  One that was down
 before is left alone.  Logged: "woke after ...", "X: up again".
 
-  syswatch            run in the foreground (logs to syslog)
-  syswatch --daemon   detach; /run/syswatch.pid
-  syswatch --once     one pass: read, write, warn, act -- then exit
+  syswatch               what the service measured, and whether it runs
+  syswatch --foreground  the watcher itself, in this terminal (not beside
+                         the service: two would both act on the battery)
+  syswatch --daemon      detach; /run/syswatch.pid (the boot script)
+  syswatch --once        one pass: read, write, warn, act -- then exit
+
+TYPED, IT SHOWS (1.14.636): "i think syswatch is actually a service and not
+something i can exacute once to get info" -- a bare `syswatch` started a
+second watcher in the terminal.
 """
 import errno
 import os
@@ -544,8 +550,71 @@ def daemonize():
         f.write("%d\n" % os.getpid())
 
 
+def service_pid():
+    """The running service's pid (its pid file, and a live syswatch), or None."""
+    try:
+        pid = int(open(PIDFILE).read().split()[0])
+        if "syswatch" in open("%s/%d/cmdline" % (PROC, pid), "rb").read().decode("utf-8", "replace"):
+            return pid
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _ago(epoch):
+    try:
+        s = max(0, int(time.time() - int(epoch)))
+    except (TypeError, ValueError):
+        return ""
+    return "  (%d s ago)" % s if s < 120 else "  (%d min ago -- stale)" % (s // 60)
+
+
+def show():
+    """What the service measured (/run/syswatch), read by anyone."""
+    pid = service_pid()
+    if pid:
+        print("syswatch: running (pid %d) -- /etc/rc.d/init.d/syswatch stop|restart" % pid)
+    else:
+        print("syswatch: not running -- /etc/rc.d/init.d/syswatch start")
+    try:
+        b = dict(l.split("=", 1) for l in open(os.path.join(RUN, "battery")).read().split("\n") if "=" in l)
+    except OSError:
+        b = {}
+    if b.get("capacity"):
+        parts = ["%s %%" % b["capacity"], (b.get("status") or "?").lower()]
+        if b.get("watts"):
+            parts.append("%s W" % b["watts"])
+        if b.get("minutes"):
+            m = int(float(b["minutes"]))
+            parts.append("%d:%02d left" % (m // 60, m % 60))
+        print("  battery   %s%s" % (", ".join(parts), _ago(b.get("updated"))))
+    elif pid:
+        print("  battery   none here (or not read yet)")
+    try:
+        lines = open(os.path.join(RUN, "cpu")).read().splitlines()
+    except OSError:
+        lines = []
+    if lines and lines[0].startswith("#"):
+        h = dict(kv.split("=", 1) for kv in lines[0][1:].split() if "=" in kv)
+        top = []
+        for l in lines[1:6]:
+            f = l.split(None, 3)
+            if len(f) == 4:
+                top.append("%s %s" % (f[3], f[2]))
+        print("  cpu       %s cores busy%s%s" % (h.get("cores", "?"), (": " + ", ".join(top)) if top else "",
+                                             _ago(h.get("updated"))))
+    print("  settings  %s (the service reads them at start; reload: SIGHUP)" % CONF)
+    return 0
+
+
 def main(argv):
     global TO_STDERR
+    if not argv:
+        return show()
+    if "--foreground" in argv and service_pid():
+        print("syswatch: the service runs already (pid %d) -- two would both act on the battery; "
+              "stop it first: /etc/rc.d/init.d/syswatch stop" % service_pid(), file=sys.stderr)
+        return 1
     syslog.openlog("syswatch", syslog.LOG_PID, syslog.LOG_DAEMON)
     once = "--once" in argv
     TO_STDERR = once or "--daemon" not in argv

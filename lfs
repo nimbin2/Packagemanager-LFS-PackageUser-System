@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-modified: Claude Opus 5.5 (1.14.627)
+# AI-modified: Claude Opus 5.5 (1.14.641)
 # -*- coding: utf-8 -*-
 #
 # lfs -- Linux From Scratch book tool (follow one cached book)
@@ -45,6 +45,27 @@ import subprocess
 import sys
 import time
 
+# CTRL+C IS ONE LINE (1.14.636): "if i press ctrl+c while the packagemanager
+# script is running i get an ugly python error".  Interrupted while the
+# script still loads (before main's own handler), or a second time while it
+# cleans up or Python waits for its threads to end (stack update asks the
+# remotes in parallel): no traceback -- one line, exit 130.
+def _interrupted(*_a):
+    try:
+        sys.stderr.write("\n%s: interrupted\n" % os.path.basename(sys.argv[0]))
+        sys.stderr.flush()
+    finally:
+        os._exit(130)
+
+
+def _excepthook(t, v, tb, _hook=sys.excepthook):
+    if issubclass(t, KeyboardInterrupt):
+        _interrupted()
+    _hook(t, v, tb)
+
+
+sys.excepthook = _excepthook
+
 try:
     from bs4 import BeautifulSoup
     try:
@@ -61,7 +82,7 @@ except ImportError:
         "      packagemanager pip install beautifulsoup4\n")
     sys.exit(2)
 
-LFS_VERSION = "1.14.627"
+LFS_VERSION = "1.14.641"
 
 
 def _build_id():
@@ -1838,7 +1859,7 @@ _SESSION_KEYS = [
     ("main_user",        "login account to create on the built system "
                          "('none' for none)", ""),
     # The sound server is a property of the BUILT system: written to its
-    # /etc/sysconfig/audio, read by audio-service in the desktop session.
+    # /etc/sysconfig/audio, read by audio in the desktop session.
     ("audio",            "sound server of the built desktop: alsa (no server), "
                          "pipewire or pulse", "alsa"),
 ]
@@ -4478,7 +4499,7 @@ def write_chroot_env(lfs, quiet=False):
                          "use ALSA directly\n#   pipewire  pipewire + "
                          "wireplumber\n#   pulse     a PulseAudio server "
                          "(pipewire-pulse, else pulseaudio)\n# Read by "
-                         "audio-service (in the sway config: exec audio-service).\n"
+                         "audio (in the sway config: exec audio).\n"
                          "AUDIO=%s\n" % (cfg.get("audio") or "alsa"))
             os.chmod(_af, 0o644)
     except OSError as e:
@@ -9911,6 +9932,9 @@ if __name__ == "__main__":
     except BrokenPipeError:
         sys.exit(0)
     except KeyboardInterrupt:
+        import signal
+        signal.signal(signal.SIGINT, _interrupted)    # a second one: no traceback
+        sys.stderr.write("\nlfs: interrupted\n")
         try:
             _stop_tree_builds()
         except Exception:

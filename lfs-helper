@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI-modified: Claude Opus 5.5 (1.14.627)
+# AI-modified: Claude Opus 5.5 (1.14.641)
 
 # --------------------------------------------------------------------------- #
 # Read ourselves ONCE, before doing anything.
@@ -50,7 +50,7 @@ set -u
 # Bump on every change that alters behaviour.  `lfs-helper --version` makes it
 # possible to tell at a glance whether the copy inside the chroot is the one
 # that was just fixed -- guessing at that has wasted a lot of time.
-LFS_HELPER_VERSION="1.14.627"
+LFS_HELPER_VERSION="1.14.641"
 
 # A fingerprint of this file's own contents.  A hand-maintained version number
 # goes stale the moment someone forgets to bump it -- and the reason for
@@ -3461,11 +3461,23 @@ _meson_opt_from_log() {   # <log> <script> <name>
         *=false|*=disabled|*=no|*=if-dependencies-found) ;;
         *) return 1 ;;                       # never turn something ON
     esac
-    grep -qF -- "$opt" "$script" && return 1
+    # THE VALUE WHERE THE SCRIPT SETS IT (1.14.631).  cairomm's page says
+    # `meson setup ... -D build-tests=true`; this put -Dbuild-tests=false in
+    # FRONT of it, meson takes the LAST, and the retry failed the same way.
+    # A key the script sets gets the build's value there (as machine.conf
+    # does); only a key it does not set is added.
+    local key val kre
+    key="${opt#-D}"; val="${key#*=}"; key="${key%%=*}"; kre="${key//./\\.}"
+    grep -qE -- "-D[[:space:]]*${kre}[[:space:]]*=[[:space:]]*['\"]?${val}(['\"[:space:]]|\$)" "$script" && return 1
     grep -q "meson setup" "$script" || return 1
     cp -p "$script" "$script.bak-$(date +%Y%m%d-%H%M%S)" || return 1
-    sed -i "s|meson setup|meson setup $opt|" "$script" || return 1
-    note "# the build named the option itself -- adding it and trying again:"
+    if grep -qE -- "-D[[:space:]]*${kre}[[:space:]]*=" "$script"; then
+        sed -i -E "s#-D[[:space:]]*${kre}[[:space:]]*=('[^']*'|\"[^\"]*\"|[^[:space:]]+)#-D$key=$val#g" "$script" || return 1
+    else
+        sed -i "s|meson setup|meson setup $opt|" "$script" || return 1
+    fi
+    grep -qE -- "-D$kre=$val([[:space:]]|\$)" "$script" || return 1
+    note "# the build named the option itself -- setting it and trying again:"
     note "#     $opt"
     note "#   in $script (the old one is beside it as .bak-<date>)"
     note "#   A REGENERATED SCRIPT LOSES IT.  To keep it, put it in"
